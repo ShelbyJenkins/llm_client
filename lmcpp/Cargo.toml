@@ -23,7 +23,7 @@ fs4={version="0.13.1", features=["sync"]}
 indenter.workspace=true
 sanitize-filename="0.6.0"
 serde.workspace=true
-serde_json.workspace=true
+serde_json={workspace=true, features=["preserve_order"]}
 socket2="0.6.0"
 sysinfo={version="0.36.0", default-features=false, features=["system"]}
 thiserror.workspace=true
