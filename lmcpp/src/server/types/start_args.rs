@@ -470,21 +470,11 @@ pub struct ServerArgs {
     #[arg(option = "--parallel")]
     pub parallel: Option<u64>,
 
-    /// Lock the model's memory into RAM (prevent it from being paged out or compressed
-    /// by the OS). This can improve consistency of performance by avoiding OS swap,
-    /// at the cost of using pinned memory.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--mlock")]
-    pub mlock: bool,
-
-    /// Do not memory-map the model file. Normally, memory-mapping allows on-demand
-    /// loading of model parts. Disabling it forces the model to be fully loaded into
-    /// memory upfront (slower startup, but can avoid certain paging issues).  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--no-mmap")]
-    pub no_mmap: bool,
+    /// How the model file is loaded into memory (default `Auto`: memory-mapped, unless
+    /// a device does not support it).  
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--load-mode")]
+    pub load_mode: Option<LoadMode>,
 
     /// Strategy for NUMA (Non-Uniform Memory Access) optimizations on multi-node
     /// systems. Options: `"distribute"` (spread threads across NUMA nodes evenly),
@@ -1006,5 +996,42 @@ impl Arg for OnOffAuto {
 impl Display for OnOffAuto {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self).map(|_| ())
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum LoadMode {
+    Auto,
+    /// Load the whole model upfront, without memory-mapping it (was `no_mmap`).
+    None,
+    /// Memory-map the file, so parts of the model are loaded on demand.
+    Mmap,
+    /// Keep the model in RAM, without memory-mapping it (was `mlock` with `no_mmap`).
+    Mlock,
+    /// Memory-map the file and keep the model in RAM (was `mlock`).
+    #[serde(rename = "mmap+mlock")]
+    MmapMlock,
+    /// Read the file with direct I/O, if available.
+    Dio,
+}
+
+impl Arg for LoadMode {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        command.arg(self.to_string());
+    }
+}
+
+impl Display for LoadMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use LoadMode::*;
+        f.write_str(match self {
+            Auto => "auto",
+            None => "none",
+            Mmap => "mmap",
+            Mlock => "mlock",
+            MmapMlock => "mmap+mlock",
+            Dio => "dio",
+        })
     }
 }
