@@ -89,6 +89,7 @@ Your Rust App
 | HTTP Route          | Helper on `LmcppServer` | Request type            | Response type          |
 |---------------------|-------------------------|-------------------------|------------------------|
 | `POST /completion`  | `completion()`          | [`CompletionRequest`]   | [`CompletionResponse`] |
+| `POST /completion`  | `completions()`         | [`CompletionRequest`]   | [`Vec<CompletionResponse>`] |
 | `POST /infill`      | `infill()`              | [`InfillRequest`]       | [`CompletionResponse`] |
 | `POST /embeddings`  | `embeddings()`          | [`EmbeddingsRequest`]   | [`EmbeddingsResponse`] |
 | `POST /tokenize`    | `tokenize()`            | [`TokenizeRequest`]     | [`TokenizeResponse`]   |
@@ -104,8 +105,8 @@ Your Rust App
 
 ¹ Internal helper for server health.
 
-`completion_stream()`, `infill_stream()` and `open_ai_v1_*_stream()` return the reply
-piece by piece, as a [`ResponseStream`].
+`completion_stream()`, `completions_stream()`, `infill_stream()` and
+`open_ai_v1_*_stream()` return the reply piece by piece, as a [`ResponseStream`].
 
 ---
 ## Supported Platforms

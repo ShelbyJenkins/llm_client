@@ -38,8 +38,8 @@ pub struct PropsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_info: Option<String>,
 
-    /// Number of slots of the server, always 1 when lmcpp started it.
-    /// `None` on very old builds.
+    /// How many requests the server can work on at the same time, see `parallel` in
+    /// `ServerArgs`. `None` on very old builds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_slots: Option<u32>,
 
