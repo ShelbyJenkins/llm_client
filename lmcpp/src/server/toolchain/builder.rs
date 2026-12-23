@@ -164,10 +164,6 @@ pub struct LmcppToolChain {
     #[builder(default, setters(vis = "", name = mode_internal))]
     pub mode: LmcppBuildInstallMode,
 
-    /// distributed-compute RPC back-end
-    #[builder(with = || true, default = false)]
-    pub rpc_enabled: bool,
-
     /// Toggle the *llguidance* structured-output helper.
     #[builder(with = || true, default = false)]
     pub llguidance_enabled: bool,
@@ -184,9 +180,8 @@ impl Default for LmcppToolChain {
 impl LmcppToolChain {
     // ── Server-only CMake flags ────────────────────────────────────────────────
 
-    /// Skip the distributed-compute RPC back-end unless you need it.
+    /// Skip the distributed-compute RPC back-end.
     pub const RPC_OFF: &str = "-DGGML_RPC=OFF";
-    pub const RPC_ON: &str = "-DGGML_RPC=ON";
 
     /// Omit OpenSSL to remove HTTPS download code (models must be local).
     pub const OPENSSL_OFF: &str = "-DLLAMA_OPENSSL=OFF";
@@ -365,12 +360,7 @@ impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
         }
 
         chain.build_args.insert(LmcppToolChain::OPENSSL_OFF.into());
-        let rpc = if chain.rpc_enabled {
-            LmcppToolChain::RPC_ON
-        } else {
-            LmcppToolChain::RPC_OFF
-        };
-        chain.build_args.insert(rpc.into());
+        chain.build_args.insert(LmcppToolChain::RPC_OFF.into());
         if chain.llguidance_enabled {
             chain
                 .build_args
@@ -745,19 +735,17 @@ mod tests {
         struct Scenario {
             name: &'static str,
             chain: LmcppToolChain,
-            expect_rpc_off: bool,
             expect_llg_on: bool,
         }
 
         let scenarios = vec![
-            // defaults: rpc=false, llguidance=false
+            // defaults: llguidance=false
             Scenario {
                 name: "defaults",
                 chain: LmcppToolChain::builder()
                     .build_only()
                     .build()
                     .expect("defaults"),
-                expect_rpc_off: true,
                 expect_llg_on: false,
             },
             Scenario {
@@ -767,28 +755,6 @@ mod tests {
                     .build_only()
                     .build()
                     .expect("llguidance ON"),
-                expect_rpc_off: true,
-                expect_llg_on: true,
-            },
-            Scenario {
-                name: "rpc enabled",
-                chain: LmcppToolChain::builder()
-                    .rpc_enabled()
-                    .build_only()
-                    .build()
-                    .expect("rpc enabled"),
-                expect_rpc_off: false,
-                expect_llg_on: false,
-            },
-            Scenario {
-                name: "all toggled",
-                chain: LmcppToolChain::builder()
-                    .rpc_enabled()
-                    .llguidance_enabled()
-                    .build_only()
-                    .build()
-                    .expect("all toggled"),
-                expect_rpc_off: false,
                 expect_llg_on: true,
             },
         ];
@@ -800,10 +766,9 @@ mod tests {
                 "{}: OPENSSL_OFF missing",
                 s.name
             );
-            assert_eq!(
+            assert!(
                 flags.contains(LmcppToolChain::RPC_OFF),
-                s.expect_rpc_off,
-                "{}: RPC_OFF presence mismatch",
+                "{}: RPC_OFF missing",
                 s.name
             );
             assert_eq!(
