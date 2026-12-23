@@ -186,6 +186,7 @@ impl LmcppToolChain {
 
     /// Skip the distributed-compute RPC back-end unless you need it.
     pub const RPC_OFF: &str = "-DGGML_RPC=OFF";
+    pub const RPC_ON: &str = "-DGGML_RPC=ON";
 
     /// Omit OpenSSL to remove HTTPS download code (models must be local).
     pub const OPENSSL_OFF: &str = "-DLLAMA_OPENSSL=OFF";
@@ -364,9 +365,12 @@ impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
         }
 
         chain.build_args.insert(LmcppToolChain::OPENSSL_OFF.into());
-        if !chain.rpc_enabled {
-            chain.build_args.insert(LmcppToolChain::RPC_OFF.into());
-        }
+        let rpc = if chain.rpc_enabled {
+            LmcppToolChain::RPC_ON
+        } else {
+            LmcppToolChain::RPC_OFF
+        };
+        chain.build_args.insert(rpc.into());
         if chain.llguidance_enabled {
             chain
                 .build_args
