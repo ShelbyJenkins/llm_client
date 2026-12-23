@@ -89,14 +89,6 @@ pub struct CompletionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub t_max_predict_ms: Option<u64>,
 
-    /// An array of image data to be used with multimodal models.
-    ///
-    /// Use this field to send images (as base64-encoded strings) to a multimodal model. Each image is accompanied by an `id` number. In the prompt text, you can reference an image by writing a placeholder like `[img-<id>]`. When processing the prompt, the server will replace that placeholder with the embedding of the corresponding image provided here.
-    /// For example, if your prompt is `User: [img-12] Describe the image.\nAssistant:` and you include `image_data: [{ "data": "<BASE64>", "id": 12 }]`, the model will see the image with id 12 at that point in the prompt.
-    /// Only use this with models that support image inputs (e.g. LLaVA). Default: None.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub image_data: Option<Vec<ImageData>>,
-
     /// Specify a slot ID for this request (advanced usage for multi-slot servers).
     ///
     /// Some server deployments allow multiple model slots/contexts to run in parallel. This field can bind the request to a specific slot index.

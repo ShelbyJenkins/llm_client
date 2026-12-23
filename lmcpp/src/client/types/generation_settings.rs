@@ -65,15 +65,6 @@ impl From<Vec<usize>> for TokenIds {
     }
 }
 
-/// Low-level image data structure for multimodal models.
-#[derive(Clone, Serialize, Debug, Deserialize)]
-pub struct ImageData {
-    /// Raw base64 image bytes.
-    pub data: String,
-    /// Identifier referenced in the prompt (e.g. `[img-12]` in prompt corresponds to `id = 12`).
-    pub id: i64,
-}
-
 /// Specifies a LoRA (Low-Rank Adaptation) adapter to apply.
 #[derive(Clone, Serialize, Debug, Deserialize)]
 pub struct LoraAdapter {

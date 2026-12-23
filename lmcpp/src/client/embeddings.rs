@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     LmcppServer,
-    client::types::generation_settings::{ImageData, Pooling},
     error::{LmcppError, LmcppResult},
     server::ipc::{ClientError, ServerClientExt},
 };
@@ -56,13 +55,6 @@ pub struct EmbeddingsRequest {
     /// A single string *or* an array of strings to embed.
     #[builder(into)]
     pub input: EmbeddingInput,
-
-    /// Optional images for multimodal embedding.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub image_data: Option<Vec<ImageData>>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pooling: Option<Pooling>,
 }
 
 impl<S: embeddings_request_builder::IsComplete> EmbeddingsRequestBuilder<S> {
