@@ -40,6 +40,7 @@
 
 use std::{
     fmt::{self, Display},
+    num::NonZeroU64,
     ops::Not,
 };
 
@@ -283,6 +284,11 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--ctx-size")]
     pub ctx_size: Option<u64>,
+
+    /// Most requests to work on at the same time, further ones wait (default 1). If set,
+    /// `ctx_size` is divided among them, so each can use only its share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel: Option<NonZeroU64>,
 
     /// Logical maximum batch size (number of tokens processed in one forward pass).
     /// This affects how many tokens are evaluated simultaneously. A higher batch size

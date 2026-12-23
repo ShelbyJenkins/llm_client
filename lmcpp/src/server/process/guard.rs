@@ -20,6 +20,7 @@
 
 use std::{
     io::Write,
+    num::NonZeroU64,
     path::{Path, PathBuf},
     process::{Child, Command},
     time::Duration,
@@ -77,8 +78,10 @@ impl ServerProcessGuard {
         cmd.current_dir(bin_dir);
 
         use cmdstruct::Command as _;
+        // Always passed, because the server's default is four requests that share one context.
+        let parallel = server_args.parallel.unwrap_or(NonZeroU64::MIN).to_string();
         cmd.args(server_args.command().get_args())
-            .args(["--parallel", "1", "--no-webui"]);
+            .args(["--parallel", &parallel, "--no-webui"]);
 
         let mut pidfile_handle = create_pidfile(&pidfile_path)?;
 
