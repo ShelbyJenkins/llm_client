@@ -111,8 +111,8 @@ pub struct CompletionRequest {
     /// When enabled, the server will attempt to reuse the existing attention key/value cache for the initial part of the prompt if this prompt starts with the same tokens as the last prompt. This means only the new suffix of the prompt (that wasn't seen before) will be processed by the model, which can significantly improve performance for repeated interactions with a fixed prefix (like system or conversation context).
     /// **Warning:** Due to differences in batch processing vs. single processing, enabling cache re-use may result in slightly nondeterministic outputs (logits might not be exactly the same as a full re-evaluation of the prompt).
     /// Default: `true` (the server will reuse cache by default if a common prefix is detected).
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
+    #[serde(default = "CompletionRequest::cache_prompt_default")]
+    #[builder(default = true)]
     pub cache_prompt: bool,
 
     /// Include the raw generated token IDs in the response.
@@ -170,6 +170,12 @@ pub struct CompletionRequest {
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     pub reasoning_in_content: bool,
+}
+
+impl CompletionRequest {
+    fn cache_prompt_default() -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, Serialize)]
