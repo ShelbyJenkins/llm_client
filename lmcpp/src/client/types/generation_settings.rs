@@ -2,12 +2,14 @@ use bon::Builder;
 use cmdstruct::Arg;
 use serde::{Deserialize, Serialize};
 
-/// Represents the prompt for a completion request, which can be provided as text or tokens.
+/// Represents the prompt for a completion request, which can be provided as text, as tokens
+/// or as text with images, audio or video.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Prompt {
     Tokens(TokenIds),
     Text(String),
+    Media(MediaPrompt),
 }
 
 impl From<String> for Prompt {
@@ -36,6 +38,16 @@ where
         Prompt::Tokens(t.into())
     }
 }
+
+/// Text with images, audio or video, for models that support them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MediaPrompt {
+    /// Contains `media_marker` of [`PropsResponse`](crate::PropsResponse) once for every file.
+    pub prompt_string: String,
+    /// The files as base64, in the order of their markers.
+    pub multimodal_data: Vec<String>,
+}
+
 /// Wrapper around a vector of token-IDs.
 ///
 /// This transparent new-type lets callers pass `Vec<u32>`, `Vec<u64>` or

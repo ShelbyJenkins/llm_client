@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     LmcppServer,
+    client::types::generation_settings::MediaPrompt,
     error::{LmcppError, LmcppResult},
     server::ipc::{ClientError, ServerClientExt},
 };
@@ -52,7 +53,7 @@ impl LmcppServer {
 #[derive(Builder, Debug, Clone, Serialize, Deserialize)]
 #[builder(derive(Debug, Clone), finish_fn(vis = "", name = build_internal))]
 pub struct EmbeddingsRequest {
-    /// A single string *or* an array of strings to embed.
+    /// A single string, an array of strings *or* a text with images, audio or video to embed.
     #[builder(into)]
     pub input: EmbeddingInput,
 
@@ -88,12 +89,13 @@ impl<S: embeddings_request_builder::IsComplete> EmbeddingsRequestBuilder<S> {
     }
 }
 
-/// A single string *or* a list of strings.
+/// A single string, a list of strings *or* a text with images, audio or video.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EmbeddingInput {
     Single(String),
     Batch(Vec<String>),
+    Media(MediaPrompt),
 }
 
 // --- single conversions ---

@@ -52,6 +52,11 @@ pub struct PropsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modalities: Option<Modalities>,
 
+    /// Stands for a file in a [`MediaPrompt`](crate::MediaPrompt). Differs after every start
+    /// of the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_marker: Option<String>,
+
     // ── Default generation parameters ───────────────────────────────────────
     /// Struct holding the server’s **default** generation settings—
     /// exactly the object you’d find echoed under `generation_settings`
@@ -96,6 +101,10 @@ pub struct Modalities {
     /// `true` if the loaded model accepts image embeddings (e.g. LLaVA variants).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vision: Option<bool>,
+
+    /// `true` if the model accepts video. The server also needs the `ffmpeg` program for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<bool>,
 
     /// `true` if the model supports audio tokens (as of multimodal audio models).
     #[serde(skip_serializing_if = "Option::is_none")]
