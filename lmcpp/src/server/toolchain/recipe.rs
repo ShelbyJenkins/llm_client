@@ -403,17 +403,13 @@ impl LmcppRecipe {
         let repo_url = Self::LLAMA_CPP_REPO_URL;
 
         let url = if cfg!(target_os = "linux") {
-            format!("{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-ubuntu-x64.zip")
-        } else if cfg!(target_os = "macos") {
-            match std::env::consts::ARCH {
-                "aarch64" => format!(
-                    "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-macos-arm64.zip"
-                ),
-                "x86_64" => format!(
-                    "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-macos-x64.zip"
-                ),
-                arch => panic!("Unsupported architecture on macOS: {}", arch),
-            }
+            format!(
+                "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-ubuntu-x64.tar.gz"
+            )
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            format!(
+                "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-macos-arm64.tar.gz"
+            )
         } else if cfg!(target_os = "windows") {
             format!(
                 "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-win-cuda-12.4-x64.zip"
@@ -423,11 +419,15 @@ impl LmcppRecipe {
                 what: "Llama.cpp",
                 os: std::env::consts::OS,
                 arch: std::env::consts::ARCH,
-                reason: format!("Unsupported OS: {}", std::env::consts::OS),
+                reason: "There is no ready-made server for this platform".to_string(),
             });
         };
 
-        super::zip::download_and_extract_zip(&url, working_dir, "llama_cpp_binary")?;
+        if cfg!(windows) {
+            super::zip::download_and_extract_zip(&url, working_dir, "llama_cpp_binary")?;
+        } else {
+            super::zip::download_and_extract_tar(&url, working_dir, "llama_cpp_binary")?;
+        }
         let bin_path = ValidFile::find_specific_file(working_dir, LMCPP_SERVER_EXECUTABLE)?;
         self.cfg.status = LmcppBuildInstallStatus::Installed;
         self.cfg.actual_build_args = ArgSet::default();

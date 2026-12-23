@@ -16,6 +16,37 @@ pub fn download_and_extract_zip(url: &str, working_dir: &Path, zip_file_name: &s
     Ok(())
 }
 
+/// Linux and macOS servers come as `.tar.gz`; the system's `tar` keeps the symlinks in them.
+pub fn download_and_extract_tar(
+    url: &str,
+    working_dir: &Path,
+    tar_file_name: &str,
+) -> LmcppResult<()> {
+    std::fs::create_dir_all(working_dir).map_err(|e| {
+        LmcppError::file_system("create working directory", working_dir.to_path_buf(), e)
+    })?;
+
+    let tar_file = format!("{tar_file_name}.tar.gz");
+    let tar_path = working_dir.join(&tar_file);
+    fetch_with_ureq(url, &tar_path, /*tries=*/ 3)?;
+
+    let output = std::process::Command::new("tar")
+        .current_dir(working_dir)
+        .args(["-xzof", &tar_file]) // `o`: the files belong to the current user, even for root
+        .output()
+        .map_err(|e| LmcppError::file_system("run `tar`", tar_path.clone(), e))?;
+    if !output.status.success() {
+        return Err(LmcppError::file_system(
+            "extract tar archive",
+            tar_path,
+            std::io::Error::other(String::from_utf8_lossy(&output.stderr)),
+        ));
+    }
+
+    std::fs::remove_file(&tar_path)
+        .map_err(|e| LmcppError::file_system("remove tar file after extraction", tar_path, e))
+}
+
 pub fn download_zip(url: &str, working_dir: &Path, zip_file_name: &str) -> LmcppResult<PathBuf> {
     assert!(
         url.starts_with("http"),
