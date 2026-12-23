@@ -1,8 +1,10 @@
 pub mod error;
+pub mod form;
 pub mod stream;
 pub mod uds;
 
 pub use error::*;
+pub use form::*;
 pub use stream::*;
 
 /// Lines of a reply that is still arriving.
@@ -13,6 +15,9 @@ pub trait ServerClient: std::fmt::Display + std::fmt::Debug + Send + Sync {
     fn post_raw(&self, path: &str, body: &[u8]) -> Result<Vec<u8>>;
     /// Returns once the reply starts. Other calls can go on while the lines arrive.
     fn post_lines(&self, path: &str, body: &[u8]) -> Result<Lines>;
+    fn post_form_raw(&self, path: &str, form: &Form) -> Result<Vec<u8>>;
+    /// Like [`Self::post_lines`]. The form itself has to ask for a stream.
+    fn post_form_lines(&self, path: &str, form: &Form) -> Result<Lines>;
     fn stop(&self) -> Result<()>;
     /// The `host` argument of the server: the path of its socket.
     fn host(&self) -> String;
@@ -50,6 +55,11 @@ pub trait ServerClientExt: ServerClient {
         }
         let lines = self.post_lines(path, &serde_json::to_vec(&body)?)?;
         Ok(ResponseStream::new(lines))
+    }
+
+    fn post_form<R: serde::de::DeserializeOwned>(&self, path: &str, form: &Form) -> Result<R> {
+        let bytes = self.post_form_raw(path, form)?;
+        serde_json::from_slice(&bytes).map_err(|e| e.into())
     }
 }
 

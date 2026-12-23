@@ -29,7 +29,7 @@ use std::{
 use socket2::{Domain, SockAddr, Socket, Type};
 
 pub use super::ServerClient;
-use super::{Lines, error::*};
+use super::{Form, Lines, error::*};
 use crate::server::handle::RequestTimeout;
 
 #[cfg(unix)]
@@ -38,6 +38,7 @@ type IpcStream = UnixStream;
 #[cfg(windows)]
 type IpcStream = TcpStream;
 
+const JSON: &str = "application/json";
 const CRLF: &str = "\r\n";
 const NL: &str = "\n";
 const UDS_MAX: usize = 91; //  108 incl. NUL byte,  104 on Solaris, 92 on macOS
@@ -93,11 +94,12 @@ impl UdsClient {
         &self,
         verb: &'static str,
         path: &str,
+        content_type: &str,
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Vec<u8>> {
         let stream = self.open_stream(timeout)?;
-        match Self::send_inner(stream, verb, path, body) {
+        match Self::send_inner(stream, verb, path, content_type, body) {
             Ok(result) => {
                 // Optional debug logging of the entire body.
                 #[cfg(debug_assertions)]
@@ -112,11 +114,31 @@ impl UdsClient {
         }
     }
 
+    /// Posts a request over a new connection and returns once the reply starts.
+    fn send_for_lines(&self, path: &str, content_type: &str, body: &[u8]) -> Result<Lines> {
+        let timeout = self.timeout;
+        let start = || {
+            let stream = self.open_stream(timeout)?;
+            let mut reply = Self::request(stream, "POST", path, content_type, body)?;
+            if reply.status / 100 != 2 {
+                let body = Self::read_body(&mut reply.reader, reply.chunked, reply.content_len)?;
+                return Err(ClientError::remote(reply.status, &body));
+            }
+            debug_assert!(reply.chunked, "the server streams in chunks");
+            Ok(BufReader::new(ChunkedBody::new(reply.reader)).lines())
+        };
+        let lines = start().map_err(|e| e.or_timeout(timeout))?;
+        Ok(Box::new(lines.map(move |line| {
+            line.map_err(|e| ClientError::from(e).or_timeout(timeout))
+        })))
+    }
+
     /// Sends a request and reads the reply up to its body.
     fn request(
         mut stream: IpcStream,
         verb: &'static str,
         path: &str,
+        content_type: &str,
         body: &[u8],
     ) -> Result<Reply> {
         // Prevents header-injection vulnerabilities during development.
@@ -131,7 +153,7 @@ impl UdsClient {
                 writer,
                 "{verb} {path} HTTP/1.1{CRLF}\
      Host: localhost{CRLF}\
-     Content-Type: application/json{CRLF}\
+     Content-Type: {content_type}{CRLF}\
      Content-Length: {len}{CRLF}\
      Connection: close{CRLF}{CRLF}"
             )?;
@@ -194,6 +216,7 @@ impl UdsClient {
         stream: IpcStream,
         verb: &'static str,
         path: &str,
+        content_type: &str,
         body: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
         // Use an empty slice when the caller supplies no body.
@@ -202,7 +225,7 @@ impl UdsClient {
             content_len,
             chunked,
             mut reader,
-        } = Self::request(stream, verb, path, body.unwrap_or_default())?;
+        } = Self::request(stream, verb, path, content_type, body.unwrap_or_default())?;
 
         // Build a descriptive ClientError for any non-2xx status.
         if status / 100 != 2 {
@@ -417,29 +440,29 @@ impl std::fmt::Display for UdsClient {
 
 impl ServerClient for UdsClient {
     fn get_raw(&self, path: &str) -> Result<Vec<u8>> {
-        self.send("GET", path, None, self.timeout)
+        self.send("GET", path, JSON, None, self.timeout)
     }
 
     fn post_raw(&self, path: &str, body: &[u8]) -> Result<Vec<u8>> {
-        self.send("POST", path, Some(body), self.timeout)
+        self.send("POST", path, JSON, Some(body), self.timeout)
     }
 
     fn post_lines(&self, path: &str, body: &[u8]) -> Result<Lines> {
-        let timeout = self.timeout;
-        let start = || {
-            let stream = self.open_stream(timeout)?;
-            let mut reply = Self::request(stream, "POST", path, body)?;
-            if reply.status / 100 != 2 {
-                let body = Self::read_body(&mut reply.reader, reply.chunked, reply.content_len)?;
-                return Err(ClientError::remote(reply.status, &body));
-            }
-            debug_assert!(reply.chunked, "the server streams in chunks");
-            Ok(BufReader::new(ChunkedBody::new(reply.reader)).lines())
-        };
-        let lines = start().map_err(|e| e.or_timeout(timeout))?;
-        Ok(Box::new(lines.map(move |line| {
-            line.map_err(|e| ClientError::from(e).or_timeout(timeout))
-        })))
+        self.send_for_lines(path, JSON, body)
+    }
+
+    fn post_form_raw(&self, path: &str, form: &Form) -> Result<Vec<u8>> {
+        self.send(
+            "POST",
+            path,
+            &form.content_type(),
+            Some(form.body()),
+            self.timeout,
+        )
+    }
+
+    fn post_form_lines(&self, path: &str, form: &Form) -> Result<Lines> {
+        self.send_for_lines(path, &form.content_type(), form.body())
     }
 
     fn stop(&self) -> Result<()> {
