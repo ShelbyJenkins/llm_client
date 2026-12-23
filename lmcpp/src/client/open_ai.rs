@@ -18,7 +18,7 @@
 //!
 //! `open_ai_v1_completions_stream` and `open_ai_v1_chat_completions_stream` return the
 //! chunks of the reply as an iterator, `open_ai_v1_chat_completions_input_tokens` only
-//! the number of tokens in the request.
+//! the number of tokens in the request, `open_ai_v1_audio_speech` a sound file.
 //!
 //! Internally, everything funnels through the private
 //! `LmcppServer::openai_json` helper.  That function selects `GET` or `POST`,
@@ -129,6 +129,16 @@ impl LmcppServer {
     /// POST `/v1/embeddings` – embedding vectors for one or many inputs
     pub fn open_ai_v1_embeddings(&self, body: &Value) -> LmcppResult<Value> {
         self.openai_json("POST", "/v1/embeddings", Some(body))
+    }
+
+    /// POST `/v1/audio/speech` – speaks a text, returns the bytes of a WAV file unless the
+    /// body asks for raw `pcm`
+    pub fn open_ai_v1_audio_speech(&self, body: &Value) -> LmcppResult<Vec<u8>> {
+        let sound = self
+            .client
+            .post_raw("/v1/audio/speech", body.to_string().as_bytes())?;
+        // The client reads an empty reply as `null`. Here the model just said nothing.
+        Ok(if sound == b"null" { vec![] } else { sound })
     }
 }
 

@@ -57,6 +57,10 @@ pub struct PropsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media_marker: Option<String>,
 
+    /// Names of the voices the model can speak with, `None` if it has no predefined ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voices: Option<Vec<String>>,
+
     // ── Default generation parameters ───────────────────────────────────────
     /// Struct holding the server’s **default** generation settings—
     /// exactly the object you’d find echoed under `generation_settings`

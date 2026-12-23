@@ -269,10 +269,11 @@ impl UdsClient {
             ChunkedBody::new(reader)
                 .take(MAX_BYTES + 1)
                 .read_to_end(&mut body)?;
-            debug_assert!(
-                body.len() as u64 <= MAX_BYTES,
-                "the reply exceeds the budget of {MAX_BYTES} bytes"
-            );
+            if body.len() as u64 > MAX_BYTES {
+                return Err(io::Error::other(format!(
+                    "the reply exceeds the budget of {MAX_BYTES} bytes"
+                )));
+            }
         } else {
             // Non-chunked: respect Content-Length if present, never exceed MAX_BYTES.
             let limit = content_len
@@ -285,14 +286,17 @@ impl UdsClient {
         Ok(body)
     }
 
-    /// Pretty-prints JSON when possible; otherwise falls back to lossy UTF-8.
+    /// Pretty-prints JSON when possible, shows only the size of anything but text.
     #[inline]
     fn render_body(buf: &[u8]) -> String {
         // Try JSON pretty-print first …
         match serde_json::from_slice::<serde_json::Value>(buf) {
             Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_default(),
-            // … fallback: interpret as loss-y UTF-8 for arbitrary text / binary
-            Err(_) => String::from_utf8_lossy(buf).into_owned(),
+            // … fallback: other text, or binary such as sound
+            Err(_) => match std::str::from_utf8(buf) {
+                Ok(text) => text.to_owned(),
+                Err(_) => format!("{} bytes", buf.len()),
+            },
         }
     }
 
@@ -767,9 +771,6 @@ mod tests {
 
         let bin = b"\xFFrandom\xFE";
         let rendered = UdsClient::render_body(bin);
-        assert!(
-            rendered.contains("random"),
-            "binary body should be lossy-converted to UTF-8"
-        );
+        assert_eq!(rendered, "8 bytes", "only the size of a binary body");
     }
 }
