@@ -1,3 +1,4 @@
+pub mod apply_template;
 pub mod completion;
 pub mod detokenize;
 pub mod embeddings;

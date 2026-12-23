@@ -93,6 +93,7 @@ Your Rust App
 | `POST /embeddings`  | `embeddings()`          | [`EmbeddingsRequest`]   | [`EmbeddingsResponse`] |
 | `POST /tokenize`    | `tokenize()`            | [`TokenizeRequest`]     | [`TokenizeResponse`]   |
 | `POST /detokenize`  | `detokenize()`          | [`DetokenizeRequest`]   | [`DetokenizeResponse`] |
+| `POST /apply-template` | `apply_template()`  | [`serde_json::Value`]   | `String`               |
 | `GET  /props`       | `props()`               | –                       | [`PropsResponse`]      |
 | *custom*            | `status()` ¹            | –                       | [`ServerStatus`]       |
 | *Open AI*           | `open_ai_v1_*()`        |   [`serde_json::Value`] | [`serde_json::Value`]  |
