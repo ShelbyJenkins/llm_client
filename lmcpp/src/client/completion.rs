@@ -1,3 +1,7 @@
+use std::num::NonZeroU32;
+
+use serde::Serialize;
+
 use crate::{
     LmcppServer,
     client::types::completion::{
@@ -24,6 +28,41 @@ impl LmcppServer {
         request.with_request(|req| {
             self.client
                 .post_stream("/completion", req)
+                .map_err(Into::into)
+        })
+    }
+
+    /// `n` answers to the same prompt. Each counts as one of the parallel requests, so `n` can
+    /// be at most `parallel` in `ServerArgs`, and the call waits until there is room for all
+    /// at once.
+    pub fn completions<A: CompletionRequestProvider>(
+        &self,
+        request: A,
+        n: NonZeroU32,
+    ) -> LmcppResult<Vec<CompletionResponse>> {
+        // The server doesn't put a single answer into a list.
+        if n == NonZeroU32::MIN {
+            return Ok(vec![self.completion(request)?]);
+        }
+        request.with_request(|request| {
+            let answers: Vec<_> = self
+                .client
+                .post("/completion", &CompletionsRequest { request, n_cmpl: n })?;
+            debug_assert_eq!(answers.len(), n.get() as usize);
+            Ok(answers)
+        })
+    }
+
+    /// Like [`Self::completions`], but returns the texts piece by piece, see
+    /// [`Self::completion_stream`]. The pieces of all answers are mixed, `index` tells them apart.
+    pub fn completions_stream<A: CompletionRequestProvider>(
+        &self,
+        request: A,
+        n: NonZeroU32,
+    ) -> LmcppResult<ResponseStream<CompletionResponse>> {
+        request.with_request(|request| {
+            self.client
+                .post_stream("/completion", &CompletionsRequest { request, n_cmpl: n })
                 .map_err(Into::into)
         })
     }
@@ -119,6 +158,14 @@ where
         let req = self.clone().build();
         f(&req)
     }
+}
+
+#[derive(Serialize)]
+struct CompletionsRequest<'a> {
+    #[serde(flatten)]
+    request: &'a CompletionRequest,
+    /// The server silently cuts numbers of more than 32 bits.
+    n_cmpl: NonZeroU32,
 }
 
 #[cfg(test)]
