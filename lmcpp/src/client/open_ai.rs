@@ -18,7 +18,8 @@
 //!
 //! `open_ai_v1_completions_stream` and `open_ai_v1_chat_completions_stream` return the
 //! chunks of the reply as an iterator, `open_ai_v1_chat_completions_input_tokens` only
-//! the number of tokens in the request, `open_ai_v1_audio_speech` a sound file.
+//! the number of tokens in the request, `open_ai_v1_audio_speech` a sound file. The three
+//! chat calls also exist for the Responses format, as `open_ai_v1_responses*`.
 //!
 //! Internally, everything funnels through the private
 //! `LmcppServer::openai_json` helper.  That function selects `GET` or `POST`,
@@ -78,6 +79,15 @@ impl LmcppServer {
         .map_err(Into::into)
     }
 
+    fn openai_input_tokens(&self, path: &str, body: &Value) -> LmcppResult<usize> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            input_tokens: usize,
+        }
+        let reply: Reply = self.client.post(path, body)?;
+        Ok(reply.input_tokens)
+    }
+
     /// GET `/v1/models` – returns model metadata list
     pub fn open_ai_v1_models(&self) -> LmcppResult<Value> {
         self.openai_json("GET", "/v1/models", None)
@@ -116,14 +126,25 @@ impl LmcppServer {
     /// POST `/v1/chat/completions/input_tokens` – counts the tokens of a chat request,
     /// without generating a reply
     pub fn open_ai_v1_chat_completions_input_tokens(&self, body: &Value) -> LmcppResult<usize> {
-        #[derive(serde::Deserialize)]
-        struct Reply {
-            input_tokens: usize,
-        }
-        let reply: Reply = self
-            .client
-            .post("/v1/chat/completions/input_tokens", body)?;
-        Ok(reply.input_tokens)
+        self.openai_input_tokens("/v1/chat/completions/input_tokens", body)
+    }
+
+    /// POST `/v1/responses` – chat in the Responses format
+    pub fn open_ai_v1_responses(&self, body: &Value) -> LmcppResult<Value> {
+        self.openai_json("POST", "/v1/responses", Some(body))
+    }
+
+    /// POST `/v1/responses` – event by event
+    pub fn open_ai_v1_responses_stream(&self, body: &Value) -> LmcppResult<ResponseStream<Value>> {
+        self.client
+            .post_stream("/v1/responses", body)
+            .map_err(Into::into)
+    }
+
+    /// POST `/v1/responses/input_tokens` – counts the tokens of a Responses request, without
+    /// generating a reply
+    pub fn open_ai_v1_responses_input_tokens(&self, body: &Value) -> LmcppResult<usize> {
+        self.openai_input_tokens("/v1/responses/input_tokens", body)
     }
 
     /// POST `/v1/embeddings` – embedding vectors for one or many inputs

@@ -1,3 +1,4 @@
+pub mod anthropic;
 pub mod apply_template;
 pub mod chat_control;
 pub mod completion;
