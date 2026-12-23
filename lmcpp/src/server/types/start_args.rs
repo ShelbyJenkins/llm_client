@@ -58,11 +58,6 @@ use crate::{
 #[command(executable = "overwritten_at_runtime")]
 pub struct ServerArgs {
     // ──────────────── Model selection ─────────────────
-    /// Human readable identifier for the model instance. Used to set the alias. If none supplied,
-    /// the alias is derived from the model's path in the required `model` field.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model_id: Option<String>,
-
     /// Path to the local model file (GGUF or GGML format).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[builder(setters(vis = "", name = model_internal))]
@@ -77,7 +72,7 @@ pub struct ServerArgs {
     // ────────────────── Server identity / binding ───────────────────
     /// Custom alias to identify the model instance. This name may appear in the
     /// REST API (for example, in health or metadata endpoints) to tag which model is
-    /// running.  
+    /// running (default: the model's file name).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-a")]
     pub alias: Option<String>,

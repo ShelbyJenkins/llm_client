@@ -173,12 +173,7 @@ impl LmcppServer {
             });
         };
 
-        let alias = server_args
-            .model_id
-            .clone()
-            .unwrap_or_else(|| model_name.clone());
-
-        server_args.alias = Some(alias);
+        server_args.alias.get_or_insert_with(|| model_name.clone());
 
         match Self::server_status(&client, Duration::from_millis(500), retry_delay.0) {
             ServerStatus::Loading => {
