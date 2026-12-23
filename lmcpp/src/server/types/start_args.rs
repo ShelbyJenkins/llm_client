@@ -201,21 +201,6 @@ pub struct ServerArgs {
     #[arg(flag = "--log-timestamps")]
     pub log_timestamps: bool,
 
-    /// Print version information and exit. When this flag is used, the server will
-    /// output its version/build info and terminate immediately (no serving).  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--version")]
-    pub version: bool,
-
-    /// Output a Bash shell completion script to stdout. Use this to generate an
-    /// autocompletion script that can be sourced in your shell for convenient CLI
-    /// tab-completion.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--completion-bash")]
-    pub completion_bash: bool,
-
     /// Number of threads to use for model inference (text generation). Setting this
     /// can optimize performance: e.g., use more threads for better throughput.
     /// `-1` means use an automatic default (likely the number of CPU cores).  
@@ -247,11 +232,10 @@ pub struct ServerArgs {
 
     /// Enforce strict CPU placement according to the mask/range. If enabled, threads
     /// will be bound strictly to the specified cores and not scheduled elsewhere
-    /// (useful for performance isolation).  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--cpu-strict")]
-    pub cpu_strict: bool,
+    /// (useful for performance isolation). Accepts 0 or 1.  
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--cpu-strict")]
+    pub cpu_strict: Option<u8>,
 
     /// Set the process/threads scheduling priority (niceness level). Values:
     /// 0 = normal, 1 = medium, 2 = high, 3 = realtime. Higher values give the server
@@ -281,13 +265,12 @@ pub struct ServerArgs {
     #[arg(option = "-Crb")]
     pub cpu_range_batch: Option<String>,
 
-    /// Strict CPU affinity for batch threads. If true, batch/prompt threads will
+    /// Strict CPU affinity for batch threads. If 1, batch/prompt threads will
     /// strictly adhere to `cpu_mask_batch`/`cpu_range_batch` settings. By default,
     /// it mirrors the `cpu_strict` setting.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--cpu-strict-batch")]
-    pub cpu_strict_batch: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--cpu-strict-batch")]
+    pub cpu_strict_batch: Option<u8>,
 
     /// Scheduling priority for batch threads. Uses the same scale as `prio` (0=normal
     /// up to 3=realtime). If not set, inherits the main priority setting.  
@@ -415,15 +398,7 @@ pub struct ServerArgs {
     #[arg(option = "--yarn-beta-fast")]
     pub yarn_beta_fast: Option<f32>,
 
-    #[builder(default)]
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    /// Dump the contents of the key-value cache to the logs. This is a verbose debug
     // ─────────────── KV-cache & memory / NUMA ────────────────────
-    /// option that will print the entire KV cache (all stored attention keys/values),
-    /// which can be very large.  
-    #[arg(flag = "--dump-kv-cache")]
-    pub dump_kv_cache: bool,
-
     #[builder(default)]
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     /// Keep the KV cache in main memory and do not offload it. Normally, if running
@@ -475,14 +450,6 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--device")]
     pub device: Option<String>,
-
-    /// List all available accelerator devices (GPUs, NPUs, etc.) and exit. Use this
-    /// to get the identifiers for use with the `device` option (no model will be
-    /// loaded when this flag is present).  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--list-devices")]
-    pub list_devices: bool,
 
     /// **Advanced:** Override the storage type of certain model tensors. Accepts a
     /// comma-separated list of overrides (format may be model-specific). For example,
