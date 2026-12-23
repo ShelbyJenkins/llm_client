@@ -78,6 +78,8 @@
 //! | `POST /detokenize`  | `detokenize()`          | [`DetokenizeRequest`]   | [`DetokenizeResponse`] |
 //! | `POST /apply-template` | `apply_template()`  | [`serde_json::Value`]   | `String`               |
 //! | `GET  /props`       | `props()`               | –                       | [`PropsResponse`]      |
+//! | `GET  /lora-adapters` | `lora_adapters()`    | –                       | [`LoadedLoraAdapter`]s |
+//! | `POST /lora-adapters` | `set_lora_adapters()` | [`LoraAdapter`]s       | –                      |
 //! | *custom*            | `status()` ¹            | –                       | [`ServerStatus`]       |
 //! | *Open AI*           | `open_ai_v1_*()`        |   [`serde_json::Value`] | [`serde_json::Value`]  |
 //! | `POST /v1/systemone` | `v1_systemone()`       | [`serde_json::Value`]   | [`serde_json::Value`]  |
@@ -111,6 +113,7 @@ pub use client::{
     detokenize::*,
     embeddings::*,
     infill::*,
+    lora_adapters::*,
     props::*,
     tokenize::*,
     types::{completion::*, generation_settings::*},
