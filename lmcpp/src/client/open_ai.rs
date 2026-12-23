@@ -17,7 +17,8 @@
 //! ```
 //!
 //! `open_ai_v1_completions_stream` and `open_ai_v1_chat_completions_stream` return the
-//! chunks of the reply as an iterator.
+//! chunks of the reply as an iterator, `open_ai_v1_chat_completions_input_tokens` only
+//! the number of tokens in the request.
 //!
 //! Internally, everything funnels through the private
 //! `LmcppServer::openai_json` helper.  That function selects `GET` or `POST`,
@@ -110,6 +111,19 @@ impl LmcppServer {
         self.client
             .post_stream("/v1/chat/completions", body)
             .map_err(Into::into)
+    }
+
+    /// POST `/v1/chat/completions/input_tokens` – counts the tokens of a chat request,
+    /// without generating a reply
+    pub fn open_ai_v1_chat_completions_input_tokens(&self, body: &Value) -> LmcppResult<usize> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            input_tokens: usize,
+        }
+        let reply: Reply = self
+            .client
+            .post("/v1/chat/completions/input_tokens", body)?;
+        Ok(reply.input_tokens)
     }
 
     /// POST `/v1/embeddings` – embedding vectors for one or many inputs
