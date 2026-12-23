@@ -137,9 +137,12 @@ pub struct CompletionRequest {
     /// ```json
     /// "response_fields": ["content", "generation_settings/n_predict"]
     /// ```
-    /// would include the generated content and also pull out the `n_predict` field from the internal generation settings into the top-level response (renaming it as needed). Fields with slashes (`generation_settings/n_predict`) indicate nested fields to extract. If a requested field is not available in the response, it will simply be omitted without error.
+    /// would include the generated content and the generation settings, with `n_predict` in its normal place in the [`CompletionResponse`]. If a requested field is not available in the response, it will simply be omitted without error.
     /// Default: None (the server will return its default set of fields).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "CompletionRequest::write_response_fields"
+    )]
     pub response_fields: Option<Vec<String>>,
 
     /// LoRA adapters to apply to this request.
@@ -168,6 +171,19 @@ pub struct CompletionRequest {
 impl CompletionRequest {
     fn cache_prompt_default() -> bool {
         true
+    }
+
+    /// The server returns `a/b` under that whole name, which has no place in
+    /// [`CompletionResponse`], so this asks for all of `a`.
+    fn write_response_fields<S: serde::Serializer>(
+        fields: &Option<Vec<String>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(fields.iter().flatten().map(|field| {
+            field
+                .split_once('/')
+                .map_or(field.as_str(), |(group, _)| group)
+        }))
     }
 }
 
