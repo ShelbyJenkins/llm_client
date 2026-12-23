@@ -26,7 +26,7 @@ use crate::{
     error::{LmcppError, LmcppResult},
     server::{
         ipc::{ServerClient, ServerClientExt, error::ClientError},
-        process::guard::ServerProcessGuard,
+        process::{guard::ServerProcessGuard, pid::pid_alive},
         types::start_args::ServerArgs,
     },
 };
@@ -250,6 +250,9 @@ impl LmcppServer {
 
                 // still loading the correct model → wait and retry
                 ServerStatus::Loading => (),
+
+                // the port can open late, e.g. while Metal compiles its shaders
+                ServerStatus::ErrorOrOffline(_) if pid_alive(guard.pid())? => (),
 
                 // this should fail instantly
                 ServerStatus::ErrorOrOffline(msg) => {
