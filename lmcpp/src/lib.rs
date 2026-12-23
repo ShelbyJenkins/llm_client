@@ -77,6 +77,7 @@
 //! | `POST /tokenize`    | `tokenize()`            | [`TokenizeRequest`]     | [`TokenizeResponse`]   |
 //! | `POST /detokenize`  | `detokenize()`          | [`DetokenizeRequest`]   | [`DetokenizeResponse`] |
 //! | `GET  /props`       | `props()`               | –                       | [`PropsResponse`]      |
+//! | `GET  /metrics`     | `metrics()`             | –                       | [`MetricsResponse`]    |
 //! | *custom*            | `status()` ¹            | –                       | [`ServerStatus`]       |
 //! | *Open AI*           | `open_ai_v1_*()`        |   [`serde_json::Value`] | [`serde_json::Value`]  |
 //! | `POST /v1/systemone` | `v1_systemone()`       | [`serde_json::Value`]   | [`serde_json::Value`]  |
@@ -109,6 +110,7 @@ pub use client::{
     detokenize::*,
     embeddings::*,
     infill::*,
+    metrics::*,
     props::*,
     tokenize::*,
     types::{completion::*, generation_settings::*},
