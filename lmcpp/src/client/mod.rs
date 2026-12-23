@@ -13,4 +13,5 @@ pub mod rerank;
 pub mod slots;
 pub mod systemone;
 pub mod tokenize;
+pub mod transcription;
 pub mod types;
