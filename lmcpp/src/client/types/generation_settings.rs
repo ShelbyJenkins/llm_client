@@ -319,7 +319,11 @@ pub struct SamplingParams {
     /// - You can also use a boolean `false` as the bias to explicitly forbid a token (equivalent to a very large negative bias).
     /// **Examples:** `[[15043, 1.0]]` might increase the likelihood of the token with ID 15043 (which could be the word "Hello"), whereas `[[15043, false]]` would prevent that token from ever being generated. You can target sequences by providing text: e.g. `[["Hello, World!", -0.5]]` will reduce the likelihood of the exact sequence "Hello, World!" (by applying a penalty to each token in that sequence), similar to a specialized presence penalty for that phrase.
     /// Default: `[]` (no bias adjustments; all tokens are considered with their default probabilities).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "SamplingParams::read_logit_bias"
+    )]
     pub logit_bias: Option<Vec<Vec<serde_json::Value>>>,
 
     /// Return top-N token probabilities with each generated token.
@@ -349,6 +353,34 @@ pub struct SamplingParams {
     /// Default: `-1` (random seed, different each run).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+}
+
+impl SamplingParams {
+    /// The server replies with `{"token": …, "bias": …}` instead of `[token, bias]`,
+    /// and with `null` as the bias of a forbidden token.
+    fn read_logit_bias<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<Vec<serde_json::Value>>>, D::Error> {
+        use serde_json::Value;
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Entry {
+            Request(Vec<Value>),
+            Reply { token: Value, bias: Option<Value> },
+        }
+
+        let entries = Option::<Vec<Entry>>::deserialize(deserializer)?;
+        Ok(entries.map(|entries| {
+            entries
+                .into_iter()
+                .map(|entry| match entry {
+                    Entry::Request(pair) => pair,
+                    Entry::Reply { token, bias } => vec![token, bias.unwrap_or(false.into())],
+                })
+                .collect()
+        }))
+    }
 }
 
 /// Custom sampler ordering for generation.
