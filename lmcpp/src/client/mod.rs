@@ -1,3 +1,4 @@
+pub mod anthropic;
 pub mod completion;
 pub mod detokenize;
 pub mod embeddings;
