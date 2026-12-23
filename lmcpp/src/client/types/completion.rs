@@ -163,8 +163,9 @@ pub struct CompletionRequest {
     ///
     /// The fields of `SamplingParams` are *flattened* so the public JSON
     /// schema and the builder API remain perfectly flat and backward‑compatible.
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub sampling: Option<SamplingParams>,
+    #[serde(flatten)]
+    #[builder(default = SamplingParams::builder().build())]
+    pub sampling: SamplingParams,
 
     /// Internal reasoning content is included in the response.
     #[serde(default, skip_serializing_if = "<&bool>::not")]

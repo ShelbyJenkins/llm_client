@@ -63,11 +63,12 @@ pub struct InfillRequest {
     ///
     /// The prompt text is inserted immediately after the
     /// `<FIM_MID>` marker (i.e. after the gap to be filled).
-    /// Use this to nudge style or give instructions; leave `None` for
+    /// Use this to nudge style or give instructions; leave it out for
     /// a plain “fill the gap” request.
     /// Optional.
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub completion: Option<CompletionRequest>,
+    #[serde(flatten)]
+    #[builder(default = CompletionRequest::builder().build())]
+    pub completion: CompletionRequest,
 }
 
 /// Helper object for `input_extra`.
