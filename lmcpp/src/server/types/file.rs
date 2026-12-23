@@ -165,27 +165,36 @@ impl ValidFile {
         }
 
         // 2. Reject directories (whether they are real dirs or symlinks to dirs)
-        let meta = std::fs::symlink_metadata(&path)
+        let mut meta = std::fs::symlink_metadata(&path)
             .map_err(|e| LmcppError::file_system("fetch symlink metadata failed", &path, e))?;
 
         if meta.file_type().is_dir() {
             return Err(LmcppError::file_system(
                 "ValidFile is_dir failed",
                 &path,
-                std::io::Error::from(ErrorKind::NotADirectory),
+                std::io::Error::from(ErrorKind::IsADirectory),
             ));
         }
 
         if meta.file_type().is_symlink() {
-            let target_meta = std::fs::metadata(&path)
+            meta = std::fs::metadata(&path)
                 .map_err(|e| LmcppError::file_system("fetch path metadata", &path, e))?;
-            if target_meta.file_type().is_dir() {
+            if meta.file_type().is_dir() {
                 return Err(LmcppError::file_system(
                     "ValidFile is_symlink failed",
                     &path,
                     std::io::Error::from(ErrorKind::InvalidInput),
                 ));
             }
+        }
+
+        // 3. Reject everything else that isn't a regular file, like devices and pipes
+        if !meta.is_file() {
+            return Err(LmcppError::file_system(
+                "ValidFile is_file failed",
+                &path,
+                std::io::Error::new(ErrorKind::InvalidInput, "not a regular file"),
+            ));
         }
 
         Ok(Self(path))
