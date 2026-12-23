@@ -11,7 +11,7 @@ use crate::{
     LmcppServer,
     error::{LmcppError, LmcppResult},
     server::{
-        handle::{LoadBudget, RetryDelay},
+        handle::{LoadBudget, RequestTimeout, RetryDelay},
         ipc::{ServerClient, uds::UdsClient},
         toolchain::builder::LmcppToolChain,
         types::start_args::ServerArgs,
@@ -29,6 +29,7 @@ use crate::{
 /// ### Deterministic budgets
 /// * **`LoadBudget`**     – max time to map weights & build a KV‑cache.  
 /// * **`RetryDelay`**     – polling cadence for `/health` & `/props`.  
+/// * **`RequestTimeout`** – longest wait for the server during a call.
 ///
 /// ### Concurrency & safety
 /// [`LmcppToolChain::run`] uses **cross‑process locks** on the cache
@@ -59,6 +60,11 @@ pub struct LmcppServerLauncher {
     /// become ready.
     #[builder(default, into)]
     pub retry_delay: RetryDelay,
+
+    /// How long a call may go without a sign of life from the server, by default 180
+    /// seconds. A reply that isn't streamed has to be complete within that time.
+    #[builder(default, into)]
+    pub request_timeout: RequestTimeout,
 }
 
 impl<S> LmcppServerLauncherBuilder<S>
@@ -111,7 +117,11 @@ impl LmcppServerLauncher {
         let executable_name = toolchain_result.executable_name.clone();
 
         let mut server_args = self.server_args.clone();
-        let client = UdsClient::new(&executable_name, server_args.host.as_deref())?;
+        let client = UdsClient::new(
+            &executable_name,
+            server_args.host.as_deref(),
+            self.request_timeout,
+        )?;
         server_args.host = Some(client.host());
 
         LmcppServer::new(

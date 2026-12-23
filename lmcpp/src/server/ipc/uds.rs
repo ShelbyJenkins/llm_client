@@ -30,6 +30,7 @@ use socket2::{Domain, SockAddr, Socket, Type};
 
 pub use super::ServerClient;
 use super::{Lines, error::*};
+use crate::server::handle::RequestTimeout;
 
 #[cfg(unix)]
 type IpcStream = UnixStream;
@@ -37,7 +38,6 @@ type IpcStream = UnixStream;
 #[cfg(windows)]
 type IpcStream = TcpStream;
 
-const TIMEOUT: Duration = Duration::from_secs(180);
 const CRLF: &str = "\r\n";
 const NL: &str = "\n";
 const UDS_MAX: usize = 91; //  108 incl. NUL byte,  104 on Solaris, 92 on macOS
@@ -47,7 +47,7 @@ const UDS_MAX: usize = 91; //  108 incl. NUL byte,  104 on Solaris, 92 on macOS
 ///
 /// The client:
 /// * lazily establishes a connection on first use and caches it,
-/// * attaches 180 s read/write time-outs (configurable per request),
+/// * attaches read/write time-outs, see [`RequestTimeout`],
 /// * silently recycles the stream on I/O or (de-)serialisation errors, and
 /// * limits response bodies to **16 MiB** as a defence-in-depth measure.
 #[derive(Debug)]
@@ -64,7 +64,7 @@ pub struct UdsClient {
 
 impl UdsClient {
     /// `host` is the path of the socket, by default a new one in the temp directory.
-    pub fn new(executable_name: &str, host: Option<&str>) -> Result<Self> {
+    pub fn new(executable_name: &str, host: Option<&str>, timeout: RequestTimeout) -> Result<Self> {
         debug_assert!(!executable_name.is_empty());
         // The server takes any other ending for a network address, and commas for a list.
         if let Some(host) = host.filter(|host| !host.ends_with(".sock") || host.contains(',')) {
@@ -74,13 +74,18 @@ impl UdsClient {
                 ),
             });
         }
+        if timeout.0.is_zero() {
+            return Err(ClientError::Setup {
+                reason: "the request timeout must be longer than zero".into(),
+            });
+        }
         let (base_url, pid_id) = Self::next_free_id(executable_name, host, 3)?;
         debug_assert!(base_url.as_os_str().len() <= UDS_MAX);
 
         let client = UdsClient {
             base_url,
             stream: None.into(),
-            timeout: TIMEOUT,
+            timeout: timeout.0,
             pid_id,
         };
         crate::trace!("Client created: {client}");
@@ -441,7 +446,7 @@ impl UdsClient {
         Self {
             base_url: dummy_endpoint,
             stream: None.into(),
-            timeout: TIMEOUT,
+            timeout: RequestTimeout::default().0,
             pid_id: "dummy_uds_client".to_string(),
         }
     }

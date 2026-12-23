@@ -78,6 +78,23 @@ impl From<std::time::Duration> for RetryDelay {
     }
 }
 
+/// Longest wait for a sign of life from the server during a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct RequestTimeout(pub std::time::Duration);
+
+impl Default for RequestTimeout {
+    fn default() -> Self {
+        RequestTimeout(Duration::from_secs(180))
+    }
+}
+
+impl From<std::time::Duration> for RequestTimeout {
+    fn from(value: std::time::Duration) -> Self {
+        RequestTimeout(value)
+    }
+}
+
 /// Handle representing a live llama.cpp server process.
 ///
 /// *Owns* a [`ServerProcessGuard`] to shut the process down and a boxed
