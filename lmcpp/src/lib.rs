@@ -110,6 +110,7 @@ pub use client::{
     embeddings::*,
     infill::*,
     props::*,
+    rerank::*,
     tokenize::*,
     types::{completion::*, generation_settings::*},
 };

@@ -4,6 +4,7 @@ pub mod embeddings;
 pub mod infill;
 pub mod open_ai;
 pub mod props;
+pub mod rerank;
 pub mod systemone;
 pub mod tokenize;
 pub mod types;
