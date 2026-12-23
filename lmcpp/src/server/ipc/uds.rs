@@ -3,7 +3,7 @@
 //!
 //! A tiny **HTTP-over-UDS** client used by the integration tests of this crate.
 //! It transparently handles platform differences (`UnixStream` vs `TcpStream` on
-//! Windows named pipes), re-uses a cached stream when possible, enforces read /
+//! Windows named pipes), opens a connection for each call, enforces read /
 //! write time-outs, and understands the subset of HTTP it needs
 //! (fixed-length, `chunked`, and `204/304` empty responses).
 //!
@@ -46,16 +46,13 @@ const UDS_MAX: usize = 91; //  108 incl. NUL byte,  104 on Solaris, 92 on macOS
 /// **temporary Unix-domain socket** (or Windows named pipe).
 ///
 /// The client:
-/// * lazily establishes a connection on first use and caches it,
-/// * attaches read/write time-outs, see [`RequestTimeout`],
-/// * silently recycles the stream on I/O or (de-)serialisation errors, and
+/// * opens a new connection for each call,
+/// * attaches read/write time-outs, see [`RequestTimeout`], and
 /// * limits response bodies to **16 MiB** as a defence-in-depth measure.
 #[derive(Debug)]
 pub struct UdsClient {
     /// Absolute path of the freshly created, process-local socket.
     base_url: PathBuf,
-    /// Cached stream. `None` until the first request succeeds.
-    stream: std::sync::RwLock<Option<IpcStream>>,
     /// Default time-out applied to `get_raw` / `post_raw`.
     timeout: Duration,
     /// Identifier for the server derived from the executable name, schema, and UUID.
@@ -84,7 +81,6 @@ impl UdsClient {
 
         let client = UdsClient {
             base_url,
-            stream: None.into(),
             timeout: timeout.0,
             pid_id,
         };
@@ -92,11 +88,7 @@ impl UdsClient {
         Ok(client)
     }
 
-    /// Convenience wrapper that normalises error handling:
-    ///
-    /// * Any low-level error (`Io`, `Timeout`, `Serde`) clears the cached
-    ///   stream so the next request starts fresh.
-    /// * Responds with the parsed body on success.
+    /// Sends a request over a new connection and returns the body of the reply.
     fn send(
         &self,
         verb: &'static str,
@@ -104,13 +96,9 @@ impl UdsClient {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Vec<u8>> {
-        let mut stream = self.acquire_stream(timeout)?;
-        match Self::send_inner(&mut stream, verb, path, body) {
-            Ok((result, saw_conn_close)) => {
-                // If the server indicated it will close the connection, drop the stream.
-                if saw_conn_close {
-                    stream.take();
-                }
+        let stream = self.open_stream(timeout)?;
+        match Self::send_inner(stream, verb, path, body) {
+            Ok(result) => {
                 // Optional debug logging of the entire body.
                 #[cfg(debug_assertions)]
                 {
@@ -120,25 +108,17 @@ impl UdsClient {
                 }
                 Ok(result)
             }
-            Err(e) => {
-                if matches!(
-                    e,
-                    ClientError::Io(_) | ClientError::Timeout(_) | ClientError::Serde(_)
-                ) {
-                    stream.take();
-                }
-                Err(e.or_timeout(timeout))
-            }
+            Err(e) => Err(e.or_timeout(timeout)),
         }
     }
 
     /// Sends a request and reads the reply up to its body.
-    fn request<S: Read + Write>(
-        mut stream: S,
+    fn request(
+        mut stream: IpcStream,
         verb: &'static str,
         path: &str,
         body: &[u8],
-    ) -> Result<Reply<S>> {
+    ) -> Result<Reply> {
         // Prevents header-injection vulnerabilities during development.
         debug_assert!(path.starts_with('/') && !path.contains('\r') && !path.contains('\n'));
 
@@ -177,7 +157,6 @@ impl UdsClient {
         debug_assert!((100..=599).contains(&status));
 
         // Scan headers we care about (Content-Length and Transfer-Encoding).
-        let mut saw_conn_close = false;
         let mut content_len: Option<usize> = None;
         let mut chunked = false;
         loop {
@@ -191,10 +170,6 @@ impl UdsClient {
             }
 
             let header = line.to_ascii_lowercase();
-            // mark if the peer plans to close
-            if header.trim() == "connection: close" {
-                saw_conn_close = true;
-            }
             if let Some(v) = header.strip_prefix("content-length:") {
                 content_len = v.trim().parse::<usize>().ok();
             } else if header.trim() == "transfer-encoding: chunked" {
@@ -207,7 +182,6 @@ impl UdsClient {
 
         Ok(Reply {
             status,
-            saw_conn_close,
             content_len,
             chunked,
             reader,
@@ -217,16 +191,14 @@ impl UdsClient {
     /// Core request/response state machine.  
     /// See source for exhaustive inline assertions.
     fn send_inner(
-        stream_slot: &mut Option<IpcStream>,
+        stream: IpcStream,
         verb: &'static str,
         path: &str,
         body: Option<&[u8]>,
-    ) -> Result<(Vec<u8>, bool)> {
-        let stream = stream_slot.as_mut().unwrap();
+    ) -> Result<Vec<u8>> {
         // Use an empty slice when the caller supplies no body.
         let Reply {
             status,
-            saw_conn_close,
             content_len,
             chunked,
             mut reader,
@@ -235,28 +207,25 @@ impl UdsClient {
         // Build a descriptive ClientError for any non-2xx status.
         if status / 100 != 2 {
             let body = Self::read_body(&mut reader, chunked, content_len)?;
-            if saw_conn_close {
-                stream_slot.take();
-            }
             return Err(ClientError::remote(status, &body));
         }
 
         // Fast-return for bodies that must be empty.
         if status == 204 || status == 304 || content_len == Some(0) {
-            return Ok((b"null".to_vec(), saw_conn_close));
+            return Ok(b"null".to_vec());
         }
         // When Content-Length is present, read exactly that many bytes.
         if let Some(len) = content_len {
             let mut buf = vec![0; len];
             reader.read_exact(&mut buf)?; //  reads exactly len bytes
-            return Ok((buf, saw_conn_close)); //  hands raw bytes back
+            return Ok(buf); //  hands raw bytes back
         }
 
         // Otherwise fall back to the capped, chunk-aware reader.
         let body_buf = Self::read_body(&mut reader, chunked, content_len)?;
 
         // Parse the JSON into the caller’s requested type.
-        Ok((body_buf, saw_conn_close))
+        Ok(body_buf)
     }
 
     /// Reads an HTTP body, honouring *either* `chunked` transfer encoding
@@ -376,25 +345,6 @@ impl UdsClient {
         })
     }
 
-    /// Returns a **mutable borrow** to the cached stream, opening a new one on
-    /// demand and installing the requested time-out on both directions.
-    fn acquire_stream(
-        &self,
-        timeout: Duration,
-    ) -> Result<std::sync::RwLockWriteGuard<'_, Option<IpcStream>>> {
-        // Enforce a positive timeout at development time.
-        debug_assert!(timeout > Duration::ZERO);
-
-        // Take ONE mutable borrow for the whole function.
-        let mut borrow = self.stream.write().expect("Failed to lock stream");
-
-        if borrow.is_none() {
-            *borrow = Some(self.open_stream(timeout)?);
-        }
-
-        Ok(borrow)
-    }
-
     fn open_stream(&self, timeout: Duration) -> io::Result<IpcStream> {
         let s = self.connect_stream()?;
         // Apply read- and write-side timeouts so a misbehaving peer cannot stall forever.
@@ -445,7 +395,6 @@ impl UdsClient {
         let dummy_endpoint = std::env::temp_dir().join("dummy.sock");
         Self {
             base_url: dummy_endpoint,
-            stream: None.into(),
             timeout: RequestTimeout::default().0,
             pid_id: "dummy_uds_client".to_string(),
         }
@@ -478,7 +427,6 @@ impl ServerClient for UdsClient {
     fn post_lines(&self, path: &str, body: &[u8]) -> Result<Lines> {
         let timeout = self.timeout;
         let start = || {
-            // Not the cached stream, which other calls would have to wait for.
             let stream = self.open_stream(timeout)?;
             let mut reply = Self::request(stream, "POST", path, body)?;
             if reply.status / 100 != 2 {
@@ -512,12 +460,11 @@ impl ServerClient for UdsClient {
 }
 
 /// A reply whose body is still to be read.
-struct Reply<S> {
+struct Reply {
     status: u16,
-    saw_conn_close: bool,
     content_len: Option<usize>,
     chunked: bool,
-    reader: BufReader<S>,
+    reader: BufReader<IpcStream>,
 }
 
 /// Decodes the `chunked` transfer encoding while the reply arrives.
@@ -645,7 +592,6 @@ mod tests {
             http: String,
             keep_open: bool,
             expect: std::result::Result<serde_json::Value, u16>,
-            expect_stream_cached: bool,
         }
 
         /* ── canned HTTP responses ── */
@@ -677,35 +623,30 @@ mod tests {
                 http: fixed_http,
                 keep_open: true,
                 expect: Ok(json!({"ok": true})),
-                expect_stream_cached: true,
             },
             Case {
                 name: "chunked_ok",
                 http: chunked_http,
                 keep_open: false,
                 expect: Ok(json!({"hello": "world"})),
-                expect_stream_cached: true, // no “Connection: close” header ⇒ keep
             },
             Case {
                 name: "conn_close",
                 http: conn_close_http,
                 keep_open: false,
                 expect: Ok(serde_json::Value::Null),
-                expect_stream_cached: false,
             },
             Case {
                 name: "no_content_204",
                 http: no_content_http,
                 keep_open: false,
                 expect: Ok(serde_json::Value::Null),
-                expect_stream_cached: true,
             },
             Case {
                 name: "err_500",
                 http: err_500_http,
                 keep_open: false,
                 expect: Err(500),
-                expect_stream_cached: true, // error is `Remote`, stream retained
             },
         ];
 
@@ -736,17 +677,6 @@ mod tests {
                     }
                 }
             }
-
-            assert_eq!(
-                client
-                    .stream
-                    .read()
-                    .expect("Failed to lock stream")
-                    .is_some(),
-                case.expect_stream_cached,
-                "case `{}` unexpected stream-caching behaviour",
-                case.name
-            );
         }
     }
 
