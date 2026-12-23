@@ -216,14 +216,6 @@ pub struct ServerArgs {
     #[arg(flag = "--completion-bash")]
     pub completion_bash: bool,
 
-    /// Print the full prompt context before generation. This includes any system or
-    /// role prompts and the user's input after template processing. Useful for
-    /// debugging to see exactly what the model is given.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--verbose-prompt")]
-    pub verbose_prompt: bool,
-
     /// Number of threads to use for model inference (text generation). Setting this
     /// can optimize performance: e.g., use more threads for better throughput.
     /// `-1` means use an automatic default (likely the number of CPU cores).  
@@ -454,14 +446,6 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--cache-type-v")]
     pub cache_type_v: Option<String>,
-
-    /// Threshold for KV cache defragmentation (fraction of free space). If the KV
-    /// memory fragmentation exceeds this fraction, the cache will be defragmented.
-    /// For example, 0.1 (10%) by default; set to a negative value to disable
-    /// auto-defragmentation.  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--defrag-thold")]
-    pub defrag_thold: Option<f32>,
 
     /// Number of parallel sequences (requests) to decode simultaneously. This allows
     /// the model to handle N requests in parallel by dividing the context among them
@@ -773,13 +757,6 @@ pub struct ServerArgs {
     #[arg(option = "--draft-p-min")]
     pub draft_p_min: Option<f32>,
 
-    /// Context size for the draft model. If non-zero, overrides the default context
-    /// length of the draft model. Usually this can remain 0 (use model's own context
-    /// size) unless you need to limit or extend it explicitly.  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "-cd")]
-    pub ctx_size_draft: Option<u64>,
-
     /// Device specification for the draft model. Similar format to `--device`, you
     /// can specify which GPU(s) (or CPU) to use for the smaller draft model. This
     /// allows running the draft model on a different device than the main model if
@@ -815,23 +792,6 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-ctvd")]
     pub cache_type_v_draft: Option<String>,
-
-    // ───────────────────────── Audio / TTS ──────────────────────────
-    /// Path to a vocoder model file for text-to-speech (TTS). If provided along with
-    /// an LLM that outputs phonemes or audio tokens, the server can generate audio
-    /// waveforms from text. Typically used with multi-modal models that support
-    /// speech.  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "-mv")]
-    pub model_vocoder: Option<String>,
-
-    /// When using a TTS vocoder, enable guided tokens to improve word recall. Guided
-    /// tokens provide hints or anchor points to the vocoder to ensure it pronounces
-    /// all words clearly and in order. This can help with TTS accuracy and consistency.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--tts-use-guide-tokens")]
-    pub tts_use_guide_tokens: bool,
 }
 
 use server_args_builder::{IsComplete, IsSet, IsUnset, SetModel, State};
