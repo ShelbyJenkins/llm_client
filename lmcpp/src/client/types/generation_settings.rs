@@ -123,10 +123,6 @@ pub struct GenerationSettings {
     pub timings_per_token: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_n_sigma: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub xtc_probability: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub xtc_threshold: Option<f32>,
     #[serde(flatten)]
     pub sampling: SamplingParams,
 }
