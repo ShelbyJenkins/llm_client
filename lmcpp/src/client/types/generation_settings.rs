@@ -153,7 +153,7 @@ pub struct SamplingParams {
     /// The top-K sampler will only consider this many most-likely tokens at each generation step. A smaller `top_k` means the model has fewer options (making it more deterministic), while a larger `top_k` (or 0) means essentially no restriction.
     /// Default: `40`. (Set `0` to disable top-K filtering entirely.)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub top_k: Option<u32>,
+    pub top_k: Option<i32>,
 
     /// Limit the next token selection to a cumulative probability.
     ///
