@@ -31,13 +31,13 @@ pub fn cmake_is_available() -> LmcppResult<()> {
 
     crate::trace!("CMake detected: {}", version_line);
 
-    // Enforce the minimum required feature level (≥ 3.15)
+    // Enforce the minimum required feature level (≥ 3.18)
     const MIN_MAJOR: u32 = 3;
-    const MIN_MINOR: u32 = 15;
+    const MIN_MINOR: u32 = 18;
     if (major, minor) < (MIN_MAJOR, MIN_MINOR) {
         Err(LmcppError::InvalidConfig {
             field: "CMake",
-            reason: "requires ≥ 3.15".into(),
+            reason: "requires ≥ 3.18".into(),
         })
     } else {
         Ok(())
@@ -224,7 +224,7 @@ mod tests {
 
         assert!(
             result.is_ok(),
-            "Expected Ok(()) for version ≥ 3.15, got {result:?}"
+            "Expected Ok(()) for version ≥ 3.18, got {result:?}"
         );
     }
 
@@ -247,7 +247,7 @@ mod tests {
 
         assert!(
             result.is_err(),
-            "Expected Err(..) for version < 3.15, got {result:?}"
+            "Expected Err(..) for version < 3.18, got {result:?}"
         );
     }
 

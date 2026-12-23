@@ -100,9 +100,9 @@ use crate::{
 const DEFAULT_PROJECT_NAME: &str = "llama_cpp_toolchain";
 const DEFAULT_FAIL_LIMIT: u8 = 3;
 
-/// https://github.com/ggml-org/llama.cpp/releases/tag/b6097
-/// 2025/08/05
-const LLAMA_CPP_DEFAULT_TAG: &str = "b6097";
+/// https://github.com/ggml-org/llama.cpp/releases/tag/b13368
+/// 2026/12/16
+const LLAMA_CPP_DEFAULT_TAG: &str = "b13368";
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub const LMCPP_SERVER_EXECUTABLE: &str = "llama-server";
@@ -187,8 +187,8 @@ impl LmcppToolChain {
     /// Skip the distributed-compute RPC back-end unless you need it.
     pub const RPC_OFF: &str = "-DGGML_RPC=OFF";
 
-    /// Omit libcurl to remove HTTP/HF download code (models must be local).
-    pub const CURL_OFF: &str = "-DLLAMA_CURL=OFF";
+    /// Omit OpenSSL to remove HTTPS download code (models must be local).
+    pub const OPENSSL_OFF: &str = "-DLLAMA_OPENSSL=OFF";
 
     /// Optional helper for llama-llguidance structured-output; keep off by default.
     pub const LLGUIDANCE_ON: &str = "-DLLAMA_LLGUIDANCE=ON";
@@ -363,7 +363,7 @@ impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
             });
         }
 
-        chain.build_args.insert(LmcppToolChain::CURL_OFF.into());
+        chain.build_args.insert(LmcppToolChain::OPENSSL_OFF.into());
         if !chain.rpc_enabled {
             chain.build_args.insert(LmcppToolChain::RPC_OFF.into());
         }
@@ -689,14 +689,17 @@ mod tests {
     fn build_args_are_sorted_and_deduped() {
         let chain = LmcppToolChain::builder()
             .build_arg("-DGGML_RPC=OFF") // duplicate …
-            .build_arg("-DLLAMA_CURL=OFF")
+            .build_arg("-DLLAMA_OPENSSL=OFF")
             .build_arg("-DGGML_RPC=OFF") // … to be deduped
             .build_only()
             .build()
             .expect("builder must succeed");
 
         let actual: Vec<_> = chain.build_args.iter().cloned().collect();
-        let expected = vec!["-DGGML_RPC=OFF".to_string(), "-DLLAMA_CURL=OFF".to_string()];
+        let expected = vec![
+            "-DGGML_RPC=OFF".to_string(),
+            "-DLLAMA_OPENSSL=OFF".to_string(),
+        ];
 
         assert_eq!(
             actual, expected,
@@ -789,8 +792,8 @@ mod tests {
         for s in scenarios {
             let flags = &s.chain.build_args;
             assert!(
-                flags.contains(LmcppToolChain::CURL_OFF),
-                "{}: CURL_OFF missing",
+                flags.contains(LmcppToolChain::OPENSSL_OFF),
+                "{}: OPENSSL_OFF missing",
                 s.name
             );
             assert_eq!(
