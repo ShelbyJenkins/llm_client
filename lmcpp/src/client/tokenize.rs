@@ -29,7 +29,7 @@ pub struct TokenizeRequest {
     ///
     /// If set to `true`, special tokens (like the beginning-of-stream token) will be included in the token sequence.
     /// Default: `false` (no special tokens are added unless the model’s tokenizer inherently does so).
-    #[serde(skip_serializing_if = "<&bool>::not")]
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     pub add_special: bool,
 
@@ -37,7 +37,7 @@ pub struct TokenizeRequest {
     ///
     /// If `true`, the tokenization result will include each token’s text (or byte sequence) in addition to its ID.
     /// If `false`, the result will only be a list of token ID numbers. Default: `false`.
-    #[serde(skip_serializing_if = "<&bool>::not")]
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     pub with_pieces: bool,
 }

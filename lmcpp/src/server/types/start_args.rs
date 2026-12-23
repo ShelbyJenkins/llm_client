@@ -99,7 +99,7 @@ pub struct ServerArgs {
     /// Disable the built-in web interface. By default, the server provides a basic
     /// Web UI at the root URL; if this flag is set, only the API endpoints (e.g.,
     /// `/completion`, `/chat`) will be available.  
-    #[serde(skip_serializing_if = "<&bool>::not")]
+    #[serde(default = "ServerArgs::no_webui_default")]
     #[builder(default = true)]
     #[arg(flag = "--no-webui")]
     pub no_webui: bool,
@@ -759,6 +759,12 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-ctvd")]
     pub cache_type_v_draft: Option<String>,
+}
+
+impl ServerArgs {
+    fn no_webui_default() -> bool {
+        true
+    }
 }
 
 use server_args_builder::{IsComplete, IsSet, IsUnset, SetModel, State};
