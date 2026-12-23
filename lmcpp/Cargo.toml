@@ -1,7 +1,7 @@
 [package]
 authors=["Shelby Jenkins"]
 categories=["api-bindings", "development-tools"]
-description="Rust bindings for llama.cpp's server with managed toolchain, typed endpoints, and UDS/HTTP support"
+description="Rust bindings for llama.cpp's server with managed toolchain, typed endpoints, and UDS support"
 documentation="https://docs.rs/lmcpp"
 edition.workspace=true
 homepage="https://github.com/shelbyJenkins/llm_client"

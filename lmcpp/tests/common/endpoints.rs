@@ -9,9 +9,6 @@ use lmcpp::*;
 /// Runs a happy-path request against every endpoint and returns early on the
 /// first error.
 ///
-/// The caller decides whether to launch the server over UDS or HTTP; this
-/// helper is transport-agnostic.
-///
 /// ### Guarantees
 /// * No network or GPU is strictly required (CPU backend + local tiny model).
 /// * Leaves the `LmcppServer` instance alive; shutdown is handled by `Drop`.

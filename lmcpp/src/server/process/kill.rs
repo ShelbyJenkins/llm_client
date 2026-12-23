@@ -53,7 +53,7 @@ use std::{
 
 use super::{error::*, pid::*, *};
 
-pub fn kill_by_client(pidfile_path: &Path, host: &str, port: Option<u16>) -> Result<()> {
+pub fn kill_by_client(pidfile_path: &Path, host: &str) -> Result<()> {
     // ── 1 ▪ PID-file fast path ────────────────────────────────────────────
     let pid: Option<u32> = std::fs::read_to_string(pidfile_path)
         .ok()
@@ -89,12 +89,7 @@ pub fn kill_by_client(pidfile_path: &Path, host: &str, port: Option<u16>) -> Res
     };
 
     // ── 2 ▪ Fallback: argv scan for --host / -h ───────────────────────────
-    // Over HTTP many programs share a host, only the port tells them apart.
-    let port = port.map(|p| p.to_string());
-    let patterns: &[&[&str]] = match &port {
-        Some(port) => &[&["--host", host, "--port", port]],
-        None => &[&["--host", host], &["-h", host]],
-    };
+    let patterns: &[&[&str]] = &[&["--host", host], &["-h", host]];
     if let Some(pid) = get_server_pid_by_cmd_args(patterns) {
         crate::info!("Killing server at {host} (PID {pid}) via argv scan");
         match kill_pids(&[pid], POLITE_WAIT) {
@@ -558,7 +553,7 @@ mod tests {
             }
 
             // -------- exercise ------------------------------------------------
-            let result = kill_by_client(&pidfile_path, host, None);
+            let result = kill_by_client(&pidfile_path, host);
 
             // -------- assertions ---------------------------------------------
             if expect_ok {

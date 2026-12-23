@@ -1,5 +1,4 @@
 pub mod error;
-pub mod http;
 pub mod uds;
 
 pub use error::*;
@@ -8,8 +7,7 @@ pub trait ServerClient: std::fmt::Display + std::fmt::Debug + Send + Sync {
     fn get_raw(&self, path: &str) -> Result<Vec<u8>>;
     fn post_raw(&self, path: &str, body: &[u8]) -> Result<Vec<u8>>;
     fn stop(&self) -> Result<()>;
-    /// This represents what the host server arg is set to.
-    /// It is not necessarily the same as the host used in the base URL.
+    /// The `host` argument of the server: the path of its socket.
     fn host(&self) -> String;
     /// A unique identifier for the server client. Used to differentiate
     /// and create the file that stores the PID of the server process.

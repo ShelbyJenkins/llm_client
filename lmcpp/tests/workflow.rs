@@ -10,10 +10,8 @@
 //!   * macOS   → CPU / Metal  
 //! * **Build‑install mode** – `InstallOnly` or `BuildOnly`
 //!
-//! For every `(backend, mode)` pair we launch the server under **two** transport
-//! permutations: default UDS, and `--http`.
-//! Each instance is then validated by invoking **every public
-//! inference endpoint** through `common::endpoints`.
+//! For every `(backend, mode)` pair we launch a server and validate it by invoking
+//! **every public inference endpoint** through `common::endpoints`.
 
 use lmcpp::*;
 use serial_test::serial;
@@ -51,35 +49,18 @@ fn workflow_variants_windows() -> LmcppResult<()> {
             "unexpected tool-chain status"
         );
 
-        /* ── Prepare launcher permutations ───────────────────────── */
-
-        let launchers = vec![
-            // Default UDS
-            LmcppServerLauncher::builder()
-                .toolchain(toolchain.clone())
-                .server_args(common::server_args()?)
-                .build(),
-            // HTTP via explicit flag
-            LmcppServerLauncher::builder()
-                .toolchain(toolchain.clone())
-                .server_args(common::server_args()?)
-                .http(true)
-                .build(),
-        ];
-
         /* ── Launch & exercise endpoints ─────────────────────────── */
-        for (launch_idx, launcher) in launchers.into_iter().enumerate() {
-            let server = launcher
-                .load()
-                .expect(&format!("launcher {launch_idx} failed in case {case_idx}"));
+        let server = LmcppServerLauncher::builder()
+            .toolchain(toolchain)
+            .server_args(common::server_args()?)
+            .load()
+            .expect(&format!("launch failed in case {case_idx}"));
 
-            common::endpoints::exercise_all(&server).expect(&format!(
-                "endpoints failed (launcher {launch_idx}, case {case_idx})"
-            ));
-            let pid = pid_from_pidfile(&server.pidfile_path).expect("failed to read pid");
-            server.stop()?;
-            assert!(!pid_alive(pid).expect("failed to check pid liveness"));
-        }
+        common::endpoints::exercise_all(&server)
+            .expect(&format!("endpoints failed in case {case_idx}"));
+        let pid = pid_from_pidfile(&server.pidfile_path).expect("failed to read pid");
+        server.stop()?;
+        assert!(!pid_alive(pid).expect("failed to check pid liveness"));
     }
     Ok(())
 }

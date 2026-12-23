@@ -66,6 +66,14 @@ impl UdsClient {
     /// `host` is the path of the socket, by default a new one in the temp directory.
     pub fn new(executable_name: &str, host: Option<&str>) -> Result<Self> {
         debug_assert!(!executable_name.is_empty());
+        // The server takes any other ending for a network address, and commas for a list.
+        if let Some(host) = host.filter(|host| !host.ends_with(".sock") || host.contains(',')) {
+            return Err(ClientError::Setup {
+                reason: format!(
+                    "host {host:?} must be the path of a socket: ending in `.sock`, without commas"
+                ),
+            });
+        }
         let (base_url, pid_id) = Self::next_free_id(executable_name, host, 3)?;
         debug_assert!(base_url.as_os_str().len() <= UDS_MAX);
 

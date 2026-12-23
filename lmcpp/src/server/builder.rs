@@ -5,8 +5,6 @@
 //! **compile → spawn → connect → handle** lifecycle of a `llama.cpp` server.
 //! For complete semantics see [`LmcppServerLauncher`].
 
-use std::path::PathBuf;
-
 use bon::Builder;
 
 use crate::{
@@ -14,7 +12,7 @@ use crate::{
     error::{LmcppError, LmcppResult},
     server::{
         handle::{LoadBudget, RetryDelay},
-        ipc::{ServerClient, http::HttpClient, uds::UdsClient},
+        ipc::{ServerClient, uds::UdsClient},
         toolchain::builder::LmcppToolChain,
         types::start_args::ServerArgs,
     },
@@ -23,9 +21,7 @@ use crate::{
 /// Fluent one‑shot *builder & bootstrapper* that
 ///
 /// 1. **Builds / validates** a `llama‑server` binary through [`LmcppToolChain`].  
-/// 2. **Determines transport** deterministically  
-///    * **UDS** ­when *all* of `http`, `host`, and `port` are unset.  
-///    * **HTTP** in every other case.  
+/// 2. **Picks the Unix socket**: `host`, or a new one in the temp directory.  
 /// 3. **Spawns or attaches** to the process and blocks until the model
 ///    reaches the `RunningModel` state, mirroring the server’s internal
 ///    state‑machine (`Loading` → `RunningModel` → `ErrorOrOffline`).
@@ -51,13 +47,8 @@ pub struct LmcppServerLauncher {
     pub toolchain: LmcppToolChain,
 
     /// Strongly‑typed CLI configuration forwarded verbatim to the server
-    /// process (e.g. `model`, `host`, `port`).
+    /// process (e.g. `model`, `host`).
     pub server_args: ServerArgs,
-
-    /// Explicit request for the HTTP transport.
-    /// Ignored if `host`/`port` are preset.
-    #[builder(default)]
-    pub http: bool,
 
     /// Upper bound on time spent mapping model weights and creating the
     /// KV‑cache (mirrors the `Loading` → `RunningModel` transition).
@@ -74,7 +65,7 @@ impl<S> LmcppServerLauncherBuilder<S>
 where
     S: lmcpp_server_launcher_builder::IsComplete,
 {
-    /// Compile (or reuse) the binary, decide transport, spawn / attach,
+    /// Compile (or reuse) the binary, spawn / attach,
     /// and block until the model is healthy.  
     /// Returns a fully‑initialised [`LmcppServer`] handle.
     pub fn load(self) -> LmcppResult<LmcppServer> {
@@ -83,7 +74,7 @@ where
 }
 
 impl LmcppServerLauncher {
-    /// Compile (or reuse) the binary, decide transport, spawn / attach,
+    /// Compile (or reuse) the binary, spawn / attach,
     /// and block until the model is healthy.  
     /// Returns a fully‑initialised [`LmcppServer`] handle.
     pub fn load(&self) -> LmcppResult<LmcppServer> {
@@ -119,87 +110,9 @@ impl LmcppServerLauncher {
         crate::info!(msg);
         let executable_name = toolchain_result.executable_name.clone();
 
-        let server_args = self.server_args.clone();
-
-        // The server listens on a Unix socket whenever the host ends in `.sock`.
-        let host_is_socket = server_args
-            .host
-            .as_deref()
-            .is_some_and(|host| host.ends_with(".sock"));
-        if !host_is_socket
-            && (self.http || server_args.host.is_some() || server_args.port.is_some())
-        {
-            return self.load_http(server_args, bin_path, bin_dir, executable_name);
-        } else {
-            return self.load_uds(server_args, bin_path, bin_dir, executable_name);
-        }
-    }
-
-    fn load_uds(
-        &self,
-        mut server_args: ServerArgs,
-        bin_path: PathBuf,
-        bin_dir: PathBuf,
-        executable_name: String,
-    ) -> LmcppResult<LmcppServer> {
-        debug_assert!(
-            server_args
-                .host
-                .as_deref()
-                .is_none_or(|host| host.ends_with(".sock")),
-            "load_uds should only be called without a host or with the path of a socket"
-        );
-
+        let mut server_args = self.server_args.clone();
         let client = UdsClient::new(&executable_name, server_args.host.as_deref())?;
-
         server_args.host = Some(client.host());
-
-        LmcppServer::new(
-            bin_path,
-            bin_dir,
-            server_args,
-            self.load_budget.clone(),
-            self.retry_delay.clone(),
-            Box::new(client),
-        )
-    }
-
-    fn load_http(
-        &self,
-        mut server_args: ServerArgs,
-        bin_path: PathBuf,
-        bin_dir: PathBuf,
-        executable_name: String,
-    ) -> LmcppResult<LmcppServer> {
-        debug_assert!(
-            self.http || server_args.host.is_some() || server_args.port.is_some(),
-            "load_http should only be called when http is true or host/port are set"
-        );
-
-        let client = HttpClient::new(
-            &executable_name,
-            server_args.host.as_deref(),
-            server_args.port,
-        )?;
-
-        if let Some(args_host) = server_args.host.as_deref() {
-            debug_assert_eq!(
-                args_host,
-                &client.host(),
-                "Host in server_args should match the client's host"
-            );
-        } else {
-            server_args.host = Some(client.host());
-        }
-
-        if let Some(args_port) = server_args.port {
-            debug_assert_eq!(
-                args_port, client.port,
-                "Port in server_args should match the client's port"
-            );
-        } else {
-            server_args.port = Some(client.port);
-        }
 
         LmcppServer::new(
             bin_path,

@@ -82,17 +82,11 @@ pub struct ServerArgs {
     #[arg(option = "-a")]
     pub alias: Option<String>,
 
-    /// Host address or UNIX socket path to bind the HTTP server to. Use an IP (like
-    /// `"127.0.0.1"` or `"0.0.0.0"`) or a socket path ending in `.sock` for a UNIX
-    /// domain socket. Defaults to `127.0.0.1` (localhost).  
+    /// Path of the UNIX socket for the server to listen on, ending in `.sock` (default: a
+    /// new one in the temp directory).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--host")]
     pub host: Option<String>,
-
-    /// TCP port for the HTTP server to listen on (default is 8080).  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--port")]
-    pub port: Option<u16>,
 
     /// Informational tags, shown by `/v1/models`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1029,28 +1023,6 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--sse-ping-interval")]
     pub sse_ping_interval: Option<i64>,
-
-    /// Comma-separated origins whose pages may call the server from a browser (default
-    /// `*`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--cors-origins")]
-    pub cors_origins: Option<String>,
-
-    /// Comma-separated methods for these calls (default `GET, POST, DELETE, OPTIONS`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--cors-methods")]
-    pub cors_methods: Option<String>,
-
-    /// Comma-separated headers for these calls (default `*`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--cors-headers")]
-    pub cors_headers: Option<String>,
-
-    /// Don't allow credentials in these calls.
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--no-cors-credentials")]
-    pub no_cors_credentials: bool,
 
     /// Enable prompt cache reuse with a minimum prefix length. If set to N > 0 and
     /// the new prompt starts with at least N tokens in common with the previous

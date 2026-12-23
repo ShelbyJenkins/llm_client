@@ -9,7 +9,7 @@
 //!
 //! ## Typical usage
 //! ```text
-//! # Start a local model (Unix Domain Socket by default)
+//! # Start a local model
 //! $ lmcpp-server-cli -m ./google_gemma-3-1b-it-qat-Q4_K_M.gguf
 //!
 //! # Maintenance helpers
@@ -39,10 +39,6 @@ struct Cli {
     /// Local GGUF file
     #[arg(long, short = 'm', value_name = "PATH", required = true)]
     local_model_path: Option<PathBuf>,
-
-    /// Expose HTTP even if no host/port given
-    #[arg(long)]
-    http: bool,
 
     // Optional tuning knobs
     #[command(flatten)]
@@ -107,7 +103,6 @@ fn main() -> LmcppResult<()> {
     let server = LmcppServerLauncher::builder()
         .toolchain(toolchain)
         .server_args(ServerArgs::builder().model(model_path)?.build())
-        .http(cli.http)
         .load_budget(LoadBudget(Duration::from_secs(
             cli.timing.load_budget_secs.into(),
         )))

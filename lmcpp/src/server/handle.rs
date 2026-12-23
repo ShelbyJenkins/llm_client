@@ -81,7 +81,7 @@ impl From<std::time::Duration> for RetryDelay {
 /// Handle representing a live llama.cpp server process.
 ///
 /// *Owns* a [`ServerProcessGuard`] to shut the process down and a boxed
-/// [`ServerClient`] to perform HTTP/IPC calls.
+/// [`ServerClient`] to talk to it.
 ///
 /// # Equality & Hashing
 /// Two handles compare equal (and hash alike) when they refer to the same
@@ -90,7 +90,7 @@ impl From<std::time::Duration> for RetryDelay {
 pub struct LmcppServer {
     /// Guarantees the external process is killed when the handle is dropped.
     pub guard: ServerProcessGuard,
-    /// Low‑level HTTP/IPC client bound to the server’s base URL.
+    /// Low‑level client bound to the server’s socket.
     pub client: Box<dyn ServerClient>,
     /// Canonicalised model filename the caller expects to be loaded.
     pub model_name: String,
@@ -108,8 +108,7 @@ impl LmcppServer {
     /// * `server_args` – command‑line arguments describing the model source.
     /// * `load_budget` – time‑limit for model *loading* after the binary runs.
     /// * `retry_delay` – interval between `/health` polls.
-    /// * `client` – pre‑configured HTTP/IPC client pointing at the _target_
-    ///   host/port.
+    /// * `client` – client of the socket the server will listen on.
     ///
     /// # Errors
     /// * [`LmcppError::InvalidConfig`] for malformed model specs.
@@ -169,11 +168,7 @@ impl LmcppServer {
                 crate::error!(
                     "The client at that address is already loading a model. This shouldn't happen. Attempting to kill it before starting LmcppServer with correct model."
                 );
-                crate::server::process::kill::kill_by_client(
-                    &pidfile_path,
-                    &client.host(),
-                    server_args.port,
-                )?;
+                crate::server::process::kill::kill_by_client(&pidfile_path, &client.host())?;
             }
             ServerStatus::RunningModel(running_model_name) => {
                 crate::error!(
@@ -181,11 +176,7 @@ impl LmcppServer {
                     model_name,
                     running_model_name
                 );
-                crate::server::process::kill::kill_by_client(
-                    &pidfile_path,
-                    &client.host(),
-                    server_args.port,
-                )?;
+                crate::server::process::kill::kill_by_client(&pidfile_path, &client.host())?;
             }
             ServerStatus::ErrorOrOffline(_) => (), // Expected
         };
@@ -250,7 +241,7 @@ impl LmcppServer {
                 // still loading the correct model → wait and retry
                 ServerStatus::Loading => (),
 
-                // the port can open late, e.g. while Metal compiles its shaders
+                // the socket can open late, e.g. while Metal compiles its shaders
                 ServerStatus::ErrorOrOffline(_) if pid_alive(guard.pid())? => (),
 
                 // this should fail instantly
