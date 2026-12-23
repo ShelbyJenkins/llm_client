@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use super::model::*;
 use crate::{
-    client::types::generation_settings::Pooling,
+    client::types::generation_settings::{Pooling, Sampler},
     error::{LmcppError, LmcppResult},
 };
 
@@ -68,6 +68,11 @@ pub struct ServerArgs {
     #[builder(setters(vis = "", name = model_internal))]
     #[arg(option = "-m")]
     pub model: Option<LocalModelPath>,
+
+    /// Other files of a split model, if they are not next to `model`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--shard")]
+    pub shards: Option<Vec<String>>,
 
     // ────────────────── Server identity / binding ───────────────────
     /// Custom alias to identify the model instance. This name may appear in the
@@ -88,6 +93,11 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--port")]
     pub port: Option<u16>,
+
+    /// Informational tags, shown by `/v1/models`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--tags")]
+    pub tags: Option<Vec<String>>,
 
     // ─────────────────── Endpoint feature flags ─────────────────────
     /// Run in embedding-only mode. This enables only the embedding generation
@@ -113,6 +123,12 @@ pub struct ServerArgs {
     #[builder(default)]
     #[arg(flag = "--metrics")]
     pub metrics_endpoint: bool,
+
+    /// Turn off the `/slots` endpoint.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-slots")]
+    pub no_slots: bool,
 
     /// Enable the properties endpoint. When on, a `/props` endpoint is available to
     /// change global generation settings via POST (e.g., adjusting default parameters
@@ -164,6 +180,29 @@ pub struct ServerArgs {
     #[arg(option = "-lv")]
     pub verbosity: Option<u8>,
 
+    /// Leave the prefix out of log messages.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-log-prefix")]
+    pub no_log_prefix: bool,
+
+    /// Leave the timestamps out of log messages.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-log-timestamps")]
+    pub no_log_timestamps: bool,
+
+    /// Write the log to standard output, as one JSON object per line.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--log-jsonl")]
+    pub log_jsonl: bool,
+
+    /// Save every prompt to this directory, for debugging.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--log-prompts-dir")]
+    pub log_prompts_dir: Option<String>,
+
     /// Number of threads to use for model inference (text generation). Setting this
     /// can optimize performance: e.g., use more threads for better throughput.
     /// `-1` means use an automatic default (likely the number of CPU cores).  
@@ -201,11 +240,11 @@ pub struct ServerArgs {
     pub cpu_strict: Option<u8>,
 
     /// Set the process/threads scheduling priority (niceness level). Values:
-    /// 0 = normal, 1 = medium, 2 = high, 3 = realtime. Higher values give the server
+    /// -1 = low, 0 = normal, 1 = medium, 2 = high, 3 = realtime. Higher values give the server
     /// more CPU time (use with care, realtime may require privileges).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--prio")]
-    pub prio: Option<u8>,
+    pub prio: Option<i8>,
 
     /// Polling level for threads (0–100). This controls how actively threads spin
     /// waiting for work: 0 means no polling (yielding to OS), 100 means continuous
@@ -269,6 +308,35 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--ubatch-size")]
     pub ubatch_size: Option<u64>,
+
+    /// Most tokens to generate for requests that don't set `n_predict` (default `-1`: no
+    /// limit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--predict")]
+    pub n_predict: Option<i64>,
+
+    /// Prompt tokens that a context shift keeps, for requests that don't set `n_keep`
+    /// (default 0, `-1` = all).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--keep")]
+    pub n_keep: Option<i64>,
+
+    /// Adjust options that are not set, such as the context size, to the free memory of
+    /// the devices (default `On`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--fit")]
+    pub fit: Option<OnOff>,
+
+    /// MiB that `fit` leaves free: one value for every device or a comma-separated list
+    /// (default 1024).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--fit-target")]
+    pub fit_target: Option<String>,
+
+    /// Smallest context size that `fit` may choose (default 4096).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--fit-ctx")]
+    pub fit_ctx: Option<u64>,
 
     // ───────────────────── Feature toggles ────────────────────────
     /// Flash Attention, an optimized attention mechanism. Improves speed and
@@ -385,11 +453,57 @@ pub struct ServerArgs {
     #[arg(option = "--cache-type-v")]
     pub cache_type_v: Option<String>,
 
+    /// Keep the whole cache for models with sliding window attention.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--swa-full")]
+    pub swa_full: bool,
+
+    /// Most context checkpoints to keep (default 32).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--ctx-checkpoints")]
+    pub ctx_checkpoints: Option<u64>,
+
+    /// Fewest tokens between two context checkpoints (default 8192).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--checkpoint-min-step")]
+    pub checkpoint_min_step: Option<u64>,
+
+    /// MiB of memory for keeping earlier prompts (default 8192, `0` = off, `-1` = no
+    /// limit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--cache-ram")]
+    pub cache_ram: Option<i64>,
+
+    /// Don't reuse the last prompt for requests that don't set `cache_prompt`.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-cache-prompt")]
+    pub no_cache_prompt: bool,
+
     /// How the model file is loaded into memory (default `Auto`: memory-mapped, unless
     /// a device does not support it).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--load-mode")]
     pub load_mode: Option<LoadMode>,
+
+    /// Read tensors such as per-layer embeddings from disk when needed, instead of
+    /// keeping them in memory (default `Auto`: only those above 4 GiB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--lazy-mode")]
+    pub lazy_mode: Option<OnOffAuto>,
+
+    /// Don't rearrange the weights for faster computation on the CPU.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-repack")]
+    pub no_repack: bool,
+
+    /// Bypass the host buffer, so that extra buffers can be used.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-host")]
+    pub no_host_buffer: bool,
 
     /// Strategy for NUMA (Non-Uniform Memory Access) optimizations on multi-node
     /// systems. Options: `"distribute"` (spread threads across NUMA nodes evenly),
@@ -422,10 +536,39 @@ pub struct ServerArgs {
     #[arg(option = "--gpu-layers")]
     pub gpu_layers: Option<u64>,
 
+    /// Keep all expert weights of a mixture-of-experts model on the CPU.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--cpu-moe")]
+    pub cpu_moe: bool,
+
+    /// Keep the expert weights of the first N layers on the CPU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--n-cpu-moe")]
+    pub n_cpu_moe: Option<u64>,
+
+    /// Keep the dense feed-forward weights of the first N layers on the CPU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--n-cpu-ffn")]
+    pub n_cpu_ffn: Option<u64>,
+
+    /// GPU memory in MiB for caching expert weights that are kept on the CPU (default 0:
+    /// off). Only for models that have some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--moe-cache-mib")]
+    pub moe_cache_mib: Option<u64>,
+
+    /// Share of the experts missing in a full cache that the CPU computes itself, from 0
+    /// to 1 (default 0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--moe-cache-cpu-share")]
+    pub moe_cache_cpu_share: Option<f32>,
+
     /// Mode for splitting the model across multiple GPUs. Options: `"none"` (all on
     /// one GPU), `"layer"` (divide model layers among GPUs, splitting the KV cache as
-    /// needed), `"row"` (split tensors within layers by rows across GPUs). Default is
-    /// `layer` when multi-GPU is used.  
+    /// needed), `"row"` (split tensors within layers by rows across GPUs), `"tensor"`
+    /// (split tensors and the KV cache, experimental). Default is `layer` when
+    /// multi-GPU is used.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--split-mode")]
     pub split_mode: Option<SplitMode>,
@@ -443,6 +586,12 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--main-gpu")]
     pub main_gpu: Option<u32>,
+
+    /// Don't offload operations on tensors in main memory to the GPU.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-op-offload")]
+    pub no_op_offload: bool,
 
     /// Verify the model's tensor values after loading. If enabled, the server will
     /// check for invalid values (NaNs, infinities) in model tensors and report any
@@ -468,12 +617,27 @@ pub struct ServerArgs {
     #[arg(option = "--lora")]
     pub lora: Option<Vec<String>>,
 
+    /// LoRA adapters with a scale, each as `FILE:SCALE`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--lora-scaled")]
+    pub lora_scaled: Option<Vec<String>>,
+
     /// Path to a control vector file to add to the model. Control vectors are like
     /// trainable prompts or biases that can steer model behavior (for example, style
     /// or content filtering cues). Multiple control vectors can be added.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--control-vector")]
     pub control_vector: Option<Vec<String>>,
+
+    /// Control vectors with a scale, each as `FILE:SCALE`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--control-vector-scaled")]
+    pub control_vector_scaled: Option<Vec<String>>,
+
+    /// Layers to apply the control vectors to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--control-vector-layer-range")]
+    pub control_vector_layer_range: Option<LayerRange>,
 
     // ─────────────────── Inference-mode toggles ───────────────────
     /// Disable context shifting in infinite generation scenarios. Normally, if the
@@ -484,6 +648,12 @@ pub struct ServerArgs {
     #[builder(default)]
     #[arg(flag = "--no-context-shift")]
     pub no_context_shift: bool,
+
+    /// Drop the oldest tokens when the context is full, instead of stopping.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--context-shift")]
+    pub context_shift: bool,
 
     /// Allow special tokens to be generated in the output. Special tokens (like
     /// end-of-sequence or control codes) are usually prevented from appearing in
@@ -516,6 +686,12 @@ pub struct ServerArgs {
     #[arg(option = "--pooling")]
     pub pooling: Option<Pooling>,
 
+    /// How to normalize embeddings: `-1` = not at all, `0` = by the largest absolute
+    /// value, `1` = taxicab, `2` = euclidean (default), above = p-norm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--embd-normalize")]
+    pub embd_normalize: Option<i32>,
+
     /// Disable continuous (dynamic) batching of incoming requests. Normally, the
     /// server can aggregate multiple prompt requests and process them together to
     /// improve throughput. Using `--no-cont-batching` forces each request to be
@@ -524,6 +700,150 @@ pub struct ServerArgs {
     #[builder(default)]
     #[arg(flag = "-nocb")]
     pub no_cont_batching: bool,
+
+    // ──────────────────── Sampling defaults ──────────────────────
+    // For requests that don't set the field of the same name in `SamplingParams` or
+    // `CompletionRequest`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |samplers: Vec<Sampler>| SamplerOrder(samplers))]
+    #[arg(option = "--samplers")]
+    pub samplers: Option<SamplerOrder>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--seed")]
+    pub seed: Option<u32>,
+
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--ignore-eos")]
+    pub ignore_eos: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--temp")]
+    pub temperature: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--top-k")]
+    pub top_k: Option<i32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--top-p")]
+    pub top_p: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--min-p")]
+    pub min_p: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--top-nsigma")]
+    pub top_n_sigma: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--typical")]
+    pub typical_p: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--dynatemp-range")]
+    pub dynatemp_range: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--dynatemp-exp")]
+    pub dynatemp_exponent: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--repeat-penalty")]
+    pub repeat_penalty: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--repeat-last-n")]
+    pub repeat_last_n: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--presence-penalty")]
+    pub presence_penalty: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--frequency-penalty")]
+    pub frequency_penalty: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--dry-multiplier")]
+    pub dry_multiplier: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--dry-base")]
+    pub dry_base: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--dry-allowed-length")]
+    pub dry_allowed_length: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--dry-penalty-last-n")]
+    pub dry_penalty_last_n: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--dry-sequence-breaker")]
+    pub dry_sequence_breakers: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--xtc-probability")]
+    pub xtc_probability: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--xtc-threshold")]
+    pub xtc_threshold: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--adaptive-target")]
+    pub adaptive_target: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--adaptive-decay")]
+    pub adaptive_decay: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--mirostat")]
+    pub mirostat: Option<u8>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--mirostat-ent")]
+    pub mirostat_tau: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--mirostat-lr")]
+    pub mirostat_eta: Option<f32>,
+
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--backend-sampling")]
+    pub backend_sampling: bool,
+
+    /// Each as `TOKEN_ID+BIAS` or `TOKEN_ID-BIAS`, for example `15043+1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--logit-bias")]
+    pub logit_bias: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--grammar")]
+    pub grammar: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--grammar-file")]
+    pub grammar_file: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--json-schema")]
+    pub json_schema: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--json-schema-file")]
+    pub json_schema_file: Option<String>,
+
+    /// Default for `stop`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--reverse-prompt")]
+    pub reverse_prompt: Option<Vec<String>>,
 
     // ─────────────── Multimodal projector flags ───────────────────
     /// Path to a multimodal projector file (usually a GGUF file) for enabling
@@ -549,6 +869,64 @@ pub struct ServerArgs {
     #[arg(flag = "--no-mmproj-offload")]
     pub no_mmproj_offload: bool,
 
+    /// Device for the projector, `none` = CPU (default: as `device`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--mmproj-device")]
+    pub mmproj_device: Option<String>,
+
+    /// Fewest tokens for an image, for models with dynamic resolution (default: from the
+    /// model).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--image-min-tokens")]
+    pub image_min_tokens: Option<u64>,
+
+    /// Most tokens for an image, for models with dynamic resolution (default: from the
+    /// model).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--image-max-tokens")]
+    pub image_max_tokens: Option<u64>,
+
+    /// Most image tokens to encode at once (default 1024).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--mtmd-batch-max-tokens")]
+    pub mtmd_batch_max_tokens: Option<u64>,
+
+    /// Frames to take from each second of a video (default 4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--video-fps")]
+    pub video_fps: Option<f32>,
+
+    /// Milliseconds between the timestamps added to a video (default 5000).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--video-timestamp-interval")]
+    pub video_timestamp_interval: Option<u64>,
+
+    /// Directory with `ffmpeg` and `ffprobe` (default: search `PATH`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--video-ffmpeg-dir")]
+    pub video_ffmpeg_dir: Option<String>,
+
+    /// Directory that requests may load files from with `file://` URLs (default: none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--media-path")]
+    pub media_path: Option<String>,
+
+    /// Let requests load media from local and private network addresses.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--media-allow-private-urls")]
+    pub media_allow_private_urls: bool,
+
+    /// Language of generated speech, as an ISO 639-1 code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--tts-lang")]
+    pub tts_lang: Option<String>,
+
+    /// Voice of generated speech; the names depend on the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--tts-voice")]
+    pub tts_voice: Option<String>,
+
     // ───────────────── Chat template & reasoning ──────────────────
     /// JSON string of parameters to pass to the chat template system. Use this to
     /// provide additional context or options for a Jinja-based chat template. For
@@ -557,6 +935,12 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--chat-template-kwargs")]
     pub chat_template_kwargs: Option<String>,
+
+    /// Don't use the Jinja template engine for chats.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-jinja")]
+    pub no_jinja: bool,
 
     /// Select how the server handles `<think> … </think>` tags in model
     /// output.  
@@ -572,11 +956,33 @@ pub struct ServerArgs {
     #[arg(option = "--reasoning-format")]
     pub reasoning_format: Option<ReasoningFormat>,
 
-    /// Controls the amount of thinking allowed; currently only one of: -1 for
-    /// unrestricted thinking budget, or 0 to disable thinking (default: -1)
+    /// Most tokens to spend on thinking (default: no limit).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--reasoning-budget")]
     pub reasoning_budget: Option<ReasoningBudget>,
+
+    /// Text to insert when `reasoning_budget` is used up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--reasoning-budget-message")]
+    pub reasoning_budget_message: Option<String>,
+
+    /// Whether models think before they answer in chats (default `Auto`: as the chat
+    /// template decides).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--reasoning")]
+    pub reasoning: Option<OnOffAuto>,
+
+    /// Effort passed to the chat template, such as `low`, `medium` or `high`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--reasoning-effort")]
+    pub reasoning_effort: Option<String>,
+
+    /// Keep only the thinking of the last answer in a chat, if the chat template supports
+    /// it.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-reasoning-preserve")]
+    pub no_reasoning_preserve: bool,
 
     /// Specify a built-in chat template or provide a custom template string to format
     /// chat conversations. If the name matches a known template (e.g., "vicuna" or
@@ -603,6 +1009,19 @@ pub struct ServerArgs {
     #[arg(flag = "--no-prefill-assistant")]
     pub no_prefill_assistant: bool,
 
+    /// Return thinking and tool calls of chats as plain text in `content`.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--skip-chat-parsing")]
+    pub skip_chat_parsing: bool,
+
+    /// Treat special tokens in user messages of chats as plain text. This is no
+    /// protection against prompt injection and does not work with `no_jinja`.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-chat-input-special")]
+    pub no_chat_input_special: bool,
+
     // ───────────────────── Networking & I/O ───────────────────────
     /// Timeout for network read/write operations, in seconds. This applies to how
     /// long the server will wait on a client connection for data or for sending data
@@ -617,6 +1036,39 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--threads-http")]
     pub threads_http: Option<u64>,
+
+    /// Unload the model after this many seconds without a request; the next one loads it
+    /// again. The server doesn't accept 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--sleep-idle-seconds")]
+    pub sleep_idle_seconds: Option<u32>,
+
+    /// Seconds between pings while streaming (default 30, `-1` = none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--sse-ping-interval")]
+    pub sse_ping_interval: Option<i64>,
+
+    /// Comma-separated origins whose pages may call the server from a browser (default
+    /// `*`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--cors-origins")]
+    pub cors_origins: Option<String>,
+
+    /// Comma-separated methods for these calls (default `GET, POST, DELETE, OPTIONS`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--cors-methods")]
+    pub cors_methods: Option<String>,
+
+    /// Comma-separated headers for these calls (default `*`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--cors-headers")]
+    pub cors_headers: Option<String>,
+
+    /// Don't allow credentials in these calls.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-cors-credentials")]
+    pub no_cors_credentials: bool,
 
     /// Enable prompt cache reuse with a minimum prefix length. If set to N > 0 and
     /// the new prompt starts with at least N tokens in common with the previous
@@ -706,6 +1158,142 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-ctvd")]
     pub cache_type_v_draft: Option<String>,
+
+    /// Threads for generating with the draft model (default: as `threads`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-draft-threads")]
+    pub threads_draft: Option<u64>,
+
+    /// Threads for reading the prompt with the draft model (default: as `threads_batch`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-draft-threads-batch")]
+    pub threads_batch_draft: Option<u64>,
+
+    /// Physical batch size of the draft model (default: as `ubatch_size`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-draft-n-ubatch")]
+    pub ubatch_size_draft: Option<u64>,
+
+    /// Like `override_tensor`, for the draft model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-draft-override-tensor")]
+    pub override_tensor_draft: Option<Vec<String>>,
+
+    /// Like `cpu_moe`, for the draft model.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--spec-draft-cpu-moe")]
+    pub cpu_moe_draft: bool,
+
+    /// Like `n_cpu_moe`, for the draft model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-draft-n-cpu-moe")]
+    pub n_cpu_moe_draft: Option<u64>,
+
+    /// How the draft model picks tokens (default `Greedy`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-draft-sampling")]
+    pub draft_sampling: Option<DraftSampling>,
+
+    /// Don't sample the draft on the device that runs the draft model.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--no-spec-draft-backend-sampling")]
+    pub no_draft_backend_sampling: bool,
+
+    /// Ways to guess tokens in advance (default: none). An ordinary `model_draft` needs
+    /// `DraftSimple`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-type")]
+    pub spec_type: Option<Vec<SpecType>>,
+
+    /// Guess tokens in advance with the settings that llama.cpp suggests.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--spec-default")]
+    pub spec_default: bool,
+
+    /// `NgramMod`: tokens to look up (default 24).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-mod-n-match")]
+    pub spec_ngram_mod_n_match: Option<u64>,
+
+    /// `NgramMod`: fewest tokens to guess (default 48).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-mod-n-min")]
+    pub spec_ngram_mod_n_min: Option<u64>,
+
+    /// `NgramMod`: most tokens to guess (default 64).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-mod-n-max")]
+    pub spec_ngram_mod_n_max: Option<u64>,
+
+    /// `NgramSimple`: tokens to look up (default 12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-simple-size-n")]
+    pub spec_ngram_simple_size_n: Option<u64>,
+
+    /// `NgramSimple`: tokens to guess (default 48).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-simple-size-m")]
+    pub spec_ngram_simple_size_m: Option<u64>,
+
+    /// `NgramSimple`: matches needed for a guess (default 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-simple-min-hits")]
+    pub spec_ngram_simple_min_hits: Option<u64>,
+
+    /// `NgramMapK`: tokens to look up (default 12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-map-k-size-n")]
+    pub spec_ngram_map_k_size_n: Option<u64>,
+
+    /// `NgramMapK`: tokens to guess (default 48).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-map-k-size-m")]
+    pub spec_ngram_map_k_size_m: Option<u64>,
+
+    /// `NgramMapK`: matches needed for a guess (default 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-map-k-min-hits")]
+    pub spec_ngram_map_k_min_hits: Option<u64>,
+
+    /// `NgramMapK4v`: tokens to look up (default 12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-map-k4v-size-n")]
+    pub spec_ngram_map_k4v_size_n: Option<u64>,
+
+    /// `NgramMapK4v`: tokens to guess (default 48).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-map-k4v-size-m")]
+    pub spec_ngram_map_k4v_size_m: Option<u64>,
+
+    /// `NgramMapK4v`: matches needed for a guess (default 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-ngram-map-k4v-min-hits")]
+    pub spec_ngram_map_k4v_min_hits: Option<u64>,
+
+    /// `NgramCache`: file to look tokens up in, never changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--lookup-cache-static")]
+    pub lookup_cache_static: Option<String>,
+
+    /// `NgramCache`: file to look tokens up in, updated while generating.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--lookup-cache-dynamic")]
+    pub lookup_cache_dynamic: Option<String>,
+
+    /// Only for benchmarks: pretend that this many tokens are accepted at a time on
+    /// average.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-synth-len")]
+    pub spec_synth_len: Option<f64>,
+
+    /// Only for benchmarks: comma-separated rates at which to pretend that the first,
+    /// second, … guess is accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--spec-synth-rates")]
+    pub spec_synth_rates: Option<String>,
 }
 
 use server_args_builder::{IsComplete, IsSet, IsUnset, SetModel, State};
@@ -796,6 +1384,7 @@ pub enum SplitMode {
     None,
     Layer,
     Row,
+    Tensor,
 }
 
 impl Arg for SplitMode {
@@ -835,6 +1424,7 @@ impl Display for ReasoningFormat {
 pub enum ReasoningBudget {
     None,      // 0
     Unlimited, // -1
+    Tokens(u32),
 }
 
 impl Arg for ReasoningBudget {
@@ -846,10 +1436,11 @@ impl Arg for ReasoningBudget {
 impl Display for ReasoningBudget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use ReasoningBudget::*;
-        f.write_str(match self {
-            None => "0",
-            Unlimited => "-1",
-        })
+        match self {
+            None => f.write_str("0"),
+            Unlimited => f.write_str("-1"),
+            Tokens(tokens) => write!(f, "{tokens}"),
+        }
     }
 }
 
@@ -907,5 +1498,101 @@ impl Display for LoadMode {
             MmapMlock => "mmap+mlock",
             Dio => "dio",
         })
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum OnOff {
+    On,
+    Off,
+}
+
+impl Arg for OnOff {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        command.arg(match self {
+            OnOff::On => "on",
+            OnOff::Off => "off",
+        });
+    }
+}
+
+/// Both ends are included.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+pub struct LayerRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Arg for LayerRange {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        command.args([self.start.to_string(), self.end.to_string()]);
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct SamplerOrder(pub Vec<Sampler>);
+
+impl Arg for SamplerOrder {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        let names: Vec<_> = self.0.iter().map(Sampler::to_string).collect();
+        command.arg(names.join(";"));
+    }
+}
+
+/// `Draft…` types guess with a draft model or with extra layers of the model,
+/// `Ngram…` types with the text so far.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpecType {
+    DraftSimple,
+    DraftEagle3,
+    DraftMtp,
+    DraftDflash,
+    DraftDflash2,
+    DraftDspark,
+    DraftLilicorr,
+    NgramSimple,
+    NgramMapK,
+    NgramMapK4v,
+    NgramMod,
+    NgramCache,
+}
+
+impl Arg for SpecType {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        use SpecType::*;
+        command.arg(match self {
+            DraftSimple => "draft-simple",
+            DraftEagle3 => "draft-eagle3",
+            DraftMtp => "draft-mtp",
+            DraftDflash => "draft-dflash",
+            DraftDflash2 => "draft-dflash2",
+            DraftDspark => "draft-dspark",
+            DraftLilicorr => "draft-lilicorr",
+            NgramSimple => "ngram-simple",
+            NgramMapK => "ngram-map-k",
+            NgramMapK4v => "ngram-map-k4v",
+            NgramMod => "ngram-mod",
+            NgramCache => "ngram-cache",
+        });
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum DraftSampling {
+    /// Take the most likely token.
+    Greedy,
+    /// Draw a token, which the model then accepts or rejects by its own odds.
+    Probabilistic,
+}
+
+impl Arg for DraftSampling {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        command.arg(match self {
+            DraftSampling::Greedy => "greedy",
+            DraftSampling::Probabilistic => "probabilistic",
+        });
     }
 }
