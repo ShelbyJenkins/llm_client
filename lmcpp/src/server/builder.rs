@@ -234,7 +234,6 @@ mod tests {
                 ServerArgs::builder()
                     .default_model()?
                     .reasoning_format(ReasoningFormat::None)
-                    .jinja(true)
                     .build(),
             )
             .load()?;
@@ -264,7 +263,6 @@ mod tests {
                     .reasoning_format(ReasoningFormat::None)
                     .ctx_size(0)
                     .flash_attn(OnOffAuto::On)
-                    .jinja(true)
                     .build(),
             )
             .webui(true)

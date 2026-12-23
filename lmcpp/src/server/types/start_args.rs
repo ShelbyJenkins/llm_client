@@ -129,14 +129,6 @@ pub struct ServerArgs {
     #[arg(flag = "--metrics")]
     pub metrics_endpoint: bool,
 
-    /// Enable the slots monitoring endpoint. The `/slots` endpoint shows active
-    /// conversation slots (parallel sessions) and their statuses. By default this
-    /// is off; use this flag to expose it.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--slots")]
-    pub slots_endpoint: bool,
-
     /// Enable the properties endpoint. When on, a `/props` endpoint is available to
     /// change global generation settings via POST (e.g., adjusting default parameters
     /// at runtime).  
@@ -186,20 +178,6 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-lv")]
     pub verbosity: Option<u8>,
-
-    /// Include a prefix in each log message (for instance, a timestamp or module
-    /// tag). This can help identify where logs are coming from in the code.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default = true)]
-    #[arg(flag = "--log-prefix")]
-    pub log_prefix: bool,
-
-    /// Prepend timestamps to each log line. When enabled, each log entry will start
-    /// with a timestamp indicating when the message was logged.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default = true)]
-    #[arg(flag = "--log-timestamps")]
-    pub log_timestamps: bool,
 
     /// Number of threads to use for model inference (text generation). Setting this
     /// can optimize performance: e.g., use more threads for better throughput.
@@ -595,14 +573,6 @@ pub struct ServerArgs {
     #[arg(option = "--chat-template-kwargs")]
     pub chat_template_kwargs: Option<String>,
 
-    /// Enable Jinja2 templating for chat prompts. If this is set, custom chat
-    /// templates (via `chat_template` or `chat_template_file`) will be processed as
-    /// Jinja templates, allowing advanced logic in prompt construction.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--jinja")]
-    pub jinja: bool,
-
     /// Select how the server handles `<think> … </think>` tags in model
     /// output.  
     ///  
@@ -625,16 +595,15 @@ pub struct ServerArgs {
 
     /// Specify a built-in chat template or provide a custom template string to format
     /// chat conversations. If the name matches a known template (e.g., "vicuna" or
-    /// "chatml"), that template is used. If `--jinja` is enabled, you can supply a
-    /// full Jinja template here. Overrides the model's default template.  
+    /// "chatml"), that template is used. You can also supply a full Jinja
+    /// template here. Overrides the model's default template.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--chat-template")]
     pub chat_template: Option<String>,
 
     /// Path to a file containing a chat template (generally in Jinja format). The
-    /// file's content will be used to structure chat prompts. If `--jinja` is not set,
-    /// the file should contain a supported template format or a simple prompt template.
-    /// This overrides any built-in template from the model metadata.  
+    /// file's content will be used to structure chat prompts. This
+    /// overrides any built-in template from the model metadata.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--chat-template-file")]
     pub chat_template_file: Option<String>,
