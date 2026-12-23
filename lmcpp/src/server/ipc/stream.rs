@@ -13,6 +13,8 @@ use crate::error::LmcppResult;
 pub struct ResponseStream<T> {
     /// `None` once the reply has ended or failed.
     lines: Option<Lines>,
+    /// The next data belongs to an event named `error`.
+    is_error: bool,
     piece: PhantomData<T>,
 }
 
@@ -20,17 +22,23 @@ impl<T: DeserializeOwned> ResponseStream<T> {
     pub fn new(lines: Lines) -> Self {
         Self {
             lines: Some(lines),
+            is_error: false,
             piece: PhantomData,
         }
     }
 
     /// `None` is for lines without a piece.
-    fn parse(line: String) -> Result<Option<T>> {
+    fn parse(line: String, is_error: &mut bool) -> Result<Option<T>> {
         let data = match line.strip_prefix("data: ") {
             // The end of an OpenAI reply, and the start of another prompt.
             Some("[DONE]" | "null") => return Ok(None),
             Some(data) => data,
             None => {
+                if let Some(event) = line.strip_prefix("event: ") {
+                    // The other names are repeated in the data, as its `type`.
+                    *is_error = event == "error";
+                    return Ok(None);
+                }
                 // Pings, and the blank line after every event.
                 debug_assert!(
                     matches!(line.as_str(), "" | ":"),
@@ -39,10 +47,16 @@ impl<T: DeserializeOwned> ResponseStream<T> {
                 return Ok(None);
             }
         };
-        let piece: Value = serde_json::from_str(data)?;
+        let mut piece: Value = serde_json::from_str(data)?;
+        if *is_error {
+            piece = serde_json::json!({ "error": piece });
+        }
         if let Some(error) = piece.get("error") {
             let code = error["code"].as_u64().and_then(|code| code.try_into().ok());
-            return Err(ClientError::remote(code.unwrap_or(500), data.as_bytes()));
+            return Err(ClientError::remote(
+                code.unwrap_or(500),
+                piece.to_string().as_bytes(),
+            ));
         }
         Ok(Some(serde_json::from_value(piece)?))
     }
@@ -52,10 +66,11 @@ impl<T: DeserializeOwned> Iterator for ResponseStream<T> {
     type Item = LmcppResult<T>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let piece = self
-            .lines
-            .as_mut()?
-            .find_map(|line| line.and_then(Self::parse).transpose());
+        let is_error = &mut self.is_error;
+        let piece = self.lines.as_mut()?.find_map(|line| {
+            line.and_then(|line| Self::parse(line, is_error))
+                .transpose()
+        });
         if !matches!(piece, Some(Ok(_))) {
             self.lines = None;
         }
