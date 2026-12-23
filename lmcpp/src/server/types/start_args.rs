@@ -640,15 +640,6 @@ pub struct ServerArgs {
     pub control_vector_layer_range: Option<LayerRange>,
 
     // ─────────────────── Inference-mode toggles ───────────────────
-    /// Disable context shifting in infinite generation scenarios. Normally, if the
-    /// generated text exceeds the context length, the oldest tokens are dropped (shifted
-    /// out) to make room for new ones. With this flag, the model will stop instead of
-    /// shifting the context.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--no-context-shift")]
-    pub no_context_shift: bool,
-
     /// Drop the oldest tokens when the context is full, instead of stopping.
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
@@ -691,15 +682,6 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--embd-normalize")]
     pub embd_normalize: Option<i32>,
-
-    /// Disable continuous (dynamic) batching of incoming requests. Normally, the
-    /// server can aggregate multiple prompt requests and process them together to
-    /// improve throughput. Using `--no-cont-batching` forces each request to be
-    /// handled independently (may reduce latency for single queries).  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "-nocb")]
-    pub no_cont_batching: bool,
 
     // ──────────────────── Sampling defaults ──────────────────────
     // For requests that don't set the field of the same name in `SamplingParams` or
@@ -1087,16 +1069,6 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-sps")]
     pub slot_prompt_similarity: Option<f32>,
-
-    // ─────────────────────── LoRA staging flags ───────────────────
-    /// Load any provided LoRA adapters into memory but do not apply them to the model
-    /// weights initially. This allows the server to start with LoRAs loaded (so they
-    /// can be quickly toggled on via the API) but the model runs in its base form
-    /// until a POST request applies the LoRA changes.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--lora-init-without-apply")]
-    pub lora_init_without_apply: bool,
 
     // ───────────── Speculative-decoding (draft model) ─────────────
     /// Maximum number of tokens to generate with the draft model for speculative

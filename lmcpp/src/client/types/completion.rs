@@ -176,11 +176,6 @@ pub struct CompletionRequest {
     #[builder(default = SamplingParams::builder().build())]
     pub sampling: SamplingParams,
 
-    /// Internal reasoning content is included in the response.
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    pub reasoning_in_content: bool,
-
     /// Limits how long the model thinks.
     #[serde(flatten, deserialize_with = "ReasoningLimit::read")]
     pub reasoning_limit: Option<ReasoningLimit>,
