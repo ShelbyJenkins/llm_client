@@ -121,8 +121,6 @@ pub struct GenerationSettings {
     pub thinking_forced_open: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timings_per_token: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub top_n_sigma: Option<f32>,
     #[serde(flatten)]
     pub sampling: SamplingParams,
 }
@@ -175,6 +173,11 @@ pub struct SamplingParams {
     /// Default: `0.05`. (If set to `0.0`, the min-p filter is disabled.)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_p: Option<f32>,
+
+    /// Only consider tokens whose logit is within this many standard deviations of the
+    /// best one (default: no limit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_n_sigma: Option<f32>,
 
     // ──────────────────────── dynamic temperature ────────────────────────────
     /// Dynamic temperature range for sampling.
@@ -273,6 +276,16 @@ pub struct SamplingParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xtc_threshold: Option<f32>,
 
+    // ────────────────────────── adaptive-p sampling ──────────────────────────
+    /// Prefer tokens whose probability is close to this value, from 0 to 1 (default: off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adaptive_target: Option<f32>,
+
+    /// How slowly `adaptive_target` adapts to the tokens picked so far, from 0 to 0.99
+    /// (default 0.9).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adaptive_decay: Option<f32>,
+
     // ─────────────────────────── Mirostat sampling ───────────────────────────
     /// Enable Mirostat sampling for dynamic perplexity control.
     ///
@@ -334,6 +347,10 @@ pub struct SamplingParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub samplers: Option<Vec<Sampler>>,
 
+    /// Sample on the device that runs the model (experimental, default `false`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_sampling: Option<bool>,
+
     /// Random seed for generation.
     ///
     /// If you want reproducible results, set this to a specific integer. Use `-1` to randomize on each request.
@@ -373,7 +390,7 @@ impl SamplingParams {
 /// Custom sampler ordering for generation.
 ///
 /// By the model applies samplers in a specific chain (penalties, then dry run, top-K, typical-P, top-P, min-P, XTC, temperature). This field allows you to override that order or choose a subset of samplers. Provide an array of sampler names in the exact order you want them applied.
-/// Available sampler names include: `"dry"`, `"top_k"`, `"typ_p"`, `"top_p"`, `"min_p"`, `"xtc"`, `"temperature"`, and `"penalties"` (which covers repeat and presence/frequency penalties). If a sampler name is omitted from the list, that sampling method will not be used. If a name appears multiple times, that sampler will be applied multiple times in sequence.
+/// Available sampler names include: `"dry"`, `"top_k"`, `"typ_p"`, `"top_p"`, `"min_p"`, `"xtc"`, `"temperature"`, `"top_n_sigma"`, `"adaptive_p"`, `"infill"`, and `"penalties"` (which covers repeat and presence/frequency penalties). If a sampler name is omitted from the list, that sampling method will not be used. If a name appears multiple times, that sampler will be applied multiple times in sequence.
 /// Default order (using all samplers) is: `["dry", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -386,6 +403,10 @@ pub enum Sampler {
     Xtc,
     Temperature,
     Penalties,
+    TopNSigma,
+    AdaptiveP,
+    /// Needs a sampler such as `TopK` before it, or it takes minutes for each token.
+    Infill,
     /// Any sampler we don’t recognise yet (future-proofing).
     #[serde(other)]
     Unknown,
@@ -402,6 +423,9 @@ impl std::fmt::Display for Sampler {
             Sampler::Xtc => "xtc",
             Sampler::Temperature => "temperature",
             Sampler::Penalties => "penalties",
+            Sampler::TopNSigma => "top_n_sigma",
+            Sampler::AdaptiveP => "adaptive_p",
+            Sampler::Infill => "infill",
             Sampler::Unknown => "unknown",
         })
     }

@@ -33,6 +33,11 @@ pub struct TokenizeRequest {
     #[builder(default)]
     pub add_special: bool,
 
+    /// Whether text such as `<start_of_turn>` becomes a special token (default `true`)
+    /// instead of plain text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parse_special: Option<bool>,
+
     /// Whether to include token text pieces along with token IDs in the output.
     ///
     /// If `true`, the tokenization result will include each token’s text (or byte sequence) in addition to its ID.

@@ -58,6 +58,11 @@ pub struct CompletionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n_keep: Option<i64>,
 
+    /// Tokens to drop after the first `n_keep` when the context is full and the server runs
+    /// with `context_shift` (default 0: half of them).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_discard: Option<u64>,
+
     /// Whether to stream the response tokens as they are generated.
     ///
     /// If set to `true`, the completion will be sent back token-by-token in a streaming fashion (using Server-Sent Events), rather than waiting for the full completion. In streaming mode, interim partial responses will contain the next token and a flag indicating if generation is complete.
@@ -107,6 +112,11 @@ pub struct CompletionRequest {
     #[builder(default = true)]
     pub cache_prompt: bool,
 
+    /// Shortest part of the last prompt to reuse if it moved to another position (default:
+    /// `cache_reuse` of the server).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_cache_reuse: Option<u64>,
+
     /// Include the raw generated token IDs in the response.
     ///
     /// If `true`, the response JSON will contain a field `tokens` with the sequence of token IDs that were generated (in addition to the textual `content`). If `false`, the `tokens` field will be omitted or empty (unless in streaming mode, where tokens are sent as they stream).
@@ -114,6 +124,10 @@ pub struct CompletionRequest {
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     pub return_tokens: bool,
+
+    /// Special tokens to keep in the text of the reply, such as `<start_of_turn>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserved_tokens: Option<Vec<String>>,
 
     /// Include per-token timing information in the response.
     ///
@@ -166,6 +180,10 @@ pub struct CompletionRequest {
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     pub reasoning_in_content: bool,
+
+    /// Limits how long the model thinks.
+    #[serde(flatten, deserialize_with = "ReasoningLimit::read")]
+    pub reasoning_limit: Option<ReasoningLimit>,
 }
 
 impl CompletionRequest {
@@ -184,6 +202,39 @@ impl CompletionRequest {
                 .split_once('/')
                 .map_or(field.as_str(), |(group, _)| group)
         }))
+    }
+}
+
+/// All fields are required, because the server ignores an incomplete limit.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ReasoningLimit {
+    #[serde(rename = "reasoning_budget_tokens")]
+    pub tokens: u32,
+
+    /// Text that starts the thinking, such as `<think>`.
+    #[serde(rename = "reasoning_budget_start_tag")]
+    pub start_tag: String,
+
+    /// Texts that end the thinking, such as `</think>`. The first one is inserted when the
+    /// limit is reached.
+    #[serde(rename = "reasoning_budget_end_tags")]
+    pub end_tags: Vec<String>,
+
+    /// Text to insert before the end tag, may be empty.
+    #[serde(rename = "reasoning_budget_message")]
+    pub message: String,
+}
+
+impl ReasoningLimit {
+    /// `flatten` alone would read a wrong or incomplete limit as `None`.
+    fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        let fields = serde_json::Map::deserialize(deserializer)?;
+        fields
+            .keys()
+            .any(|name| name.starts_with("reasoning_budget_"))
+            .then(|| serde_json::from_value(fields.into()))
+            .transpose()
+            .map_err(serde::de::Error::custom)
     }
 }
 

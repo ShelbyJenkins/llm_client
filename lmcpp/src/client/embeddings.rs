@@ -55,6 +55,10 @@ pub struct EmbeddingsRequest {
     /// A single string *or* an array of strings to embed.
     #[builder(into)]
     pub input: EmbeddingInput,
+
+    /// Overrides `embd_normalize` of the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embd_normalize: Option<i32>,
 }
 
 impl<S: embeddings_request_builder::IsComplete> EmbeddingsRequestBuilder<S> {
