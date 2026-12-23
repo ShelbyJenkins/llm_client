@@ -166,12 +166,11 @@ pub struct ServerArgs {
     #[arg(option = "--log-file")]
     pub log_file: Option<String>,
 
-    /// Enable colored log output. This will use ANSI color codes in log messages for
-    /// easier reading (typically only effective in console output).  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--log-colors")]
-    pub log_colors: bool,
+    /// Colored log output. This will use ANSI color codes in log messages for
+    /// easier reading (default `Auto`: only when the output is a terminal).  
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--log-colors")]
+    pub log_colors: Option<OnOffAuto>,
 
     /// Shorthand for maximum verbosity logging. Using `-v` (or `--verbose`) will
     /// set the log verbosity to the highest level, causing all debug and trace
@@ -334,13 +333,12 @@ pub struct ServerArgs {
     pub ubatch_size: Option<u64>,
 
     // ───────────────────── Feature toggles ────────────────────────
-    /// Enable Flash Attention, an optimized attention mechanism. Improves speed and
-    /// memory for supported models/hardware (requires that the model/backends support
-    /// it). By default this is off.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--flash-attn")]
-    pub flash_attn: bool,
+    /// Flash Attention, an optimized attention mechanism. Improves speed and
+    /// memory for supported models/hardware (default `Auto`: used if the model and
+    /// backends support it).  
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--flash-attn")]
+    pub flash_attn: Option<OnOffAuto>,
 
     /// Disable internal performance measurements. Normally, the server may record
     /// timings (for prompts, generation, etc.) for logging or debugging; this flag
@@ -988,5 +986,25 @@ impl Display for ReasoningBudget {
             None => "0",
             Unlimited => "-1",
         })
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum OnOffAuto {
+    On,
+    Off,
+    Auto,
+}
+
+impl Arg for OnOffAuto {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        command.arg(self.to_string().to_lowercase());
+    }
+}
+
+impl Display for OnOffAuto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self).map(|_| ())
     }
 }

@@ -253,7 +253,7 @@ mod tests {
                     .default_model()?
                     .reasoning_format(ReasoningFormat::None)
                     .ctx_size(0)
-                    .flash_attn(true)
+                    .flash_attn(OnOffAuto::On)
                     .jinja(true)
                     .build(),
             )
