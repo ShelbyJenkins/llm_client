@@ -77,6 +77,8 @@
 //! | `POST /tokenize`    | `tokenize()`            | [`TokenizeRequest`]     | [`TokenizeResponse`]   |
 //! | `POST /detokenize`  | `detokenize()`          | [`DetokenizeRequest`]   | [`DetokenizeResponse`] |
 //! | `GET  /props`       | `props()`               | –                       | [`PropsResponse`]      |
+//! | `GET  /slots`       | `slots()`               | –                       | [`Slot`]               |
+//! | `POST /slots/{id}`  | `save_slot()`, `restore_slot()`, `erase_slot()` | – | [`SaveSlotResponse`], [`RestoreSlotResponse`], [`EraseSlotResponse`] |
 //! | *custom*            | `status()` ¹            | –                       | [`ServerStatus`]       |
 //! | *Open AI*           | `open_ai_v1_*()`        |   [`serde_json::Value`] | [`serde_json::Value`]  |
 //! | `POST /v1/systemone` | `v1_systemone()`       | [`serde_json::Value`]   | [`serde_json::Value`]  |
@@ -110,6 +112,7 @@ pub use client::{
     embeddings::*,
     infill::*,
     props::*,
+    slots::*,
     tokenize::*,
     types::{completion::*, generation_settings::*},
 };
