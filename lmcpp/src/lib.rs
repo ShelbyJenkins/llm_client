@@ -117,6 +117,7 @@ pub use client::{
     lora_adapters::*,
     metrics::*,
     props::*,
+    rerank::*,
     tokenize::*,
     types::{completion::*, generation_settings::*},
 };

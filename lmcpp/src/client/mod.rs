@@ -8,6 +8,7 @@ pub mod lora_adapters;
 pub mod metrics;
 pub mod open_ai;
 pub mod props;
+pub mod rerank;
 pub mod systemone;
 pub mod tokenize;
 pub mod types;
