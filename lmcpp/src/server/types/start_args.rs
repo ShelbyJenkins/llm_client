@@ -169,7 +169,7 @@ pub struct ServerArgs {
     /// Enable colored log output. This will use ANSI color codes in log messages for
     /// easier reading (typically only effective in console output).  
     #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default = true)]
+    #[builder(default)]
     #[arg(flag = "--log-colors")]
     pub log_colors: bool,
 
