@@ -26,15 +26,6 @@ pub struct PropsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bos_token: Option<String>,
 
-    /// Assistant role label injected by a global system prompt (e.g. `"Assistant:"`).
-    /// Empty / None if the server was launched without a system-prompt file.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub assistant_name: Option<String>,
-
-    /// User role label (anti-prompt) used for stopping generation (e.g. `"User:"`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub user_name: Option<String>,
-
     /// Raw chat-prompt template string (Jinja-2 style) shipped with the model,
     /// or provided via `--chat-template`.  
     /// Empty / None for models that are *not* chat-tuned.

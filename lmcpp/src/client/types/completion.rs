@@ -238,11 +238,6 @@ pub struct CompletionResponse {
     /// Completion result as a single string (excluding any stopping word).
     /// In streaming mode, this may contain only the **next** token instead of the full completion.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_content: Option<String>,
-
-    /// Completion result as a single string (excluding any stopping word).
-    /// In streaming mode, this may contain only the **next** token instead of the full completion.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
 
     /// Raw generated token IDs corresponding to the completion.

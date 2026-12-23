@@ -106,19 +106,8 @@ pub struct GenerationSettings {
     pub reasoning_format: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_in_content: Option<bool>,
-
-    // dotted keys → flat field names with serde renames
-    #[serde(rename = "speculative.n_max", skip_serializing_if = "Option::is_none")]
-    pub speculative_n_max: Option<u32>,
-    #[serde(rename = "speculative.n_min", skip_serializing_if = "Option::is_none")]
-    pub speculative_n_min: Option<u32>,
-    #[serde(rename = "speculative.p_min", skip_serializing_if = "Option::is_none")]
-    pub speculative_p_min: Option<f32>,
-
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub thinking_forced_open: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timings_per_token: Option<bool>,
     #[serde(flatten)]
