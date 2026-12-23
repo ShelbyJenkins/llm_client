@@ -77,7 +77,8 @@ impl ServerProcessGuard {
         cmd.current_dir(bin_dir);
 
         use cmdstruct::Command as _;
-        cmd.args(server_args.command().get_args());
+        cmd.args(server_args.command().get_args())
+            .args(["--parallel", "1"]);
 
         let mut pidfile_handle = create_pidfile(&pidfile_path)?;
 

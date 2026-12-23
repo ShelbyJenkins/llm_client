@@ -422,13 +422,6 @@ pub struct ServerArgs {
     #[arg(option = "--cache-type-v")]
     pub cache_type_v: Option<String>,
 
-    /// Number of parallel sequences (requests) to decode simultaneously. This allows
-    /// the model to handle N requests in parallel by dividing the context among them
-    /// (e.g., for 2 parallel with context 8192, each gets ~4096 tokens).  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--parallel")]
-    pub parallel: Option<u64>,
-
     /// How the model file is loaded into memory (default `Auto`: memory-mapped, unless
     /// a device does not support it).  
     #[serde(skip_serializing_if = "Option::is_none")]

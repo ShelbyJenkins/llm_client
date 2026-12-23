@@ -47,8 +47,8 @@ pub struct PropsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_info: Option<String>,
 
-    /// Total parallel generation slots compiled into the server
-    /// (`--parallel`, defaults to 1).  `None` on very old builds.
+    /// Number of slots of the server, always 1 when lmcpp started it.
+    /// `None` on very old builds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_slots: Option<u32>,
 
