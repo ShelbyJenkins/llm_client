@@ -81,6 +81,7 @@ Your Rust App
 | `GET  /props`       | `props()`               | –                       | [`PropsResponse`]      |
 | *custom*            | `status()` ¹            | –                       | [`ServerStatus`]       |
 | *Open AI*           | `open_ai_v1_*()`        | [`serde_json::Value`]   | [`serde_json::Value`]  |
+| `POST /v1/systemone` | `v1_systemone()`       | [`serde_json::Value`]   | [`serde_json::Value`]  |
 
 ¹ Internal helper for server health.
 
