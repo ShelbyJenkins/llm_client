@@ -63,14 +63,6 @@ pub struct CompletionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n_discard: Option<u64>,
 
-    /// Whether to stream the response tokens as they are generated.
-    ///
-    /// If set to `true`, the completion will be sent back token-by-token in a streaming fashion (using Server-Sent Events), rather than waiting for the full completion. In streaming mode, interim partial responses will contain the next token and a flag indicating if generation is complete.
-    /// Default: `false` (no streaming; the response will contain the full generated text once complete).
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    pub stream: bool,
-
     /// A list of stop strings that will halt generation when encountered.
     ///
     /// If any of these substrings appear in the output, the generation will stop immediately before including them. These stopping strings are not included in the final output, so if you want them in a continued conversation you should manually add them back to the next prompt.
@@ -136,6 +128,11 @@ pub struct CompletionRequest {
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     pub timings_per_token: bool,
+
+    /// Report the progress on the prompt in `prompt_progress` while streaming.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    pub return_progress: bool,
 
     /// Return probabilities instead of log probabilities after sampling.
     ///
@@ -241,7 +238,7 @@ pub struct CompletionResponse {
     pub content: Option<String>,
 
     /// Raw generated token IDs corresponding to the completion.
-    /// Populated only if `return_tokens` or `stream` was true in the request (otherwise None).
+    /// Populated only while streaming or if `return_tokens` was true in the request (otherwise None).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Vec<u64>>,
 
@@ -252,7 +249,11 @@ pub struct CompletionResponse {
 
     /// ID of the server slot used for this completion (if using a multi-slot llama.cpp server).
     /// Helps identify which context/kv-cache slot was utilized. None if not applicable.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "CompletionResponse::read_id_slot",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub id_slot: Option<usize>,
 
     /// **Streaming flag** – `true` once generation has stopped, only relevant in streaming mode.
@@ -324,6 +325,30 @@ pub struct CompletionResponse {
     /// If the sum of prompt tokens (`tokens_evaluated`) and generated tokens exceeded the model context `n_ctx`, the prompt was truncated and this flag is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+
+    /// Set in the pieces sent while the server works on the prompt, if the request has
+    /// `return_progress`. Their `content` is empty and `tokens` holds a placeholder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_progress: Option<PromptProgress>,
+}
+
+impl CompletionResponse {
+    /// Every piece of a stream but the last one says `-1`.
+    fn read_id_slot<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<usize>, D::Error> {
+        let id_slot = Option::<i64>::deserialize(deserializer)?;
+        Ok(id_slot.and_then(|id| id.try_into().ok()))
+    }
+}
+
+/// Numbers of prompt tokens. `processed` includes those from the `cache`.
+#[derive(Debug, Deserialize, Clone, PartialEq, Serialize)]
+pub struct PromptProgress {
+    pub total: usize,
+    pub cache: usize,
+    pub processed: usize,
+    pub time_ms: u64,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq, Serialize)]

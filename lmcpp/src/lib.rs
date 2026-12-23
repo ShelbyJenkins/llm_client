@@ -82,6 +82,9 @@
 //!
 //! ¹ Internal helper for server health.
 //!
+//! `completion_stream()`, `infill_stream()` and `open_ai_v1_*_stream()` return the reply
+//! piece by piece, as a [`ResponseStream`].
+//!
 //! ---
 //! ## Supported Platforms
 //! | Platform   | CPU | CUDA | Metal | Binary Sources       |
@@ -110,4 +113,4 @@ pub use client::{
     types::{completion::*, generation_settings::*},
 };
 pub use error::{LmcppError, LmcppResult};
-pub use server::{builder::*, handle::*, process::*, toolchain::*, types::*};
+pub use server::{builder::*, handle::*, ipc::ResponseStream, process::*, toolchain::*, types::*};

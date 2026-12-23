@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     LmcppServer,
     client::types::completion::{CompletionRequest, CompletionResponse},
-    server::ipc::{ClientError, ServerClientExt},
+    error::LmcppResult,
+    server::ipc::{ClientError, ResponseStream, ServerClientExt},
 };
 
 impl LmcppServer {
@@ -13,6 +14,15 @@ impl LmcppServer {
         request: A,
     ) -> Result<CompletionResponse, ClientError> {
         request.with_request(|req| self.client.post("/infill", req))
+    }
+
+    /// Like [`Self::infill`], but returns the text piece by piece, see
+    /// [`Self::completion_stream`].
+    pub fn infill_stream<A: InfillRequestProvider>(
+        &self,
+        request: A,
+    ) -> LmcppResult<ResponseStream<CompletionResponse>> {
+        request.with_request(|req| self.client.post_stream("/infill", req).map_err(Into::into))
     }
 }
 /// JSON payload for `POST /infill`, llama.cpp’s **fill-in-the-middle (FIM)**
@@ -31,10 +41,8 @@ impl LmcppServer {
 ///   type focused on fields unique to infill.
 ///
 /// # Output
-/// The endpoint streams back the **generated infill** token-by-token.  Each
-/// chunk is a small JSON object with a `content` string and a `stop` flag.
-/// Concatenate all `content` pieces until `stop == true` to obtain the full
-/// insertion text.
+/// [`LmcppServer::infill`] returns the whole insertion text in `content`,
+/// [`LmcppServer::infill_stream`] one piece of it at a time.
 #[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 #[builder(on(String, into))]
 #[builder(derive(Debug, Clone))]

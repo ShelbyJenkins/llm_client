@@ -4,7 +4,7 @@ use crate::{
         CompletionRequest, CompletionRequestBuilder, CompletionResponse, completion_request_builder,
     },
     error::LmcppResult,
-    server::ipc::ServerClientExt,
+    server::ipc::{ResponseStream, ServerClientExt},
 };
 
 impl LmcppServer {
@@ -13,6 +13,19 @@ impl LmcppServer {
         request: A,
     ) -> LmcppResult<CompletionResponse> {
         request.with_request(|req| self.client.post("/completion", req).map_err(Into::into))
+    }
+
+    /// Like [`Self::completion`], but returns the text piece by piece. The last piece has
+    /// `stop: Some(true)`, the settings and the timings.
+    pub fn completion_stream<A: CompletionRequestProvider>(
+        &self,
+        request: A,
+    ) -> LmcppResult<ResponseStream<CompletionResponse>> {
+        request.with_request(|req| {
+            self.client
+                .post_stream("/completion", req)
+                .map_err(Into::into)
+        })
     }
 }
 

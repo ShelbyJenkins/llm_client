@@ -16,6 +16,9 @@
 //!   LmcppServer::open_ai_v1_embeddings(..)       ─▶ POST /v1/embeddings
 //! ```
 //!
+//! `open_ai_v1_completions_stream` and `open_ai_v1_chat_completions_stream` return the
+//! chunks of the reply as an iterator.
+//!
 //! Internally, everything funnels through the private
 //! `LmcppServer::openai_json` helper.  That function selects `GET` or `POST`,
 //! attaches the JSON body (if any), and delegates to the lower‑level
@@ -47,7 +50,11 @@
 
 use serde_json::Value;
 
-use crate::{LmcppServer, error::LmcppResult, server::ipc::ServerClientExt};
+use crate::{
+    LmcppServer,
+    error::LmcppResult,
+    server::ipc::{ResponseStream, ServerClientExt},
+};
 
 impl LmcppServer {
     /// Sends a JSON request to `path` and returns the raw JSON response.
@@ -80,9 +87,29 @@ impl LmcppServer {
         self.openai_json("POST", "/v1/completions", Some(body))
     }
 
+    /// POST `/v1/completions` – chunk by chunk
+    pub fn open_ai_v1_completions_stream(
+        &self,
+        body: &Value,
+    ) -> LmcppResult<ResponseStream<Value>> {
+        self.client
+            .post_stream("/v1/completions", body)
+            .map_err(Into::into)
+    }
+
     /// POST `/v1/chat/completions` – ChatML / tool‑call capable endpoint
     pub fn open_ai_v1_chat_completions(&self, body: &Value) -> LmcppResult<Value> {
         self.openai_json("POST", "/v1/chat/completions", Some(body))
+    }
+
+    /// POST `/v1/chat/completions` – chunk by chunk
+    pub fn open_ai_v1_chat_completions_stream(
+        &self,
+        body: &Value,
+    ) -> LmcppResult<ResponseStream<Value>> {
+        self.client
+            .post_stream("/v1/chat/completions", body)
+            .map_err(Into::into)
     }
 
     /// POST `/v1/embeddings` – embedding vectors for one or many inputs

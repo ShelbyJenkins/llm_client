@@ -27,6 +27,15 @@ impl ClientError {
             .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned());
         Self::Remote { code, message }
     }
+
+    /// Unix reports the time-out of a socket as `WouldBlock`, Windows as `TimedOut`.
+    pub fn or_timeout(self, timeout: std::time::Duration) -> Self {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        match self {
+            Self::Io(e) if matches!(e.kind(), WouldBlock | TimedOut) => Self::Timeout(timeout),
+            e => e,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;

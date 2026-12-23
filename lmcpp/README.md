@@ -84,6 +84,9 @@ Your Rust App
 
 ¹ Internal helper for server health.
 
+`completion_stream()`, `infill_stream()` and `open_ai_v1_*_stream()` return the reply
+piece by piece, as a [`ResponseStream`].
+
 ---
 ## Supported Platforms
 | Platform   | CPU | CUDA | Metal | Binary Sources       |

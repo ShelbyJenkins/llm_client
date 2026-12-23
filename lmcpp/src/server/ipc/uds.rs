@@ -29,7 +29,7 @@ use std::{
 use socket2::{Domain, SockAddr, Socket, Type};
 
 pub use super::ServerClient;
-use super::error::*;
+use super::{Lines, error::*};
 
 #[cfg(unix)]
 type IpcStream = UnixStream;
@@ -122,44 +122,26 @@ impl UdsClient {
                 ) {
                     stream.take();
                 }
-                Err(match e {
-                    // Unix reports the stream's time-out as `WouldBlock`, Windows as `TimedOut`.
-                    ClientError::Io(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        ClientError::Timeout(timeout)
-                    }
-                    e => e,
-                })
+                Err(e.or_timeout(timeout))
             }
         }
     }
 
-    /// Core request/response state machine.  
-    /// See source for exhaustive inline assertions.
-    fn send_inner(
-        stream_slot: &mut Option<IpcStream>,
+    /// Sends a request and reads the reply up to its body.
+    fn request<S: Read + Write>(
+        mut stream: S,
         verb: &'static str,
         path: &str,
-        body: Option<&[u8]>,
-    ) -> Result<(Vec<u8>, bool)> {
+        body: &[u8],
+    ) -> Result<Reply<S>> {
         // Prevents header-injection vulnerabilities during development.
         debug_assert!(path.starts_with('/') && !path.contains('\r') && !path.contains('\n'));
 
-        // Establish a stream to the server.
-
-        let stream = stream_slot.as_mut().unwrap();
-
-        // Use an empty slice when the caller supplies no body.
-        let body = body.unwrap_or_default();
         let len = body.len(); // cache for reuse in the header
 
         // Write the request line and headers in one buffered burst.
         {
-            let mut writer = std::io::BufWriter::new(&mut *stream);
+            let mut writer = std::io::BufWriter::new(&mut stream);
             write!(
                 writer,
                 "{verb} {path} HTTP/1.1{CRLF}\
@@ -175,7 +157,7 @@ impl UdsClient {
         } // writer dropped here, releasing its borrow on the stream
 
         // Set up a buffered reader for the response.
-        let mut reader = BufReader::new(&mut *stream);
+        let mut reader = BufReader::new(stream);
 
         // Read the status line (e.g. "HTTP/1.1 200 OK\r\n").
         let mut line = String::new();
@@ -218,6 +200,33 @@ impl UdsClient {
         // Alerts during testing when a server sends an illegal combination we would mishandle.
         debug_assert!(!(chunked && content_len.is_some()));
 
+        Ok(Reply {
+            status,
+            saw_conn_close,
+            content_len,
+            chunked,
+            reader,
+        })
+    }
+
+    /// Core request/response state machine.  
+    /// See source for exhaustive inline assertions.
+    fn send_inner(
+        stream_slot: &mut Option<IpcStream>,
+        verb: &'static str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, bool)> {
+        let stream = stream_slot.as_mut().unwrap();
+        // Use an empty slice when the caller supplies no body.
+        let Reply {
+            status,
+            saw_conn_close,
+            content_len,
+            chunked,
+            mut reader,
+        } = Self::request(stream, verb, path, body.unwrap_or_default())?;
+
         // Build a descriptive ClientError for any non-2xx status.
         if status / 100 != 2 {
             let body = Self::read_body(&mut reader, chunked, content_len)?;
@@ -257,35 +266,13 @@ impl UdsClient {
         let mut body = Vec::new();
 
         if chunked {
-            // Manually decode each chunk, tracking how much room is left under MAX_BYTES.
-            let mut remaining = MAX_BYTES as usize;
-            loop {
-                let mut sz_line = String::new();
-                if reader.read_line(&mut sz_line)? == 0 {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-                let sz = usize::from_str_radix(sz_line.trim(), 16).unwrap_or(0);
-
-                debug_assert!(
-                    sz <= remaining,
-                    "chunk size {sz} exceeds remaining budget {remaining}"
-                );
-
-                if sz == 0 || remaining == 0 {
-                    // Zero-length chunk signals end; also exit if cap is reached.
-                    let _ = reader.read_line(&mut sz_line); // consume trailing CRLF
-                    break;
-                }
-                let take = sz.min(remaining);
-                let mut chunk = vec![0u8; take];
-                reader.read_exact(&mut chunk)?;
-                body.extend_from_slice(&chunk);
-                remaining -= take;
-                let _ = reader.read_line(&mut sz_line); // CRLF after chunk
-                if remaining == 0 {
-                    break;
-                }
-            }
+            ChunkedBody::new(reader)
+                .take(MAX_BYTES + 1)
+                .read_to_end(&mut body)?;
+            debug_assert!(
+                body.len() as u64 <= MAX_BYTES,
+                "the reply exceeds the budget of {MAX_BYTES} bytes"
+            );
         } else {
             // Non-chunked: respect Content-Length if present, never exceed MAX_BYTES.
             let limit = content_len
@@ -393,14 +380,18 @@ impl UdsClient {
         let mut borrow = self.stream.write().expect("Failed to lock stream");
 
         if borrow.is_none() {
-            let s = self.connect_stream()?;
-            // Apply read- and write-side timeouts so a misbehaving peer cannot stall forever.
-            s.set_read_timeout(Some(timeout))?;
-            s.set_write_timeout(Some(timeout))?;
-            *borrow = Some(s);
+            *borrow = Some(self.open_stream(timeout)?);
         }
 
         Ok(borrow)
+    }
+
+    fn open_stream(&self, timeout: Duration) -> io::Result<IpcStream> {
+        let s = self.connect_stream()?;
+        // Apply read- and write-side timeouts so a misbehaving peer cannot stall forever.
+        s.set_read_timeout(Some(timeout))?;
+        s.set_write_timeout(Some(timeout))?;
+        Ok(s)
     }
 
     /// Platform-specific connector that turns a raw FD / SOCKET into an
@@ -475,6 +466,25 @@ impl ServerClient for UdsClient {
         self.send("POST", path, Some(body), self.timeout)
     }
 
+    fn post_lines(&self, path: &str, body: &[u8]) -> Result<Lines> {
+        let timeout = self.timeout;
+        let start = || {
+            // Not the cached stream, which other calls would have to wait for.
+            let stream = self.open_stream(timeout)?;
+            let mut reply = Self::request(stream, "POST", path, body)?;
+            if reply.status / 100 != 2 {
+                let body = Self::read_body(&mut reply.reader, reply.chunked, reply.content_len)?;
+                return Err(ClientError::remote(reply.status, &body));
+            }
+            debug_assert!(reply.chunked, "the server streams in chunks");
+            Ok(BufReader::new(ChunkedBody::new(reply.reader)).lines())
+        };
+        let lines = start().map_err(|e| e.or_timeout(timeout))?;
+        Ok(Box::new(lines.map(move |line| {
+            line.map_err(|e| ClientError::from(e).or_timeout(timeout))
+        })))
+    }
+
     fn stop(&self) -> Result<()> {
         match std::fs::remove_file(&self.base_url) {
             Ok(_) => Ok(()),
@@ -489,6 +499,60 @@ impl ServerClient for UdsClient {
 
     fn pid_id(&self) -> String {
         self.pid_id.to_string()
+    }
+}
+
+/// A reply whose body is still to be read.
+struct Reply<S> {
+    status: u16,
+    saw_conn_close: bool,
+    content_len: Option<usize>,
+    chunked: bool,
+    reader: BufReader<S>,
+}
+
+/// Decodes the `chunked` transfer encoding while the reply arrives.
+struct ChunkedBody<R> {
+    reader: R,
+    /// Bytes left of the current chunk, `None` after the last chunk.
+    left: Option<u64>,
+}
+
+impl<R: BufRead> ChunkedBody<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            left: Some(0),
+        }
+    }
+}
+
+impl<R: BufRead> Read for ChunkedBody<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == Some(0) {
+            // The size is on a line of its own, after the line break that ends the last chunk.
+            let mut line = String::new();
+            while line.trim().is_empty() {
+                if self.reader.read_line(&mut line)? == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+            }
+            let size = u64::from_str_radix(line.trim(), 16)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            self.left = Some(size).filter(|size| *size > 0);
+            if self.left.is_none() {
+                let _ = self.reader.read_line(&mut line); // consume trailing CRLF
+            }
+        }
+        let Some(left) = &mut self.left else {
+            return Ok(0);
+        };
+        let count = self.reader.by_ref().take(*left).read(buf)?;
+        if count == 0 && !buf.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        *left -= count as u64;
+        Ok(count)
     }
 }
 
