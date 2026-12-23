@@ -17,10 +17,9 @@ lmcpp – `llama.cpp`'s [`llama-server`](https://github.com/ggml-org/llama.cpp
 - **Endpoints** – Each endpoint has request and response types defined.
 - **Good Docs** – Every parameter was researched to improve upon the original `llama-server` documentation.
 
-## CLI Tools & Web UI
+## CLI Tools
 - **`lmcpp-toolchain-cli`** – Manage the `llama.cpp` toolchain: download, build, cache.  
 - **`lmcpp-server-cli`**    – Start, stop, and list servers.  
-- **Easy Web UI** – Use [`LmcppServerLauncher::webui`] to start with HTTP *and* the Web UI enabled.
 
 ---
 
@@ -49,7 +48,7 @@ fn main() -> LmcppResult<()> {
 
 ```sh,no_run
 // With a local model:
-cargo run --bin lmcpp-server-cli -- --webui -l /path/to/local/model.gguf
+cargo run --bin lmcpp-server-cli -- -m /path/to/local/model.gguf
 ```
 
 ---

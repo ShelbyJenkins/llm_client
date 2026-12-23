@@ -12,9 +12,6 @@
 //! # Start a local model (Unix Domain Socket by default)
 //! $ lmcpp-server-cli -m ./google_gemma-3-1b-it-qat-Q4_K_M.gguf
 //!
-//! # Same model but enable the bundled Web‑UI
-//! $ lmcpp-server-cli -m ./google_gemma-3-1b-it-qat-Q4_K_M.gguf --webui
-//!
 //! # Maintenance helpers
 //! $ lmcpp-server-cli pids      # list running servers
 //! $ lmcpp-server-cli kill-all  # send SIGTERM to all servers
@@ -25,7 +22,7 @@
 //! stops (Ctrl‑C or budget exceeded).  See the item‑level documentation below
 //! for semantics of each flag.
 
-// cargo run --bin lmcpp-server-cli -- --webui -m <path>
+// cargo run --bin lmcpp-server-cli -- -m <path>
 
 use std::{path::PathBuf, time::Duration};
 
@@ -46,10 +43,6 @@ struct Cli {
     /// Expose HTTP even if no host/port given
     #[arg(long)]
     http: bool,
-
-    /// Enable built‑in Web‑UI
-    #[arg(long)]
-    webui: bool,
 
     // Optional tuning knobs
     #[command(flatten)]
@@ -114,7 +107,6 @@ fn main() -> LmcppResult<()> {
     let server = LmcppServerLauncher::builder()
         .toolchain(toolchain)
         .server_args(ServerArgs::builder().model(model_path)?.build())
-        .webui(cli.webui)
         .http(cli.http)
         .load_budget(LoadBudget(Duration::from_secs(
             cli.timing.load_budget_secs.into(),

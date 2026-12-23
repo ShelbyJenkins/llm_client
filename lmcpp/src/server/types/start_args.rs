@@ -89,21 +89,6 @@ pub struct ServerArgs {
     #[arg(option = "--port")]
     pub port: Option<u16>,
 
-    /// Filesystem path to serve static files from. If set, the server will serve
-    /// files in this directory at the root URL (useful for a custom web UI). If not
-    /// set, only the API endpoints and built-in UI (if enabled) are served.  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--path")]
-    pub static_path: Option<String>,
-
-    /// Disable the built-in web interface. By default, the server provides a basic
-    /// Web UI at the root URL; if this flag is set, only the API endpoints (e.g.,
-    /// `/completion`, `/chat`) will be available.  
-    #[serde(default = "ServerArgs::no_webui_default")]
-    #[builder(default = true)]
-    #[arg(flag = "--no-webui")]
-    pub no_webui: bool,
-
     // ─────────────────── Endpoint feature flags ─────────────────────
     /// Run in embedding-only mode. This enables only the embedding generation
     /// endpoint (e.g., `/embeddings`) and should be used with models intended for
@@ -721,12 +706,6 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-ctvd")]
     pub cache_type_v_draft: Option<String>,
-}
-
-impl ServerArgs {
-    fn no_webui_default() -> bool {
-        true
-    }
 }
 
 use server_args_builder::{IsComplete, IsSet, IsUnset, SetModel, State};

@@ -186,6 +186,9 @@ impl LmcppToolChain {
     /// Omit OpenSSL to remove HTTPS download code (models must be local).
     pub const OPENSSL_OFF: &str = "-DLLAMA_OPENSSL=OFF";
 
+    /// Don't download the web page of the server.
+    pub const WEB_UI_OFF: &str = "-DLLAMA_USE_PREBUILT_UI=OFF";
+
     /// Optional helper for llama-llguidance structured-output; keep off by default.
     pub const LLGUIDANCE_ON: &str = "-DLLAMA_LLGUIDANCE=ON";
 
@@ -361,6 +364,7 @@ impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
 
         chain.build_args.insert(LmcppToolChain::OPENSSL_OFF.into());
         chain.build_args.insert(LmcppToolChain::RPC_OFF.into());
+        chain.build_args.insert(LmcppToolChain::WEB_UI_OFF.into());
         if chain.llguidance_enabled {
             chain
                 .build_args
@@ -693,6 +697,7 @@ mod tests {
         let expected = vec![
             "-DGGML_RPC=OFF".to_string(),
             "-DLLAMA_OPENSSL=OFF".to_string(),
+            "-DLLAMA_USE_PREBUILT_UI=OFF".to_string(),
         ];
 
         assert_eq!(

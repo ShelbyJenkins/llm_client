@@ -24,8 +24,8 @@ use crate::{
 ///
 /// 1. **Builds / validates** a `llama‑server` binary through [`LmcppToolChain`].  
 /// 2. **Determines transport** deterministically  
-///    * **UDS** ­when *all* of `webui`, `http`, `host`, and `port` are unset.  
-///    * **HTTP** in every other case (including explicit `--webui`).  
+///    * **UDS** ­when *all* of `http`, `host`, and `port` are unset.  
+///    * **HTTP** in every other case.  
 /// 3. **Spawns or attaches** to the process and blocks until the model
 ///    reaches the `RunningModel` state, mirroring the server’s internal
 ///    state‑machine (`Loading` → `RunningModel` → `ErrorOrOffline`).
@@ -51,16 +51,11 @@ pub struct LmcppServerLauncher {
     pub toolchain: LmcppToolChain,
 
     /// Strongly‑typed CLI configuration forwarded verbatim to the server
-    /// process (e.g. `model`, `host`, `port`, `no_webui`).
+    /// process (e.g. `model`, `host`, `port`).
     pub server_args: ServerArgs,
 
-    /// Force‑enable the built‑in Web UI.  
-    /// Overrides `server_args.no_webui` **and** selects the HTTP transport.
-    #[builder(default)]
-    pub webui: bool,
-
-    /// Explicit request for the HTTP transport without toggling the Web UI.
-    /// Ignored if `webui` is `true` or if `host`/`port` are preset.
+    /// Explicit request for the HTTP transport.
+    /// Ignored if `host`/`port` are preset.
     #[builder(default)]
     pub http: bool,
 
@@ -124,18 +119,15 @@ impl LmcppServerLauncher {
         crate::info!(msg);
         let executable_name = toolchain_result.executable_name.clone();
 
-        let mut server_args = self.server_args.clone();
+        let server_args = self.server_args.clone();
 
-        if self.webui {
-            server_args.no_webui = false;
-        }
         // The server listens on a Unix socket whenever the host ends in `.sock`.
         let host_is_socket = server_args
             .host
             .as_deref()
             .is_some_and(|host| host.ends_with(".sock"));
         if !host_is_socket
-            && (self.webui || self.http || server_args.host.is_some() || server_args.port.is_some())
+            && (self.http || server_args.host.is_some() || server_args.port.is_some())
         {
             return self.load_http(server_args, bin_path, bin_dir, executable_name);
         } else {
@@ -180,8 +172,8 @@ impl LmcppServerLauncher {
         executable_name: String,
     ) -> LmcppResult<LmcppServer> {
         debug_assert!(
-            self.webui || self.http || server_args.host.is_some() || server_args.port.is_some(),
-            "load_http should only be called when http is true, webui is true, or host/port are set"
+            self.http || server_args.host.is_some() || server_args.port.is_some(),
+            "load_http should only be called when http is true or host/port are set"
         );
 
         let client = HttpClient::new(
@@ -254,27 +246,6 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn webui_gpt_oss_demo() -> LmcppResult<()> {
-        // We need gpt-oss-20b to run this test.
-        let _server = LmcppServerLauncher::builder()
-            .server_args(
-                ServerArgs::builder()
-                    .default_model()?
-                    .reasoning_format(ReasoningFormat::None)
-                    .ctx_size(0)
-                    .flash_attn(OnOffAuto::On)
-                    .build(),
-            )
-            .webui(true)
-            .load()?;
-
-        println!("Web UI server started. Open your browser to the provided URL.");
-        std::thread::park();
-        Ok(())
-    }
-
-    #[test]
-    #[ignore]
     fn launch_example() -> LmcppResult<()> {
         let server = LmcppServerLauncher::builder()
             .server_args(ServerArgs::builder().default_model()?.build())
@@ -286,20 +257,6 @@ mod tests {
                 .n_predict(128),
         )?;
         println!("Completion response: {:#?}", res.content);
-        Ok(())
-    }
-
-    #[test]
-    #[ignore]
-    fn webui_example() -> LmcppResult<()> {
-        let _server = LmcppServerLauncher::builder()
-            .server_args(ServerArgs::builder().default_model()?.build())
-            .webui(true)
-            .load()?;
-
-        // This is a placeholder; actual web UI testing would require a different approach. Park a thread?
-        println!("Web UI server started. Open your browser to the provided URL.");
-        std::thread::park();
         Ok(())
     }
 }
