@@ -200,24 +200,11 @@ impl UdsClient {
 
         // Build a descriptive ClientError for any non-2xx status.
         if status / 100 != 2 {
-            let message = {
-                #[cfg(debug_assertions)]
-                {
-                    let body = Self::read_body(&mut reader, chunked, content_len)?;
-                    format!("{} — {}", line.trim_end(), Self::render_body(&body).trim())
-                }
-                #[cfg(not(debug_assertions))]
-                {
-                    line.trim_end().to_owned()
-                }
-            };
+            let body = Self::read_body(&mut reader, chunked, content_len)?;
             if saw_conn_close {
                 stream_slot.take();
             }
-            return Err(ClientError::Remote {
-                code: status,
-                message,
-            });
+            return Err(ClientError::remote(status, &body));
         }
 
         // Fast-return for bodies that must be empty.

@@ -18,4 +18,15 @@ pub enum ClientError {
     Setup { reason: String },
 }
 
+impl ClientError {
+    /// llama-server explains a failed request with `{"error": {"message": …}}`.
+    pub fn remote(code: u16, body: &[u8]) -> Self {
+        let message = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|reply| Some(reply["error"]["message"].as_str()?.to_owned()))
+            .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned());
+        Self::Remote { code, message }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, ClientError>;

@@ -94,6 +94,7 @@ impl HttpClient {
             Agent::config_builder()
                 .timeout_global(Some(TIMEOUT)) // applies to connect + read + write
                 .proxy(None) // the server is local, ignore HTTP_PROXY
+                .http_status_as_error(false) // the reply says what went wrong
                 .build(),
         );
 
@@ -155,24 +156,16 @@ impl HttpClient {
 
         match response {
             // ───────────── successful transport ─────────────
-            Ok(resp) if (200..300).contains(&resp.status().as_u16()) => {
+            Ok(resp) => {
+                let status = resp.status();
                 let mut body = Vec::new();
                 resp.into_body().into_reader().read_to_end(&mut body)?;
-                Ok(body)
+                if status.is_success() {
+                    Ok(body)
+                } else {
+                    Err(ClientError::remote(status.as_u16(), &body))
+                }
             }
-
-            Ok(resp) => Err(ClientError::Remote {
-                code: resp.status().as_u16(),
-                message: resp
-                    .status()
-                    .canonical_reason()
-                    .unwrap_or("unknown error")
-                    .to_string(),
-            }),
-            Err(ureq::Error::StatusCode(code)) => Err(ClientError::Remote {
-                code,
-                message: format!("HTTP {code}"),
-            }),
 
             Err(ureq::Error::Timeout(_)) => Err(ClientError::Timeout(TIMEOUT)),
 
