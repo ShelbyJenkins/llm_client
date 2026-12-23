@@ -11,8 +11,8 @@
 //!   understood by the server.  It derives [`cmdstruct::Command`] so it can
 //!   populate the server start Command directly, **and** [`bon::Builder`] so it
 //!   can be built fluently in code.
-//! * **Type‑state builder** – `ServerArgsBuilder` encodes invariants (e.g. “at
-//!   least one *model source* **must** be provided”) at compile time.  The
+//! * **Type‑state builder** – `ServerArgsBuilder` encodes invariants (e.g. “a
+//!   *model path* **must** be provided”) at compile time.  The
 //!   generic `State` parameter tracks whether each required field is set;
 //!   calling `.build()` is only possible when the state implements
 //!   `IsComplete`.
@@ -27,14 +27,14 @@
 //! * **Docs never drift** – field‑level doc comments double as CLI help, Rust
 //!   docs and JSON schema descriptions.
 //! * **Validation is local** – invariants such as mutual exclusivity of
-//!   `cpu_mask` and `cpu_range`, or compile‑time enforcement of *exactly one*
-//!   model source, are encoded right here instead of scattered checks.
+//!   `cpu_mask` and `cpu_range`, or compile‑time enforcement of the
+//!   model path, are encoded right here instead of scattered checks.
 //!
 //! ## Feature highlights
 //! * **Builder ergonomics** with automatic `into()` on `String` inputs,
 //!   dramatically reducing boilerplate in higher‑level code.
-//! * **Compile‑time safety**: attempting to call `.build()` without setting any
-//!   model source fails to compile – a misuse caught before the program runs.
+//! * **Compile‑time safety**: attempting to call `.build()` without setting a
+//!   model path fails to compile – a misuse caught before the program runs.
 //! * **Display impl alignment rules**: downstream code that formats enums uses
 //!   `writeln!` with left‑aligned keys for human‑friendly logs.
 
@@ -53,85 +53,21 @@ use crate::{
     error::{LmcppError, LmcppResult},
 };
 
-pub const DEFAULT_MODEL_URL: &str = "https://huggingface.co/bartowski/google_gemma-3-1b-it-qat-GGUF/resolve/main/google_gemma-3-1b-it-qat-Q4_K_M.gguf";
-
-pub const DEFAULT_HF_REPO: &str = "bartowski/google_gemma-3-1b-it-qat-GGUF:q4_k_m";
-
-pub const DEFAULT_HF_FILE: &str = "bartowski/google_gemma-3-1b-it-qat-Q4_K_M.gguf";
-
 #[derive(Serialize, Deserialize, Debug, Clone, Command, Builder)]
 #[builder(derive(Debug, Clone), on(String, into), finish_fn(vis = "", name = build_internal))]
 #[command(executable = "overwritten_at_runtime")]
 pub struct ServerArgs {
-    // ──────────────── Model selection & HF auth ─────────────────
-    // Denotes whether the model source is set (local file, URL, or Hugging Face).
-    #[allow(dead_code)]
-    #[serde(skip_serializing)]
-    #[builder(default, setters(vis = "pub", name = has_model_source_internal), getter)]
-    has_model_source: bool,
-
+    // ──────────────── Model selection ─────────────────
     /// Human readable identifier for the model instance. Used to set the alias. If none supplied,
     /// the alias is derived from the model's path in the required `model` field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
 
-    /// Path to the local model file (GGUF or GGML format). If not set, you can use
-    /// `hf_repo` or `model_url` to load a model from Hugging Face or a URL.  
+    /// Path to the local model file (GGUF or GGML format).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[builder(setters(vis = "", name = model_internal))]
     #[arg(option = "-m")]
     pub model: Option<LocalModelPath>,
-
-    /// Direct URL to download the model file. If provided, the server will fetch the
-    /// model from this URL instead of a local file.  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[builder(setters(vis = "", name = model_url_internal))]
-    #[arg(option = "-mu")]
-    pub model_url: Option<ModelUrl>,
-
-    /// Hugging Face model repository in the form `<user>/<model>[:quant]`. If set,
-    /// the model is downloaded from Hugging Face (with optional quantization suffix).
-    /// By default, if a multimodal projector (mmproj) is associated with the model,
-    /// it will be downloaded as well unless `no_mmproj` is specified.  
-    /// example: unsloth/phi-4-GGUF:q4_k_m
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[builder(setters(vis = "", name = hf_repo_internal))]
-    #[arg(option = "-hf")]
-    pub hf_repo: Option<HfRepo>,
-
-    /// Specific model file name to use from the Hugging Face repository. If set, this
-    /// file (e.g., a particular quantized GGUF file) will be used instead of the
-    /// default file in the repo.  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[builder(setters(vis = "", name = hf_file_internal))]
-    #[arg(option = "-hff")]
-    pub hf_file: Option<HfFile>,
-
-    /// Hugging Face repository for the *draft* model (used in speculative decoding).
-    /// Format is the same as `hf_repo` but points to a smaller, faster model that
-    /// generates draft tokens ahead of the main model.  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "-hfd")]
-    pub hf_repo_draft: Option<String>,
-
-    /// Hugging Face repository for the vocoder model (used for text-to-speech audio
-    /// output). Provide this if you want the server to load a vocoder for TTS (not
-    /// used unless audio output is needed).  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "-hfv")]
-    pub hf_repo_v: Option<String>,
-
-    /// Specific file name for the vocoder model from the Hugging Face repo. If set,
-    /// this exact file will be used for the vocoder (overrides default selection).  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "-hffv")]
-    pub hf_file_v: Option<String>,
-
-    /// Hugging Face access token for downloading private models. If not provided,
-    /// the `HF_TOKEN` environment variable is used by default.  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "-hft")]
-    pub hf_token: Option<String>,
 
     // ────────────────── Server identity / binding ───────────────────
     /// Custom alias to identify the model instance. This name may appear in the
@@ -697,18 +633,10 @@ pub struct ServerArgs {
     // ─────────────── Multimodal projector flags ───────────────────
     /// Path to a multimodal projector file (usually a GGUF file) for enabling
     /// vision or audio input. This is required for multimodal models that accept
-    /// images or audio. If using `-hf` to load a model, the corresponding projector
-    /// may be auto-downloaded (so this can often be omitted).  
+    /// images or audio.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--mmproj")]
     pub mmproj: Option<String>,
-
-    /// Direct URL to a multimodal projector file. Use this if the projector is not
-    /// bundled with the model or you want to provide a custom projector from a remote
-    /// location. The file will be downloaded from the URL on startup.  
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--mmproj-url")]
-    pub mmproj_url: Option<String>,
 
     /// Explicitly disable loading a multimodal projector. Even if a model has an
     /// associated projector (e.g., a vision model), this flag forces the server to
@@ -918,103 +846,36 @@ pub struct ServerArgs {
     pub tts_use_guide_tokens: bool,
 }
 
-impl Default for ServerArgs {
-    fn default() -> Self {
-        let model = llm_models::llm::local::gguf::gguf_model::GgufModel::default();
-        ServerArgs::builder()
-            .model(model.local_model_path())
-            .expect("Default model should always be available")
-            .build()
-    }
-}
-
-use server_args_builder::{
-    IsComplete, IsSet, IsUnset, SetHasModelSource, SetHfFile, SetHfRepo, SetModel, SetModelUrl,
-    State,
-};
+use server_args_builder::{IsComplete, IsSet, IsUnset, SetModel, State};
 
 impl<S: State> ServerArgsBuilder<S> {
+    /// Uses the GGUF file at `LMCPP_TEST_MODEL`.
     #[cfg(test)]
-    pub fn default_model(self) -> LmcppResult<ServerArgsBuilder<SetModel<SetHasModelSource<S>>>>
+    pub fn default_model(self) -> LmcppResult<ServerArgsBuilder<SetModel<S>>>
     where
         S::Model: IsUnset,
-        S::HasModelSource: IsUnset,
     {
-        use crate::server::types::file::ValidFile;
-
-        let model = llm_models::llm::local::gguf::gguf_model::GgufModel::default();
-
-        Ok(self
-            .has_model_source_internal(true)
-            .model_internal(LocalModelPath(ValidFile::new(model.local_model_path())?)))
+        let path = std::env::var_os("LMCPP_TEST_MODEL")
+            .expect("LMCPP_TEST_MODEL must be the path of a GGUF file");
+        self.model(std::path::PathBuf::from(path))
     }
 
     /// Set the [ServerArgs::model] field.
-    pub fn model<V>(
-        self,
-        value: V,
-    ) -> LmcppResult<ServerArgsBuilder<SetModel<SetHasModelSource<S>>>>
+    pub fn model<V>(self, value: V) -> LmcppResult<ServerArgsBuilder<SetModel<S>>>
     where
         V: TryInto<crate::server::types::file::ValidFile, Error = LmcppError>,
         S::Model: IsUnset,
-        S::HasModelSource: IsUnset,
     {
         let path = value.try_into()?;
 
-        Ok(self
-            .has_model_source_internal(true)
-            .model_internal(LocalModelPath(path)))
-    }
-
-    /// Set the [ServerArgs::model_url] field.
-    pub fn model_url<V>(
-        self,
-        value: V,
-    ) -> LmcppResult<ServerArgsBuilder<SetModelUrl<SetHasModelSource<S>>>>
-    where
-        V: TryInto<url::Url, Error: std::fmt::Display>,
-        S::ModelUrl: IsUnset,
-        S::HasModelSource: IsUnset,
-    {
-        let url: url::Url = value.try_into().map_err(|e| LmcppError::InvalidConfig {
-            field: "model_url",
-            reason: format!("failed to parse model URL: {}", e),
-        })?;
-        Ok(self
-            .has_model_source_internal(true)
-            .model_url_internal(ModelUrl(url)))
-    }
-
-    /// Set the [ServerArgs::hf_repo] field.
-    pub fn hf_repo<V>(
-        self,
-        value: V,
-    ) -> LmcppResult<ServerArgsBuilder<SetHfRepo<SetHasModelSource<S>>>>
-    where
-        V: TryInto<HfRepo, Error = LmcppError>,
-        S::HfRepo: IsUnset,
-        S::HasModelSource: IsUnset,
-    {
-        let repo = value.try_into()?;
-        Ok(self.has_model_source_internal(true).hf_repo_internal(repo))
-    }
-
-    /// Set the [ServerArgs::hf_file] field.
-    pub fn hf_file<V>(self, value: V) -> LmcppResult<ServerArgsBuilder<SetHfFile<S>>>
-    where
-        V: TryInto<HfFile, Error = LmcppError>,
-        S::HfFile: IsUnset,
-        S::HfRepo: IsSet,
-    {
-        let file = value.try_into()?;
-        Ok(self.hf_file_internal(file))
+        Ok(self.model_internal(LocalModelPath(path)))
     }
 }
 
 impl<State: server_args_builder::State> ServerArgsBuilder<State>
 where
     State: IsComplete,
-    State::HasModelSource: IsSet,
+    State::Model: IsSet,
 {
     pub fn build(self) -> ServerArgs {
         let args = self.build_internal();

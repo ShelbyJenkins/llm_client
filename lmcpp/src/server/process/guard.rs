@@ -597,7 +597,10 @@ mod tests {
             bin_path,
             bin_dir,
             &pf,
-            &ServerArgs::builder().hf_repo("dummy/repo").unwrap().build(),
+            &ServerArgs::builder()
+                .model(bin_path.to_path_buf())
+                .unwrap()
+                .build(),
         )
         .unwrap();
 
@@ -651,7 +654,10 @@ mod tests {
             &bin_path,
             bin_dir,
             &pf,
-            &ServerArgs::builder().hf_repo("dummy/repo").unwrap().build(),
+            &ServerArgs::builder()
+                .model(bin_path.to_path_buf())
+                .unwrap()
+                .build(),
         )
         .expect_err("should fail when pid-file already exists");
 

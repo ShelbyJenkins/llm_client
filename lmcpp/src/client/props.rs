@@ -89,13 +89,15 @@ mod tests {
     use serial_test::serial;
 
     use super::*;
-    use crate::server::builder::LmcppServerLauncher;
+    use crate::server::{builder::LmcppServerLauncher, types::start_args::ServerArgs};
 
     #[test]
     #[ignore]
     #[serial]
     fn test_lmcpp_server_props() -> LmcppResult<()> {
-        let client = LmcppServerLauncher::default().load()?;
+        let client = LmcppServerLauncher::builder()
+            .server_args(ServerArgs::builder().default_model()?.build())
+            .load()?;
 
         let props = client.props()?;
         println!("Props response: {:#?}", props);

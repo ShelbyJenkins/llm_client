@@ -13,7 +13,7 @@ use crate::{
     LmcppServer,
     error::{LmcppError, LmcppResult},
     server::{
-        handle::{DownloadBudget, LoadBudget, RetryDelay},
+        handle::{LoadBudget, RetryDelay},
         ipc::{ServerClient, http::HttpClient, uds::UdsClient},
         toolchain::builder::LmcppToolChain,
         types::start_args::ServerArgs,
@@ -31,7 +31,6 @@ use crate::{
 ///    state‑machine (`Loading` → `RunningModel` → `ErrorOrOffline`).
 ///
 /// ### Deterministic budgets
-/// * **`DownloadBudget`** – ceiling for fetching remote weights.  
 /// * **`LoadBudget`**     – max time to map weights & build a KV‑cache.  
 /// * **`RetryDelay`**     – polling cadence for `/health` & `/props`.  
 ///
@@ -52,8 +51,7 @@ pub struct LmcppServerLauncher {
     pub toolchain: LmcppToolChain,
 
     /// Strongly‑typed CLI configuration forwarded verbatim to the server
-    /// process (e.g. `hf_repo`, `host`, `port`, `no_webui`).
-    #[builder(default = ServerArgs::default())]
+    /// process (e.g. `model`, `host`, `port`, `no_webui`).
     pub server_args: ServerArgs,
 
     /// Force‑enable the built‑in Web UI.  
@@ -71,20 +69,10 @@ pub struct LmcppServerLauncher {
     #[builder(default, into)]
     pub load_budget: LoadBudget,
 
-    /// Hard ceiling for fetching remote GGUF weights before giving up.
-    #[builder(default, into)]
-    pub download_budget: DownloadBudget,
-
     /// Polling interval for health probes while waiting for the model to
     /// become ready.
     #[builder(default, into)]
     pub retry_delay: RetryDelay,
-}
-
-impl Default for LmcppServerLauncher {
-    fn default() -> Self {
-        LmcppServerLauncher::builder().build()
-    }
 }
 
 impl<S> LmcppServerLauncherBuilder<S>
@@ -169,7 +157,6 @@ impl LmcppServerLauncher {
             bin_dir,
             server_args,
             self.load_budget.clone(),
-            self.download_budget.clone(),
             self.retry_delay.clone(),
             Box::new(client),
         )
@@ -217,7 +204,6 @@ impl LmcppServerLauncher {
             bin_dir,
             server_args,
             self.load_budget.clone(),
-            self.download_budget.clone(),
             self.retry_delay.clone(),
             Box::new(client),
         )
@@ -232,11 +218,11 @@ mod tests {
     #[test]
     #[ignore]
     fn gpt_oss_demo() -> LmcppResult<()> {
+        // We need gpt-oss-20b to run this test.
         let server = LmcppServerLauncher::builder()
-            .toolchain(LmcppToolChain::builder().curl_enabled(true).build()?)
             .server_args(
                 ServerArgs::builder()
-                    .hf_repo("unsloth/gpt-oss-20b-GGUF")?
+                    .default_model()?
                     .reasoning_format(ReasoningFormat::None)
                     .jinja(true)
                     .build(),
@@ -260,11 +246,11 @@ mod tests {
     #[test]
     #[ignore]
     fn webui_gpt_oss_demo() -> LmcppResult<()> {
+        // We need gpt-oss-20b to run this test.
         let _server = LmcppServerLauncher::builder()
-            .toolchain(LmcppToolChain::builder().curl_enabled(true).build()?)
             .server_args(
                 ServerArgs::builder()
-                    .hf_repo("ggml-org/gpt-oss-20b-GGUF")?
+                    .default_model()?
                     .reasoning_format(ReasoningFormat::None)
                     .ctx_size(0)
                     .flash_attn(true)
@@ -283,12 +269,7 @@ mod tests {
     #[ignore]
     fn launch_example() -> LmcppResult<()> {
         let server = LmcppServerLauncher::builder()
-            .toolchain(LmcppToolChain::builder().curl_enabled(true).build()?)
-            .server_args(
-                ServerArgs::builder()
-                    .hf_repo("bartowski/google_gemma-3-1b-it-qat-GGUF")?
-                    .build(),
-            )
+            .server_args(ServerArgs::builder().default_model()?.build())
             .load()?;
 
         let res = server.completion(
@@ -304,12 +285,7 @@ mod tests {
     #[ignore]
     fn webui_example() -> LmcppResult<()> {
         let _server = LmcppServerLauncher::builder()
-            .toolchain(LmcppToolChain::builder().curl_enabled(true).build()?)
-            .server_args(
-                ServerArgs::builder()
-                    .hf_repo("bartowski/google_gemma-3-1b-it-qat-GGUF")?
-                    .build(),
-            )
+            .server_args(ServerArgs::builder().default_model()?.build())
             .webui(true)
             .load()?;
 

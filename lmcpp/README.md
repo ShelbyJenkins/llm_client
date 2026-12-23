@@ -31,7 +31,7 @@ fn main() -> LmcppResult<()> {
     let server = LmcppServerLauncher::builder()
         .server_args(
             ServerArgs::builder()
-                .hf_repo("bartowski/google_gemma-3-1b-it-qat-GGUF")?
+                .model("/path/to/local/model.gguf")?
                 .build(),
         )
         .load()?;
@@ -48,11 +48,7 @@ fn main() -> LmcppResult<()> {
 ```
 
 ```sh,no_run
-// With default model
-cargo run --bin lmcpp-server-cli -- --webui
-// Or with a specific model from URL:
-cargo run --bin lmcpp-server-cli -- --webui -u https://huggingface.co/bartowski/google_gemma-3-1b-it-qat-GGUF/blob/main/google_gemma-3-1b-it-qat-Q4_K_M.gguf
-// Or with a specific local model:
+// With a local model:
 cargo run --bin lmcpp-server-cli -- --webui -l /path/to/local/model.gguf
 ```
 

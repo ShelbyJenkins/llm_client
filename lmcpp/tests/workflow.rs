@@ -57,10 +57,12 @@ fn workflow_variants_windows() -> LmcppResult<()> {
             // Default UDS
             LmcppServerLauncher::builder()
                 .toolchain(toolchain.clone())
+                .server_args(common::server_args()?)
                 .build(),
             // HTTP via explicit flag
             LmcppServerLauncher::builder()
                 .toolchain(toolchain.clone())
+                .server_args(common::server_args()?)
                 .http(true)
                 .build(),
         ];

@@ -77,6 +77,15 @@ pub fn current_server_exe_name(pid: u32) -> String {
     proc.name().to_string_lossy().into_owned()
 }
 
+/// Arguments for the GGUF file at `LMCPP_TEST_MODEL`.
+pub fn server_args() -> LmcppResult<ServerArgs> {
+    let path = std::env::var_os("LMCPP_TEST_MODEL")
+        .expect("LMCPP_TEST_MODEL must be the path of a GGUF file");
+    Ok(ServerArgs::builder()
+        .model(std::path::PathBuf::from(path))?
+        .build())
+}
+
 pub fn make_server() -> LmcppResult<LmcppServer> {
     let server = LmcppServerLauncher::builder()
         .toolchain(
@@ -85,6 +94,7 @@ pub fn make_server() -> LmcppResult<LmcppServer> {
                 .build_install_mode(LmcppBuildInstallMode::BuildOnly)
                 .build()?,
         )
+        .server_args(server_args()?)
         .build()
         .load()?;
     Ok(server)

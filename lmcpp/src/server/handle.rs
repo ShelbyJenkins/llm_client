@@ -10,8 +10,8 @@
 //!   crashes and memory leaks away from the host application.
 //! * **Deterministic boot** – we distinguish _loading_, _running_ and
 //!   _unhealthy/offline_ states and fail fast when the wrong model is seen.
-//! * **Time budgets** – callers choose how patient to be for downloads, model
-//!   loading and individual polling retries.
+//! * **Time budgets** – callers choose how patient to be for model loading and
+//!   individual polling retries.
 //!
 //! Dropping [`LmcppServer`] stops the external process automatically.
 
@@ -62,24 +62,6 @@ impl From<std::time::Duration> for LoadBudget {
     }
 }
 
-/// Maximum time the caller is willing to wait for a **model download** to
-/// complete when the server launches with a remote source (HF repo / URL).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(transparent)]
-pub struct DownloadBudget(pub std::time::Duration);
-
-impl Default for DownloadBudget {
-    fn default() -> Self {
-        DownloadBudget(Duration::from_secs(600))
-    }
-}
-
-impl From<std::time::Duration> for DownloadBudget {
-    fn from(value: std::time::Duration) -> Self {
-        DownloadBudget(value)
-    }
-}
-
 /// Back‑off applied between repeated health probes during start‑up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -126,7 +108,6 @@ impl LmcppServer {
     ///   directory; required for process management on *some* platforms.
     /// * `server_args` – command‑line arguments describing the model source.
     /// * `load_budget` – time‑limit for model *loading* after the binary runs.
-    /// * `download_budget` – time‑limit for model *download* (if applicable).
     /// * `retry_delay` – interval between `/health` polls.
     /// * `client` – pre‑configured HTTP/IPC client pointing at the _target_
     ///   host/port.
@@ -134,13 +115,12 @@ impl LmcppServer {
     /// # Errors
     /// * [`LmcppError::InvalidConfig`] for malformed model specs.
     /// * [`LmcppError::ServerLaunch`] if the server fails to start the correct
-    ///   model within the given budgets.
+    ///   model within the given budget.
     pub fn new(
         bin_path: PathBuf,
         bin_dir: PathBuf,
         mut server_args: ServerArgs,
         load_budget: LoadBudget,
-        download_budget: DownloadBudget,
         retry_delay: RetryDelay,
         client: Box<dyn ServerClient>,
     ) -> LmcppResult<Self> {
@@ -171,36 +151,12 @@ impl LmcppServer {
                         path.0.display()
                     ),
                 })?
-        } else if let Some(repo) = &server_args.hf_repo {
-            // Format: "username/model" (ignore optional :quant suffix if you have one)
-            repo.0
-                .split_once('/')
-                .map(|(_, model)| model.to_owned())
-                .ok_or_else(|| LmcppError::InvalidConfig {
-                    field: "hf_repo",
-                    reason: format!(
-                        "Hugging Face repo `{}` is missing the `user/model` slash",
-                        repo.0
-                    ),
-                })?
-        } else if let Some(url) = &server_args.model_url {
-            url.0
-                .path_segments()
-                .and_then(|segments| segments.last())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_owned())
-                .ok_or_else(|| LmcppError::InvalidConfig {
-                    field: "model_url",
-                    reason: format!("URL `{}` has no filename component", url.0),
-                })?
         } else {
             return Err(LmcppError::InvalidConfig {
                 field: "model",
-                reason: "No model source specified (model, hf_repo, or model_url)".to_string(),
+                reason: "No model specified".to_string(),
             });
         };
-
-        let expect_download = server_args.hf_repo.is_some() || server_args.model_url.is_some();
 
         let alias = server_args
             .model_id
@@ -237,15 +193,7 @@ impl LmcppServer {
 
         let mut guard = ServerProcessGuard::new(&bin_path, &bin_dir, &pidfile_path, &server_args)?;
 
-        match Self::start_up_loop(
-            &client,
-            &mut guard,
-            download_budget,
-            load_budget,
-            retry_delay,
-            &model_name,
-            expect_download,
-        ) {
+        match Self::start_up_loop(&client, &mut guard, load_budget, retry_delay, &model_name) {
             Ok(()) => (),
             Err(e) => {
                 crate::error!("Failed to start LmcppServer: {e}");
@@ -269,18 +217,11 @@ impl LmcppServer {
     fn start_up_loop(
         client: &Box<dyn ServerClient>,
         guard: &mut ServerProcessGuard,
-        download_budget: DownloadBudget,
         load_budget: LoadBudget,
         retry_delay: RetryDelay,
         model_name: &str,
-        expect_download: bool,
     ) -> LmcppResult<()> {
-        // dynamic time‑budget
-        let overall_budget = if expect_download {
-            download_budget.0
-        } else {
-            load_budget.0
-        };
+        let overall_budget = load_budget.0;
         let retry_delay = retry_delay.0;
         let deadline = Instant::now() + overall_budget;
         loop {
@@ -303,15 +244,11 @@ impl LmcppServer {
                 ServerStatus::Loading => (),
 
                 // this should fail instantly
-                // however, when we download using llama.cpp the health endpoint returns this rather than "loading"
                 ServerStatus::ErrorOrOffline(msg) => {
-                    if !expect_download {
-                        guard.stop()?;
-                        return Err(LmcppError::ServerLaunch(format!(
-                            "Server failed to start: {msg}"
-                        )));
-                    }
-                    // in download mode: treat as “still starting” while time & process permit
+                    guard.stop()?;
+                    return Err(LmcppError::ServerLaunch(format!(
+                        "Server failed to start: {msg}"
+                    )));
                 }
             }
             if Instant::now() >= deadline {

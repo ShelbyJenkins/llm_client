@@ -193,11 +193,7 @@ mod tests {
         // We need an infill model to run this test.
         let client = LmcppServerLauncher::builder()
             .toolchain(LmcppToolChain::builder().install_only().build()?)
-            .server_args(
-                ServerArgs::builder()
-                    .hf_repo("bartowski/codegemma-2b-GGUF")?
-                    .build(),
-            )
+            .server_args(ServerArgs::builder().default_model()?.build())
             .load()?;
 
         let response = client.infill(

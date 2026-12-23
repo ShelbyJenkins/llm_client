@@ -164,10 +164,6 @@ pub struct LmcppToolChain {
     #[builder(default, setters(vis = "", name = mode_internal))]
     pub mode: LmcppBuildInstallMode,
 
-    /// Toggle the *curl* tool for model downloads. Requires `libcurl` to be installed.
-    #[builder(default = false)]
-    pub curl_enabled: bool,
-
     /// distributed-compute RPC back-end
     #[builder(with = || true, default = false)]
     pub rpc_enabled: bool,
@@ -367,9 +363,7 @@ impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
             });
         }
 
-        if !chain.curl_enabled {
-            chain.build_args.insert(LmcppToolChain::CURL_OFF.into());
-        }
+        chain.build_args.insert(LmcppToolChain::CURL_OFF.into());
         if !chain.rpc_enabled {
             chain.build_args.insert(LmcppToolChain::RPC_OFF.into());
         }
@@ -744,20 +738,18 @@ mod tests {
         struct Scenario {
             name: &'static str,
             chain: LmcppToolChain,
-            expect_curl_off: bool,
             expect_rpc_off: bool,
             expect_llg_on: bool,
         }
 
         let scenarios = vec![
-            // defaults: curl=false, rpc=false, llguidance=false
+            // defaults: rpc=false, llguidance=false
             Scenario {
                 name: "defaults",
                 chain: LmcppToolChain::builder()
                     .build_only()
                     .build()
                     .expect("defaults"),
-                expect_curl_off: true,
                 expect_rpc_off: true,
                 expect_llg_on: false,
             },
@@ -768,20 +760,8 @@ mod tests {
                     .build_only()
                     .build()
                     .expect("llguidance ON"),
-                expect_curl_off: true,
                 expect_rpc_off: true,
                 expect_llg_on: true,
-            },
-            Scenario {
-                name: "curl enabled",
-                chain: LmcppToolChain::builder()
-                    .curl_enabled(true)
-                    .build_only()
-                    .build()
-                    .expect("curl enabled"),
-                expect_curl_off: false,
-                expect_rpc_off: true,
-                expect_llg_on: false,
             },
             Scenario {
                 name: "rpc enabled",
@@ -790,20 +770,17 @@ mod tests {
                     .build_only()
                     .build()
                     .expect("rpc enabled"),
-                expect_curl_off: true,
                 expect_rpc_off: false,
                 expect_llg_on: false,
             },
             Scenario {
                 name: "all toggled",
                 chain: LmcppToolChain::builder()
-                    .curl_enabled(true)
                     .rpc_enabled()
                     .llguidance_enabled()
                     .build_only()
                     .build()
                     .expect("all toggled"),
-                expect_curl_off: false,
                 expect_rpc_off: false,
                 expect_llg_on: true,
             },
@@ -811,10 +788,9 @@ mod tests {
 
         for s in scenarios {
             let flags = &s.chain.build_args;
-            assert_eq!(
+            assert!(
                 flags.contains(LmcppToolChain::CURL_OFF),
-                s.expect_curl_off,
-                "{}: CURL_OFF presence mismatch",
+                "{}: CURL_OFF missing",
                 s.name
             );
             assert_eq!(

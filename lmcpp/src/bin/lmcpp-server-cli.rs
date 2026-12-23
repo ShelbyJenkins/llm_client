@@ -15,9 +15,6 @@
 //! # Same model but enable the bundled Web‑UI
 //! $ lmcpp-server-cli -m ./google_gemma-3-1b-it-qat-Q4_K_M.gguf --webui
 //!
-//! # Remote model, download if missing, time‑box heavy operations
-//! $ lmcpp-server-cli -u https://huggingface.co/bartowski/google_gemma-3-1b-it-qat-GGUF/blob/main/google_gemma-3-1b-it-qat-Q4_K_M.gguf
-//!
 //! # Maintenance helpers
 //! $ lmcpp-server-cli pids      # list running servers
 //! $ lmcpp-server-cli kill-all  # send SIGTERM to all servers
@@ -28,7 +25,7 @@
 //! stops (Ctrl‑C or budget exceeded).  See the item‑level documentation below
 //! for semantics of each flag.
 
-// cargo run --bin lmcpp-server-cli -- --webui
+// cargo run --bin lmcpp-server-cli -- --webui -m <path>
 
 use std::{path::PathBuf, time::Duration};
 
@@ -36,15 +33,15 @@ use clap::{Args, Parser, Subcommand};
 use lmcpp::*;
 
 #[derive(Debug, Parser)]
-#[command(name = "lmcpp-server-cli", version)]
+#[command(name = "lmcpp-server-cli", version, subcommand_negates_reqs = true)]
 struct Cli {
     /// Re‑use all “recipe” flags from the tool‑chain CLI
     #[command(flatten)]
     recipe: RecipeSpec,
 
-    /// Where the model comes from (exactly one)
-    #[command(flatten)]
-    model: ModelSource,
+    /// Local GGUF file
+    #[arg(long, short = 'm', value_name = "PATH", required = true)]
+    local_model_path: Option<PathBuf>,
 
     /// Expose HTTP even if no host/port given
     #[arg(long)]
@@ -72,27 +69,9 @@ enum Cmd {
 }
 
 #[derive(Debug, Args)]
-struct ModelSource {
-    /// Local GGUF file
-    #[arg(long, short = 'm', value_name = "PATH", conflicts_with = "model_url")]
-    local_model_path: Option<PathBuf>,
-
-    /// Remote URL (download & cache)
-    #[arg(
-        long,
-        short = 'u',
-        value_name = "URL",
-        conflicts_with = "local_model_path"
-    )]
-    model_url: Option<url::Url>,
-}
-
-#[derive(Debug, Args)]
 struct Budgets {
     #[arg(long, default_value_t = 120)]
     load_budget_secs: u32,
-    #[arg(long, default_value_t = 300)]
-    download_budget_secs: u32,
 }
 
 fn main() -> LmcppResult<()> {
@@ -128,28 +107,19 @@ fn main() -> LmcppResult<()> {
         .build_args(cli.recipe.build_args)
         .build()?;
 
-    let builder = LmcppServerLauncher::builder()
+    let model_path = cli
+        .local_model_path
+        .expect("clap requires the path unless a subcommand is given");
+
+    let server = LmcppServerLauncher::builder()
         .toolchain(toolchain)
+        .server_args(ServerArgs::builder().model(model_path)?.build())
         .webui(cli.webui)
         .http(cli.http)
         .load_budget(LoadBudget(Duration::from_secs(
             cli.timing.load_budget_secs.into(),
         )))
-        .download_budget(DownloadBudget(Duration::from_secs(
-            cli.timing.download_budget_secs.into(),
-        )));
-
-    let server = if let Some(p) = cli.model.local_model_path {
-        builder
-            .server_args(ServerArgs::builder().model(p)?.build())
-            .load()?
-    } else if let Some(url) = cli.model.model_url {
-        builder
-            .server_args(ServerArgs::builder().model_url(url)?.build())
-            .load()?
-    } else {
-        builder.server_args(ServerArgs::default()).load()?
-    };
+        .load()?;
 
     println!("✅ server running: {server}");
     println!("Press Ctrl-C to stop.");

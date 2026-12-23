@@ -128,13 +128,19 @@ mod tests {
     use serial_test::serial;
 
     use super::*;
-    use crate::{LmcppServer, error::LmcppResult, server::builder::LmcppServerLauncher};
+    use crate::{
+        LmcppServer,
+        error::LmcppResult,
+        server::{builder::LmcppServerLauncher, types::start_args::ServerArgs},
+    };
 
     #[test]
     #[ignore]
     #[serial]
     fn test_lmcpp_server_detokenize() -> LmcppResult<()> {
-        let client = LmcppServerLauncher::default().load()?;
+        let client = LmcppServerLauncher::builder()
+            .server_args(ServerArgs::builder().default_model()?.build())
+            .load()?;
 
         let detok = client.detokenize(DetokenizeRequest::builder().tokens(vec![0u64, 1, 2, 3]))?;
         println!("Detokenize response: {:?}", detok);

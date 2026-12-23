@@ -103,7 +103,9 @@ mod tests {
     #[ignore]
     #[serial]
     fn test_v1_models() -> LmcppResult<()> {
-        let server = LmcppServerLauncher::default().load()?;
+        let server = LmcppServerLauncher::builder()
+            .server_args(ServerArgs::builder().default_model()?.build())
+            .load()?;
         let resp = server.open_ai_v1_models()?;
         println!("Models: {:#?}", resp);
         assert_eq!(resp["object"], "list");
@@ -117,7 +119,9 @@ mod tests {
     #[ignore]
     #[serial]
     fn test_v1_completions() -> LmcppResult<()> {
-        let server = LmcppServerLauncher::default().load()?;
+        let server = LmcppServerLauncher::builder()
+            .server_args(ServerArgs::builder().default_model()?.build())
+            .load()?;
         let req = json!({
             "prompt": "Rust is…",
             "max_tokens": 8
@@ -134,7 +138,9 @@ mod tests {
     #[ignore]
     #[serial]
     fn test_v1_chat_completions() -> LmcppResult<()> {
-        let server = LmcppServerLauncher::default().load()?;
+        let server = LmcppServerLauncher::builder()
+            .server_args(ServerArgs::builder().default_model()?.build())
+            .load()?;
         let req = json!({
             "messages": [
                 {"role": "user", "content": "Say hello in French"}

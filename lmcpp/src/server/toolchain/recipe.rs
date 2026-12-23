@@ -442,16 +442,6 @@ impl LmcppRecipe {
     fn build_from_source(&mut self, working_dir: &ValidDir) -> LmcppResult<ValidFile> {
         super::cmake::cmake_is_available()?;
 
-        // Determine whether curl is enabled (i.e. the OFF flag is *absent*)
-        let curl_disabled = self
-            .expected_build_args
-            .iter()
-            .any(|arg| arg == LmcppToolChain::CURL_OFF);
-
-        if !curl_disabled {
-            super::cmake::curl_is_available()?;
-        }
-
         let repo_url = Self::LLAMA_CPP_REPO_URL;
 
         let url = format!(

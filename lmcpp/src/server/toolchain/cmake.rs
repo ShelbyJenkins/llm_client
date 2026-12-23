@@ -44,25 +44,6 @@ pub fn cmake_is_available() -> LmcppResult<()> {
     }
 }
 
-/// Verifies that a usable `curl` binary is on the `PATH`.
-/// Returns `Ok(())` on success or a descriptive error otherwise.
-pub fn curl_is_available() -> LmcppResult<()> {
-    let out = std::process::Command::new("curl")
-        .arg("--version")
-        .output()
-        .map_err(|e| LmcppError::FileSystem {
-            operation: "spawn curl --version",
-            path: std::path::PathBuf::from("curl"),
-            source: e,
-        })?;
-
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(LmcppError::BuildFailed("`curl --version` returned non-zero status".into()).into())
-    }
-}
-
 pub fn cmake_project_buildsystem(working_dir: &Path, build_args: &[&str]) -> LmcppResult<()> {
     assert!(
         working_dir.is_dir(),

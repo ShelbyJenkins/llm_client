@@ -114,15 +114,18 @@ mod tests {
 
     use super::*;
     use crate::{
-        LmcppServer, client::types::generation_settings::SamplingParams,
-        server::builder::LmcppServerLauncher,
+        LmcppServer,
+        client::types::generation_settings::SamplingParams,
+        server::{builder::LmcppServerLauncher, types::start_args::ServerArgs},
     };
 
     #[test]
     #[ignore]
     #[serial]
     fn test_lmcpp_server_completion() -> LmcppResult<()> {
-        let client = LmcppServerLauncher::default().load()?;
+        let client = LmcppServerLauncher::builder()
+            .server_args(ServerArgs::builder().default_model()?.build())
+            .load()?;
 
         let response = client.completion(
             CompletionRequest::builder()

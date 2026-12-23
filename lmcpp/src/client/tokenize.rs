@@ -171,13 +171,18 @@ mod tests {
     use serial_test::serial;
 
     use super::*;
-    use crate::{LmcppServer, server::builder::LmcppServerLauncher};
+    use crate::{
+        LmcppServer,
+        server::{builder::LmcppServerLauncher, types::start_args::ServerArgs},
+    };
 
     #[test]
     #[ignore]
     #[serial]
     fn test_lmcpp_server_tokenize() -> LmcppResult<()> {
-        let client = LmcppServerLauncher::default().load()?;
+        let client = LmcppServerLauncher::builder()
+            .server_args(ServerArgs::builder().default_model()?.build())
+            .load()?;
 
         let tokens = client.tokenize(TokenizeRequest::builder().content("Hello world!"))?;
         println!("Tokenize response: {:?}", tokens);
