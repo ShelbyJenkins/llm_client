@@ -105,6 +105,7 @@ pub mod error;
 pub mod server;
 
 pub use client::{
+    chat_control::*,
     completion::*,
     detokenize::*,
     embeddings::*,

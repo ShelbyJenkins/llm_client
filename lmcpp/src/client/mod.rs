@@ -1,3 +1,4 @@
+pub mod chat_control;
 pub mod completion;
 pub mod detokenize;
 pub mod embeddings;
