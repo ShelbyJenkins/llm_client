@@ -113,7 +113,18 @@ impl UdsClient {
                 ) {
                     stream.take();
                 }
-                Err(e)
+                Err(match e {
+                    // Unix reports the stream's time-out as `WouldBlock`, Windows as `TimedOut`.
+                    ClientError::Io(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        ClientError::Timeout(timeout)
+                    }
+                    e => e,
+                })
             }
         }
     }
