@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     LmcppServer,
-    client::types::completion::{CompletionRequest, CompletionResponse},
+    client::types::{
+        completion::{CompletionRequest, CompletionResponse},
+        generation_settings::Prompt,
+    },
     error::LmcppResult,
     server::ipc::{ClientError, ResponseStream, ServerClientExt},
 };
@@ -13,7 +16,10 @@ impl LmcppServer {
         &self,
         request: A,
     ) -> Result<CompletionResponse, ClientError> {
-        request.with_request(|req| self.client.post("/infill", req))
+        request.with_request(|req| {
+            req.require_text_prompt()?;
+            self.client.post("/infill", req)
+        })
     }
 
     /// Like [`Self::infill`], but returns the text piece by piece, see
@@ -22,7 +28,10 @@ impl LmcppServer {
         &self,
         request: A,
     ) -> LmcppResult<ResponseStream<CompletionResponse>> {
-        request.with_request(|req| self.client.post_stream("/infill", req).map_err(Into::into))
+        request.with_request(|req| {
+            req.require_text_prompt()?;
+            self.client.post_stream("/infill", req).map_err(Into::into)
+        })
     }
 }
 /// JSON payload for `POST /infill`, llama.cpp’s **fill-in-the-middle (FIM)**
@@ -72,11 +81,24 @@ pub struct InfillRequest {
     /// The prompt text is inserted immediately after the
     /// `<FIM_MID>` marker (i.e. after the gap to be filled).
     /// Use this to nudge style or give instructions; leave it out for
-    /// a plain “fill the gap” request.
+    /// a plain “fill the gap” request. Tokens and media are an error.
     /// Optional.
     #[serde(flatten)]
     #[builder(default = CompletionRequest::builder().build())]
     pub completion: CompletionRequest,
+}
+
+impl InfillRequest {
+    /// The server means to refuse other prompts, but answers as if there was none.
+    fn require_text_prompt(&self) -> Result<(), ClientError> {
+        match self.completion.prompt {
+            None | Some(Prompt::Text(_)) => Ok(()),
+            Some(Prompt::Tokens(_) | Prompt::Media(_)) => Err(ClientError::Remote {
+                code: 400,
+                message: "\"prompt\" must be a string".into(),
+            }),
+        }
+    }
 }
 
 /// Helper object for `input_extra`.
