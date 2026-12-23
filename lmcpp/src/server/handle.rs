@@ -170,7 +170,11 @@ impl LmcppServer {
                 crate::error!(
                     "The client at that address is already loading a model. This shouldn't happen. Attempting to kill it before starting LmcppServer with correct model."
                 );
-                crate::server::process::kill::kill_by_client(&pidfile_path, &client.host())?;
+                crate::server::process::kill::kill_by_client(
+                    &pidfile_path,
+                    &client.host(),
+                    server_args.port,
+                )?;
             }
             ServerStatus::RunningModel(running_model_name) => {
                 crate::error!(
@@ -178,7 +182,11 @@ impl LmcppServer {
                     model_name,
                     running_model_name
                 );
-                crate::server::process::kill::kill_by_client(&pidfile_path, &client.host())?;
+                crate::server::process::kill::kill_by_client(
+                    &pidfile_path,
+                    &client.host(),
+                    server_args.port,
+                )?;
             }
             ServerStatus::ErrorOrOffline(_) => (), // Expected
         };
@@ -293,10 +301,7 @@ impl LmcppServer {
             retry_delay > Duration::ZERO,
             "Retry delay must be greater than zero"
         );
-        debug_assert!(
-            total_budget >= retry_delay,
-            "Total budget must be greater than or equal to retry delay"
-        );
+        let retry_delay = retry_delay.min(total_budget);
         let deadline = Instant::now() + total_budget;
         loop {
             match client.get::<serde_json::Value>("/health") {

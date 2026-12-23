@@ -146,26 +146,29 @@ pub fn discover_pidfiles(bin_dir: &Path, executable_name: &str) -> Vec<(String, 
 
 pub fn get_all_server_pids(executable_name: &str) -> Vec<u32> {
     let sys = sysinfo::System::new_with_specifics(
-        RefreshKind::nothing()
-            .with_processes(sysinfo::ProcessRefreshKind::nothing().with_exe(UpdateKind::Always)),
+        RefreshKind::nothing().with_processes(
+            sysinfo::ProcessRefreshKind::nothing()
+                .with_exe(UpdateKind::Always)
+                .without_tasks(), // Linux would list every thread as a process
+        ),
     );
-
-    let want_name_prefix = &executable_name.as_bytes()[..15.min(executable_name.len())];
 
     sys.processes()
         .values()
         .filter_map(|p| {
-            // Fallback: compare first 15 bytes of the name
+            // Linux keeps only the first 15 bytes of a name
             #[cfg(target_os = "linux")]
             {
                 use std::os::unix::ffi::OsStrExt;
 
-                if p.name().as_bytes() == want_name_prefix {
+                if p.name().as_bytes()
+                    == &executable_name.as_bytes()[..15.min(executable_name.len())]
+                {
                     return Some(p.pid().as_u32());
                 }
             }
             #[cfg(any(windows, target_os = "macos"))]
-            if p.name().as_encoded_bytes() == want_name_prefix {
+            if p.name() == executable_name {
                 return Some(p.pid().as_u32());
             }
 
@@ -255,6 +258,21 @@ pub fn pid_alive(pid: u32) -> Result<bool> {
             {
                 return Ok(false); // defunct, will never run again
             }
+        }
+    }
+
+    // ② On macOS: the process list leaves zombies out
+    #[cfg(target_os = "macos")]
+    {
+        let pid = sysinfo::Pid::from_u32(pid);
+        let mut sys = sysinfo::System::new();
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        if sys.process(pid).is_none() {
+            return Ok(false); // defunct, will never run again
         }
     }
 

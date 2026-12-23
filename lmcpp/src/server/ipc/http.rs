@@ -26,7 +26,7 @@
 use std::{
     io,
     io::Read,
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
     time::Duration,
 };
 
@@ -93,6 +93,7 @@ impl HttpClient {
         let agent = Agent::new_with_config(
             Agent::config_builder()
                 .timeout_global(Some(TIMEOUT)) // applies to connect + read + write
+                .proxy(None) // the server is local, ignore HTTP_PROXY
                 .build(),
         );
 
@@ -104,8 +105,15 @@ impl HttpClient {
                 reason: format!("pid_id \"{pid_id}\" exceeds 240 characters"),
             });
         }
+        // `0.0.0.0` and `::` can only be listened on, and IPv6 needs brackets in a URL.
+        let address = match host.parse() {
+            Ok(IpAddr::V4(ip)) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.to_string(),
+            Ok(IpAddr::V6(ip)) if ip.is_unspecified() => format!("[{}]", Ipv6Addr::LOCALHOST),
+            Ok(IpAddr::V6(ip)) => format!("[{ip}]"),
+            _ => host.clone(),
+        };
         let client = Self {
-            base_url: format!("http://{host}:{port}"),
+            base_url: format!("http://{address}:{port}"),
             host,
             agent,
             port,

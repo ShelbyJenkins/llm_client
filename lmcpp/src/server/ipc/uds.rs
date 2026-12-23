@@ -90,11 +90,12 @@ impl UdsClient {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Vec<u8>> {
-        match self.send_inner(verb, path, body, timeout) {
+        let mut stream = self.acquire_stream(timeout)?;
+        match Self::send_inner(&mut stream, verb, path, body) {
             Ok((result, saw_conn_close)) => {
                 // If the server indicated it will close the connection, drop the stream.
                 if saw_conn_close {
-                    self.stream.write().expect("Failed to lock stream").take();
+                    stream.take();
                 }
                 // Optional debug logging of the entire body.
                 #[cfg(debug_assertions)]
@@ -110,7 +111,7 @@ impl UdsClient {
                     e,
                     ClientError::Io(_) | ClientError::Timeout(_) | ClientError::Serde(_)
                 ) {
-                    self.stream.write().expect("Failed to lock stream").take();
+                    stream.take();
                 }
                 Err(e)
             }
@@ -120,19 +121,17 @@ impl UdsClient {
     /// Core request/response state machine.  
     /// See source for exhaustive inline assertions.
     fn send_inner(
-        &self,
+        stream_slot: &mut Option<IpcStream>,
         verb: &'static str,
         path: &str,
         body: Option<&[u8]>,
-        timeout: Duration,
     ) -> Result<(Vec<u8>, bool)> {
         // Prevents header-injection vulnerabilities during development.
         debug_assert!(path.starts_with('/') && !path.contains('\r') && !path.contains('\n'));
 
         // Establish a stream to the server.
 
-        let mut stream_guard = self.acquire_stream(timeout)?;
-        let stream = stream_guard.as_mut().unwrap();
+        let stream = stream_slot.as_mut().unwrap();
 
         // Use an empty slice when the caller supplies no body.
         let body = body.unwrap_or_default();
@@ -176,7 +175,9 @@ impl UdsClient {
         let mut chunked = false;
         loop {
             line.clear();
-            reader.read_line(&mut line)?;
+            if reader.read_line(&mut line)? == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
             if line == CRLF || line == NL {
                 // Blank line marks the end of headers.
                 break;
@@ -210,6 +211,9 @@ impl UdsClient {
                     line.trim_end().to_owned()
                 }
             };
+            if saw_conn_close {
+                stream_slot.take();
+            }
             return Err(ClientError::Remote {
                 code: status,
                 message,
@@ -222,8 +226,8 @@ impl UdsClient {
         }
         // When Content-Length is present, read exactly that many bytes.
         if let Some(len) = content_len {
-            let mut buf = Vec::with_capacity(len); //  pre-allocates in one shot
-            reader.take(len as u64).read_to_end(&mut buf)?; //  reads exactly len bytes
+            let mut buf = vec![0; len];
+            reader.read_exact(&mut buf)?; //  reads exactly len bytes
             return Ok((buf, saw_conn_close)); //  hands raw bytes back
         }
 
@@ -251,7 +255,7 @@ impl UdsClient {
             loop {
                 let mut sz_line = String::new();
                 if reader.read_line(&mut sz_line)? == 0 {
-                    break; // unexpected end of stream
+                    return Err(io::ErrorKind::UnexpectedEof.into());
                 }
                 let sz = usize::from_str_radix(sz_line.trim(), 16).unwrap_or(0);
 

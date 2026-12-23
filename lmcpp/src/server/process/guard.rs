@@ -43,7 +43,7 @@ use crate::server::types::start_args::ServerArgs;
 /// **Platform notes**
 /// | OS | Containment method | Extra field |
 /// |----|--------------------|-------------|
-/// | Linux/BSD | Process‑group + `prctl(PDEATHSIG)` | – |
+/// | Linux/BSD | Process‑group + `prctl(PDEATHSIG)` | `_life` |
 /// | macOS | Anonymous pipe (*lifeline*) | `_life` |
 /// | Windows | NT Job object (*kill‑on‑close*) | `_job` |
 #[derive(Debug)]
@@ -54,7 +54,7 @@ pub struct ServerProcessGuard {
     pidfile: PathBuf,
     /// Windows‑only: RAII wrapper around the Job object.
     _job: attach::JobGuard,
-    /// macOS‑only: write‑end of the lifeline pipe.
+    /// macOS: write-end of the lifeline pipe. Linux: keeps the launching thread alive.
     _life: attach::Lifeline,
 }
 
@@ -127,8 +127,20 @@ impl ServerProcessGuard {
     /// Logging is performed at **info** level for graceful exits and at
     /// **error** level for failures.
     pub fn stop(&self) -> Result<()> {
-        match self.kill_child() {
+        let mut slot = self.child.write().expect("Failed to acquire write lock");
+        let Some(child) = slot.as_mut() else {
+            return Ok(()); // already stopped
+        };
+        match Self::kill_child(child) {
             Ok(()) => {
+                let pid = child.id();
+                slot.take();
+                // A newer server at this address may have written its own PID by now.
+                if std::fs::read_to_string(&self.pidfile)
+                    .is_ok_and(|s| s.trim().parse::<u32>().is_ok_and(|other| other != pid))
+                {
+                    return Ok(());
+                }
                 match std::fs::remove_file(&self.pidfile) {
                     Ok(()) => {
                         debug_assert!(
@@ -150,16 +162,7 @@ impl ServerProcessGuard {
         }
     }
 
-    fn kill_child(&self) -> Result<()> {
-        let Some(mut child) = self
-            .child
-            .write()
-            .expect("Failed to acquire write lock")
-            .take()
-        else {
-            return Ok(());
-        };
-
+    fn kill_child(child: &mut Child) -> Result<()> {
         if child
             .try_wait()
             .map_err(|e| ProcessError::CommandFailed {
@@ -231,7 +234,7 @@ impl ServerProcessGuard {
             child: None.into(),
             pidfile: PathBuf::from("/dummy/path"),
             _job: (),
-            _life: (),
+            _life: std::sync::mpsc::channel().0,
         }
     }
 
@@ -287,7 +290,8 @@ mod attach {
 
     pub type JobGuard = ();
 
-    pub type Lifeline = ();
+    /// Dropping it ends the thread that launched the server.
+    pub type Lifeline = std::sync::mpsc::Sender<()>;
 
     pub fn attach(mut cmd: Command, pidfile: PathBuf) -> Result<ServerProcessGuard> {
         // Put the child in its own PGID **and** arm the parent-death signal.
@@ -303,7 +307,18 @@ mod attach {
                 Ok(())
             })
         };
-        let child = cmd.spawn().map_err(|e| ProcessError::CommandFailed {
+        // The signal is sent when the launching *thread* ends, not the program,
+        // so launch from a thread that lives as long as the guard.
+        let (life, guard_dropped) = std::sync::mpsc::channel();
+        let (result, launched) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = result.send(cmd.spawn());
+            let _ = guard_dropped.recv();
+        });
+        let launched = launched
+            .recv()
+            .expect("the launching thread sends its result");
+        let child = launched.map_err(|e| ProcessError::CommandFailed {
             action: "spawn child process",
             source: e.into(),
         })?;
@@ -311,7 +326,7 @@ mod attach {
             child: Some(child).into(),
             pidfile,
             _job: (),
-            _life: (),
+            _life: life,
         })
     }
 }
@@ -416,30 +431,23 @@ mod attach {
     //! * minimal helper types (`JobGuard`, `Lifeline`) whose sole purpose is
     //!   to automate resource release via `Drop`.
 
-    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use std::os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    };
 
     use windows::Win32::{
-        Foundation::{CloseHandle, HANDLE},
+        Foundation::HANDLE,
         System::{JobObjects::*, Threading::CREATE_NEW_PROCESS_GROUP},
     };
 
     use super::*;
 
     #[derive(Debug)]
-    pub struct JobGuard(pub Option<HANDLE>);
+    #[allow(dead_code)]
+    pub struct JobGuard(pub Option<OwnedHandle>);
 
-    impl Drop for JobGuard {
-        fn drop(&mut self) {
-            if let Some(h) = self.0.take() {
-                unsafe {
-                    if CloseHandle(h).is_err() {
-                        let err = std::io::Error::last_os_error();
-                        crate::error!("Failed to close Job handle {h:?}: {err}");
-                    }
-                }
-            }
-        }
-    }
+    // No manual Drop needed - OwnedHandle closes the job by itself.
 
     pub type Lifeline = (); // no lifeline on Windows
 
@@ -455,7 +463,8 @@ mod attach {
         // Job handle validity
         debug_assert!(!hjob.is_invalid(), "CreateJobObjectW returned NULL handle");
 
-        let mut job_guard = JobGuard(Some(hjob));
+        // SAFETY: the handle was just created and nothing else closes it.
+        let mut job_guard = JobGuard(Some(unsafe { OwnedHandle::from_raw_handle(hjob.0) }));
 
         // ── 2. Set “kill on job close” so dropping the handle nukes the tree ──
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();

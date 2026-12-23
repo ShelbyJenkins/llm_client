@@ -97,7 +97,7 @@ pub struct LmcppRecipe {
     pub bin_dir: ValidDir,
     pub fail_limit: u8,
     pub version: String,
-    pub project: String,
+    pub state_file: PathBuf,
 }
 
 impl LmcppRecipe {
@@ -182,14 +182,15 @@ impl LmcppRecipe {
             }
         }
 
-        let mut cfg: LmcppToolchainState =
-            confy::load(&project, Some(version.as_str())).map_err(|e| {
-                LmcppError::file_system(
-                    "loading confy configuration file",
-                    "confy derives path",
-                    std::io::Error::new(std::io::ErrorKind::Other, e.to_string()),
-                )
-            })?;
+        // Kept next to the build it describes, not per project.
+        let state_file = root_dir.join(&version).join("state.toml");
+        let mut cfg: LmcppToolchainState = confy::load_path(&state_file).map_err(|e| {
+            LmcppError::file_system(
+                "loading toolchain state",
+                &state_file,
+                std::io::Error::new(std::io::ErrorKind::Other, e.to_string()),
+            )
+        })?;
 
         if let Some(ref cfg_repo_tag) = cfg.repo_tag {
             debug_assert!(*cfg_repo_tag == repo_tag, "Repo tag mismatch");
@@ -214,7 +215,7 @@ impl LmcppRecipe {
             bin_dir,
             fail_limit,
             version,
-            project: project.to_owned(),
+            state_file,
             expected_build_args: build_args.clone(),
         })
     }
@@ -264,8 +265,10 @@ impl LmcppRecipe {
                 match res {
                     Ok(src_binary) => Ok(src_binary),
                     Err(_) => {
-                        self.expected_build_args.clear();
-                        self.install_prebuilt(&working_dir)
+                        let installed = self.install_prebuilt(&working_dir);
+                        // Remember the request, so the same one accepts this server next time.
+                        self.cfg.actual_build_args = self.expected_build_args.clone();
+                        installed
                     }
                 }
             }
@@ -385,18 +388,10 @@ impl LmcppRecipe {
 
     pub fn remove(&mut self) -> LmcppResult<()> {
         // Make sure we are the only process touching this tree ──────────────
-        {
-            // Hold the lock for the briefest possible time; it is automatically
-            // released when the guard goes out of scope so Windows can delete the
-            // lock file afterwards.
-            let _lock = self.lock_file()?;
-        }
+        let _lock = self.lock_file()?;
 
-        // Purge the entire recipe directory tree ────────────────────────────
-        if self.root_dir.exists() {
-            self.root_dir.remove()?; // ValidDir::remove() -> rm -r <root-dir>
-        }
-        Ok(())
+        // The root may hold other versions and files that are not ours.
+        ValidDir::new(self.root_dir.join(&self.version))?.remove()
     }
 
     fn install_prebuilt(&mut self, working_dir: &ValidDir) -> LmcppResult<ValidFile> {
@@ -553,14 +548,12 @@ impl LmcppRecipe {
     }
 
     fn store_cfg(&self) -> LmcppResult<()> {
-        confy::store(&self.project, Some(self.version.as_str()), &self.cfg).map_err(|e| {
-            {
-                LmcppError::file_system(
-                    "saving confy configuration file",
-                    "confy derives path",
-                    std::io::Error::new(std::io::ErrorKind::Other, e.to_string()),
-                )
-            }
+        confy::store_path(&self.state_file, &self.cfg).map_err(|e| {
+            LmcppError::file_system(
+                "saving toolchain state",
+                &self.state_file,
+                std::io::Error::new(std::io::ErrorKind::Other, e.to_string()),
+            )
         })
     }
 
@@ -670,17 +663,20 @@ impl LmcppRecipe {
             .open(&lock_path)
             .map_err(|e| LmcppError::file_system("open lock file", &lock_path, e))?;
 
-        file.try_lock_exclusive().map_err(|e| match e.kind() {
-            ErrorKind::WouldBlock => LmcppError::file_system(
+        match file.try_lock_exclusive() {
+            // Holding both `file` and `guard` now guarantees exclusive access.
+            Ok(true) => Ok((file, guard)),
+            Ok(false) => Err(LmcppError::file_system(
                 "tool-chain dir is already being modified by another *process*",
                 lock_path,
+                std::io::Error::from(ErrorKind::WouldBlock),
+            )),
+            Err(e) => Err(LmcppError::file_system(
+                "acquire directory lock",
+                lock_path,
                 e,
-            ),
-            _ => LmcppError::file_system("acquire directory lock", lock_path, e),
-        })?;
-
-        // Holding both `file` and `guard` now guarantees exclusive access.
-        Ok((file, guard))
+            )),
+        }
     }
 }
 

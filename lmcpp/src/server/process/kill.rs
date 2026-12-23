@@ -53,7 +53,7 @@ use std::{
 
 use super::{error::*, pid::*, *};
 
-pub fn kill_by_client(pidfile_path: &Path, host: &str) -> Result<()> {
+pub fn kill_by_client(pidfile_path: &Path, host: &str, port: Option<u16>) -> Result<()> {
     // ── 1 ▪ PID-file fast path ────────────────────────────────────────────
     let pid: Option<u32> = std::fs::read_to_string(pidfile_path)
         .ok()
@@ -89,7 +89,12 @@ pub fn kill_by_client(pidfile_path: &Path, host: &str) -> Result<()> {
     };
 
     // ── 2 ▪ Fallback: argv scan for --host / -h ───────────────────────────
-    let patterns: &[&[&str]] = &[&["--host", host], &["-h", host]];
+    // Over HTTP many programs share a host, only the port tells them apart.
+    let port = port.map(|p| p.to_string());
+    let patterns: &[&[&str]] = match &port {
+        Some(port) => &[&["--host", host, "--port", port]],
+        None => &[&["--host", host], &["-h", host]],
+    };
     if let Some(pid) = get_server_pid_by_cmd_args(patterns) {
         crate::info!("Killing server at {host} (PID {pid}) via argv scan");
         match kill_pids(&[pid], POLITE_WAIT) {
@@ -211,17 +216,6 @@ fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
             break;
         }
         std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-    }
-
-    #[cfg(target_os = "macos")]
-    for &pid in &uniq {
-        use nix::sys::wait::{waitpid, WaitPidFlag};
-        let _ = nix::unistd::Pid::from_raw(pid as i32);
-        // Try to reap our own children; ignore errors & non‑children.
-        let _ = waitpid(
-            nix::unistd::Pid::from_raw(pid as i32),
-            Some(WaitPidFlag::WNOHANG),
-        );
     }
 
     // return any stubborn PIDs so callers can escalate or log
@@ -564,7 +558,7 @@ mod tests {
             }
 
             // -------- exercise ------------------------------------------------
-            let result = kill_by_client(&pidfile_path, host);
+            let result = kill_by_client(&pidfile_path, host, None);
 
             // -------- assertions ---------------------------------------------
             if expect_ok {

@@ -117,6 +117,9 @@ fn main() -> LmcppResult<()> {
             // Run the full build / install workflow.
             let outcome = builder.run()?;
             println!("{outcome}");
+            if let Some(e) = outcome.error {
+                return Err(e);
+            }
         }
 
         // ──────────────────────────── Validate only ────────────────────────────
@@ -129,10 +132,8 @@ fn main() -> LmcppResult<()> {
         // ───────────────────────────── Remove / Purge ──────────────────────────
         Cmd::Remove { spec } => {
             let builder = build_recipe(spec, &cli)?;
-            let report = builder.validate()?;
-            let builder = build_recipe(spec, &cli)?;
             builder.remove()?;
-            println!("removed: {report}");
+            println!("removed");
         }
     }
 

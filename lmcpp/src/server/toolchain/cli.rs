@@ -17,6 +17,6 @@ pub struct RecipeSpec {
     pub mode: LmcppBuildInstallMode,
 
     /// Extra CMake flags (repeatable).
-    #[arg(long, num_args = 1..)]
+    #[arg(long, num_args = 1, allow_hyphen_values = true)]
     pub build_args: Vec<String>,
 }
