@@ -129,7 +129,14 @@ impl LmcppServerLauncher {
         if self.webui {
             server_args.no_webui = false;
         }
-        if self.webui || self.http || server_args.host.is_some() || server_args.port.is_some() {
+        // The server listens on a Unix socket whenever the host ends in `.sock`.
+        let host_is_socket = server_args
+            .host
+            .as_deref()
+            .is_some_and(|host| host.ends_with(".sock"));
+        if !host_is_socket
+            && (self.webui || self.http || server_args.host.is_some() || server_args.port.is_some())
+        {
             return self.load_http(server_args, bin_path, bin_dir, executable_name);
         } else {
             return self.load_uds(server_args, bin_path, bin_dir, executable_name);
@@ -144,11 +151,14 @@ impl LmcppServerLauncher {
         executable_name: String,
     ) -> LmcppResult<LmcppServer> {
         debug_assert!(
-            !self.http && self.server_args.host.is_none() && self.server_args.port.is_none(),
-            "load_uds should only be called when http is false and host/port are not set"
+            server_args
+                .host
+                .as_deref()
+                .is_none_or(|host| host.ends_with(".sock")),
+            "load_uds should only be called without a host or with the path of a socket"
         );
 
-        let client = UdsClient::new(&executable_name)?;
+        let client = UdsClient::new(&executable_name, server_args.host.as_deref())?;
 
         server_args.host = Some(client.host());
 

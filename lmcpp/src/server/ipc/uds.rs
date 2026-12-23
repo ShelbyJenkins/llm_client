@@ -63,9 +63,10 @@ pub struct UdsClient {
 }
 
 impl UdsClient {
-    pub fn new(executable_name: &str) -> Result<Self> {
+    /// `host` is the path of the socket, by default a new one in the temp directory.
+    pub fn new(executable_name: &str, host: Option<&str>) -> Result<Self> {
         debug_assert!(!executable_name.is_empty());
-        let (base_url, pid_id) = Self::next_free_id(executable_name, 3)?;
+        let (base_url, pid_id) = Self::next_free_id(executable_name, host, 3)?;
         debug_assert!(base_url.as_os_str().len() <= UDS_MAX);
 
         let client = UdsClient {
@@ -300,9 +301,14 @@ impl UdsClient {
         }
     }
 
-    /// Picks a unique socket path in the system temp directory and *pre-binds*
-    /// it to ensure no competitor grabs it first.
-    fn next_free_id(executable_name: &str, max_attempts: usize) -> Result<(PathBuf, String)> {
+    /// Takes `host` or picks a unique socket path in the system temp directory, and
+    /// *pre-binds* it to ensure no competitor grabs it first. A `host` that already
+    /// exists is an error: the file may belong to someone else.
+    fn next_free_id(
+        executable_name: &str,
+        host: Option<&str>,
+        max_attempts: usize,
+    ) -> Result<(PathBuf, String)> {
         debug_assert!(!executable_name.is_empty());
         debug_assert!(max_attempts > 0);
 
@@ -324,8 +330,13 @@ impl UdsClient {
                     reason: format!("pid_id \"{pid_id}\" exceeds 240 characters"),
                 });
             }
-            let name = format!("{executable_name}-{endsplit}.sock").to_ascii_lowercase();
-            let path = base_dir.join(&name);
+            let path = match host {
+                // absolute, because the server runs in a different directory
+                Some(host) => std::path::absolute(host)?,
+                None => {
+                    base_dir.join(format!("{executable_name}-{endsplit}.sock").to_ascii_lowercase())
+                }
+            };
 
             // skip if path would overflow the platform limit
             if path.as_os_str().len() > UDS_MAX {
@@ -346,7 +357,9 @@ impl UdsClient {
                     let _ = std::fs::remove_file(&path);
                     return Ok((path, pid_id));
                 }
-                Err(ref e) if e.kind() == io::ErrorKind::AddrInUse => continue,
+                Err(ref e) if host.is_none() && e.kind() == io::ErrorKind::AddrInUse => {
+                    continue;
+                }
                 Err(e) => {
                     return Err(ClientError::Setup {
                         reason: format!("Failed to bind to UDS path {path:?}: {e}"),
@@ -526,7 +539,7 @@ mod tests {
         ];
 
         for (exe, should_succeed) in cases {
-            let res = UdsClient::next_free_id(&exe, 3);
+            let res = UdsClient::next_free_id(&exe, None, 3);
             if should_succeed {
                 let (path, _) = res.expect("expected Ok");
                 assert!(
@@ -617,7 +630,7 @@ mod tests {
 
         for case in cases {
             let (sock_path, _) =
-                UdsClient::next_free_id(&case.name, 3).expect("should get a free path");
+                UdsClient::next_free_id(&case.name, None, 3).expect("should get a free path");
             let _srv = spawn_uds_server(&sock_path, case.http.as_bytes(), case.keep_open);
 
             let mut client = UdsClient::dummy();
