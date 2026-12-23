@@ -22,7 +22,6 @@ use std::{
 };
 
 use crate::{
-    client::props::PropsResponse,
     error::{LmcppError, LmcppResult},
     server::{
         ipc::{ServerClient, ServerClientExt, error::ClientError},
@@ -300,6 +299,12 @@ impl LmcppServer {
         total_budget: Duration,
         retry_delay: Duration,
     ) -> ServerStatus {
+        /// Nothing else, so that a setting lmcpp can't read doesn't stop the launch.
+        #[derive(serde::Deserialize)]
+        struct Props {
+            model_path: Option<PathBuf>,
+        }
+
         debug_assert!(
             retry_delay > Duration::ZERO,
             "Retry delay must be greater than zero"
@@ -331,7 +336,7 @@ impl LmcppServer {
         }
         loop {
             // single-shot probe; no internal loop
-            match client.get::<PropsResponse>("/props") {
+            match client.get::<Props>("/props") {
                 Ok(props) => {
                     let path = match &props.model_path {
                         Some(p) => p,

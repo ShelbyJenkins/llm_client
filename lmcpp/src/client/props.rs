@@ -65,8 +65,35 @@ pub struct PropsResponse {
     /// Struct holding the server’s **default** generation settings—
     /// exactly the object you’d find echoed under `generation_settings`
     /// in a `/completion` response when *no overrides* are supplied.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "PropsResponse::read_default_generation_settings"
+    )]
     pub default_generation_settings: Option<GenerationSettings>,
+}
+
+impl PropsResponse {
+    /// The server puts everything but `n_ctx` into a nested `params`.
+    fn read_default_generation_settings<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<GenerationSettings>, D::Error> {
+        #[derive(Deserialize)]
+        struct Nested {
+            params: Option<GenerationSettings>,
+            #[serde(flatten)]
+            outer: GenerationSettings,
+        }
+
+        let settings = Option::<Nested>::deserialize(deserializer)?;
+        Ok(settings.map(|Nested { params, outer }| match params {
+            Some(params) => GenerationSettings {
+                n_ctx: outer.n_ctx,
+                ..params
+            },
+            None => outer,
+        }))
+    }
 }
 
 /// Sub-object of `/props` enumerating non-text capabilities.
