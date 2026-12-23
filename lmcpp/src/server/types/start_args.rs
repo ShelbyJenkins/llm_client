@@ -752,9 +752,9 @@ pub struct ServerArgs {
     /// Maximum number of tokens to generate with the draft model for speculative
     /// decoding. The draft model will predict up to this many tokens ahead; the main
     /// model then validates or refines them. A higher value can speed up generation
-    /// but might introduce more divergence (default 16).  
+    /// but might introduce more divergence (default 3).  
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--draft-max")]
+    #[arg(option = "--spec-draft-n-max")]
     pub draft_max: Option<u64>,
 
     /// Minimum number of draft tokens to use in speculative decoding. This ensures
@@ -762,7 +762,7 @@ pub struct ServerArgs {
     /// handing back to the main model. Default 0 means no minimum (it could stop
     /// using draft tokens sooner if conditions dictate).  
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--draft-min")]
+    #[arg(option = "--spec-draft-n-min")]
     pub draft_min: Option<u64>,
 
     /// Probability threshold for draft token acceptance (for speculative decoding).
