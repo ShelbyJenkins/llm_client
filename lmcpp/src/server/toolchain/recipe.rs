@@ -271,7 +271,9 @@ impl LmcppRecipe {
         }
 
         self.reset_toolchain()?;
-        let working_dir = self.working_dir.clone();
+        // If the last caller was killed, its compilers or `tar` may still write to their folder.
+        let attempt = uuid::Uuid::new_v4().simple().to_string();
+        let working_dir = ValidDir::new(self.working_dir.join(&attempt[..8]))?;
         let uncheked_result = match self.mode {
             LmcppBuildInstallMode::InstallOnly => self.install_prebuilt(&working_dir),
             LmcppBuildInstallMode::BuildOnly => self.build_from_source(&working_dir),
@@ -597,7 +599,8 @@ impl LmcppRecipe {
         self.cfg.fail_count = 0;
         self.cfg.status = LmcppBuildInstallStatus::NotBuiltOrInstalled;
         self.store_cfg()?;
-        self.working_dir.reset()?;
+        // What cannot be deleted yet does no harm, and the next install deletes it.
+        let _ = self.working_dir.reset();
         self.bin_dir.reset()
     }
 
@@ -625,7 +628,7 @@ impl LmcppRecipe {
         })?;
 
         // ── 3  Reset working_dir for next attempt ─────────────────────────
-        self.working_dir.reset()?;
+        let _ = self.working_dir.reset();
 
         // ── 4  Final integrity check ──────────────────────────────────────
         ValidFile::find_specific_file(&self.bin_dir, LMCPP_SERVER_EXECUTABLE)
