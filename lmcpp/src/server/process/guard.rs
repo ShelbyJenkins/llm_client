@@ -490,6 +490,8 @@ mod attach {
         let assign_res = unsafe { AssignProcessToJobObject(hjob, HANDLE(child.as_raw_handle())) };
 
         if let Err(e) = assign_res {
+            // TODO: kill `child` here. The launch fails, but the server keeps running.
+            // Needs a test on Windows.
             drop(job_guard);
             return Err(ProcessError::CommandFailed {
                 action: "AssignProcessToJobObject",
