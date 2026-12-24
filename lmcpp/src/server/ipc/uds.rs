@@ -456,7 +456,11 @@ impl std::fmt::Display for UdsClient {
 
 impl ServerClient for UdsClient {
     fn get_raw(&self, path: &str) -> Result<Vec<u8>> {
-        self.send("GET", path, JSON, None, self.timeout)
+        self.get_raw_within(path, self.timeout)
+    }
+
+    fn get_raw_within(&self, path: &str, timeout: Duration) -> Result<Vec<u8>> {
+        self.send("GET", path, JSON, None, timeout.min(self.timeout))
     }
 
     fn post_raw(&self, path: &str, body: &[u8]) -> Result<Vec<u8>> {

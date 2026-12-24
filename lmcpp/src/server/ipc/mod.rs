@@ -12,6 +12,8 @@ pub type Lines = Box<dyn Iterator<Item = Result<String>> + Send>;
 
 pub trait ServerClient: std::fmt::Display + std::fmt::Debug + Send + Sync {
     fn get_raw(&self, path: &str) -> Result<Vec<u8>>;
+    /// Like [`Self::get_raw`], with a shorter time-out.
+    fn get_raw_within(&self, path: &str, timeout: std::time::Duration) -> Result<Vec<u8>>;
     fn post_raw(&self, path: &str, body: &[u8]) -> Result<Vec<u8>>;
     /// Returns once the reply starts. Other calls can go on while the lines arrive.
     fn post_lines(&self, path: &str, body: &[u8]) -> Result<Lines>;

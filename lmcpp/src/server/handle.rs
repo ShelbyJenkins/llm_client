@@ -24,7 +24,7 @@ use std::{
 use crate::{
     error::{LmcppError, LmcppResult},
     server::{
-        ipc::{ServerClient, ServerClientExt, error::ClientError},
+        ipc::{ServerClient, error::ClientError},
         process::{guard::ServerProcessGuard, pid::pid_alive},
         types::start_args::ServerArgs,
     },
@@ -325,8 +325,14 @@ impl LmcppServer {
         );
         let retry_delay = retry_delay.min(total_budget);
         let deadline = Instant::now() + total_budget;
+        // The minimum lets the last attempt succeed.
+        let time_left = || {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(100))
+        };
         loop {
-            match client.get::<serde_json::Value>("/health") {
+            match client.get_raw_within("/health", time_left()) {
                 // ── 200 OK ────────────────────────────────────────────────────────
                 Ok(_) => break,
                 Err(e) => {
@@ -350,7 +356,10 @@ impl LmcppServer {
         }
         loop {
             // single-shot probe; no internal loop
-            match client.get::<Props>("/props") {
+            let props = client
+                .get_raw_within("/props", time_left())
+                .and_then(|body| Ok(serde_json::from_slice::<Props>(&body)?));
+            match props {
                 Ok(props) => {
                     let path = match &props.model_path {
                         Some(p) => p,
