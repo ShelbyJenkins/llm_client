@@ -111,9 +111,6 @@ fn main() -> LmcppResult<()> {
             // Run the full build / install workflow.
             let outcome = builder.run()?;
             println!("{outcome}");
-            if let Some(e) = outcome.error {
-                return Err(e);
-            }
         }
 
         // ──────────────────────────── Validate only ────────────────────────────

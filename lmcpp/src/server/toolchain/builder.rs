@@ -33,7 +33,7 @@
 //!         .run()?;                                          // 2. Execute
 //!
 //!     // 3. Use the server
-//!     std::process::Command::new(outcome.bin_path().ok_or("no server")?).spawn()?;
+//!     std::process::Command::new(outcome.bin_path()).spawn()?;
 //!     Ok(())
 //! }
 //! ```
@@ -251,12 +251,11 @@ impl LmcppToolChain {
 
         Ok(LmcppToolchainOutcome {
             duration: t0.elapsed(),
-            bin_path: Some(bin_path),
+            bin_path,
             status: LmcppBuildInstallStatus::CustomBinPath,
             repo_tag: "custom_bin_path".to_string(),
             compute_backend,
             executable_name,
-            error: None, // No error for custom paths
         })
     }
 }
@@ -434,25 +433,25 @@ pub struct LmcppToolchainOutcome {
     pub duration: Duration,
     /// Git tag that was built or installed.
     pub repo_tag: String,
-    /// How the binary was obtained; `NotBuiltOrInstalled` if that failed.
+    /// How the binary was obtained.
     pub status: LmcppBuildInstallStatus,
     /// Concrete backend chosen after all fall-backs (never *Default*).
     pub compute_backend: ComputeBackend,
-    /// Absolute path to the resulting `llama-server` executable, if present.
-    pub bin_path: Option<ValidFile>,
+    /// Absolute path to the resulting `llama-server` executable.
+    pub bin_path: ValidFile,
     /// The process name of the executable, e.g. `llama-server`.
     pub executable_name: String,
-    /// The error that occurred, if any.
-    pub error: Option<LmcppError>,
 }
 
 impl LmcppToolchainOutcome {
-    pub fn bin_path(&self) -> Option<&Path> {
-        self.bin_path.as_ref().map(|f| f.as_ref())
+    pub fn bin_path(&self) -> &Path {
+        self.bin_path.as_ref()
     }
 
-    pub fn bin_dir(&self) -> Option<&Path> {
-        self.bin_path()?.parent()
+    pub fn bin_dir(&self) -> &Path {
+        self.bin_path()
+            .parent()
+            .expect("a full path to a file has a parent")
     }
 }
 
@@ -465,17 +464,7 @@ impl std::fmt::Display for LmcppToolchainOutcome {
         writeln!(indented, "Repo tag: {}", self.repo_tag)?;
         writeln!(indented, "Status: {:?}", self.status)?;
         writeln!(indented, "Compute backend: {}", self.compute_backend)?;
-        if let Some(bin_path) = &self.bin_path {
-            writeln!(indented, "Binary path: {}", bin_path.display())?;
-        } else {
-            writeln!(indented, "Binary path: None")?;
-        }
-        if let Some(error) = &self.error {
-            writeln!(indented, "Error: {}", error)?;
-        } else {
-            writeln!(indented, "Error: None")?;
-        }
-        Ok(())
+        writeln!(indented, "Binary path: {}", self.bin_path.display())
     }
 }
 

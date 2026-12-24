@@ -9,7 +9,7 @@ use bon::Builder;
 
 use crate::{
     LmcppServer,
-    error::{LmcppError, LmcppResult},
+    error::LmcppResult,
     server::{
         handle::{LoadBudget, RequestTimeout, RetryDelay},
         ipc::{ServerClient, uds::UdsClient},
@@ -85,32 +85,6 @@ impl LmcppServerLauncher {
     pub fn load(&self) -> LmcppResult<LmcppServer> {
         let toolchain_result = self.toolchain.run()?;
         let msg = format!("Toolchain:{}\nResult:{}", self.toolchain, toolchain_result,);
-        if toolchain_result.error.is_some() || toolchain_result.bin_path().is_none() {
-            eprintln!("{msg}");
-            crate::error!(msg);
-            return Err(LmcppError::BuildFailed(msg));
-        }
-
-        let bin_path = match toolchain_result.bin_path() {
-            Some(path) => path.to_path_buf(),
-            None => {
-                eprintln!("{msg}");
-                crate::error!(msg);
-                return Err(LmcppError::BuildFailed(
-                    "Toolchain did not produce a binary path".to_string(),
-                ));
-            }
-        };
-        let bin_dir = match toolchain_result.bin_dir() {
-            Some(path) => path.to_path_buf(),
-            None => {
-                eprintln!("{msg}");
-                crate::error!(msg);
-                return Err(LmcppError::BuildFailed(
-                    "Toolchain did not produce a binary directory".to_string(),
-                ));
-            }
-        };
         println!("{msg}");
         crate::info!(msg);
         let executable_name = toolchain_result.executable_name.clone();
@@ -124,8 +98,8 @@ impl LmcppServerLauncher {
         server_args.host = Some(client.host());
 
         LmcppServer::new(
-            bin_path,
-            bin_dir,
+            toolchain_result.bin_path().to_path_buf(),
+            toolchain_result.bin_dir().to_path_buf(),
             server_args,
             self.load_budget.clone(),
             self.retry_delay.clone(),

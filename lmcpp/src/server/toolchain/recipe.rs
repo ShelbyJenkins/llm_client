@@ -212,12 +212,12 @@ impl LmcppRecipe {
         let exec: std::result::Result<ValidFile, _> =
             ValidFile::find_specific_file(&self.bin_dir, LMCPP_SERVER_EXECUTABLE);
 
-        if let Ok(ref bin_path) = exec {
+        if let Ok(bin_path) = exec {
             if self.fingerprint_matches().is_ok() {
                 // Fast-path: nothing to do.
                 return Ok(LmcppToolchainOutcome {
                     duration: t0.elapsed(),
-                    bin_path: Some(bin_path.clone()),
+                    bin_path,
                     status: self.cfg.status.clone(),
                     repo_tag: self
                         .cfg
@@ -232,7 +232,6 @@ impl LmcppRecipe {
                         .expect("Compute backend set in constructor")
                         .clone(),
                     executable_name: LMCPP_SERVER_EXECUTABLE.to_string(),
-                    error: None,
                 });
             }
         }
@@ -267,22 +266,12 @@ impl LmcppRecipe {
         // If the last caller was killed, its compilers or `tar` may still write to their folder.
         let attempt = uuid::Uuid::new_v4().simple().to_string();
         let working_dir = ValidDir::new(self.working_dir.join(&attempt[..8]))?;
-        let uncheked_result = match self.mode {
+        let bin_path = match self.mode {
             LmcppBuildInstallMode::InstallOnly => self.install_prebuilt(&working_dir),
             LmcppBuildInstallMode::BuildOnly => self.build_from_source(&working_dir),
-        };
-
-        let inner_result = match uncheked_result {
-            Ok(src_binary) => {
-                // ── 1  Finalise the installation ───────────────────────────────
-                self.finalise(src_binary)
-            }
-            Err(e) => {
-                // ── 2  If the recipe failed, log it and return the error ─────
-                crate::error!("Failed to run recipe for {}: {e}", Self::RECIPE_NAME);
-                Err(e)
-            }
-        };
+        }
+        .and_then(|src_binary| self.finalise(src_binary))
+        .inspect_err(|e| crate::error!("Failed to run recipe for {}: {e}", Self::RECIPE_NAME))?;
 
         let duration = t0.elapsed();
 
@@ -296,63 +285,10 @@ impl LmcppRecipe {
             self.root_dir.display()
         );
 
-        match inner_result {
-            Ok(bin_path) => {
-                self.store_cfg()?;
-                Ok(LmcppToolchainOutcome {
-                    duration: t0.elapsed(),
-                    bin_path: Some(bin_path.clone()),
-                    status: self.cfg.status.clone(),
-                    repo_tag: self
-                        .cfg
-                        .repo_tag
-                        .as_ref()
-                        .expect("Repo tag set in constructor")
-                        .clone(),
-                    compute_backend: self
-                        .cfg
-                        .compute_backend
-                        .as_ref()
-                        .expect("Compute backend set in constructor")
-                        .clone(),
-                    executable_name: LMCPP_SERVER_EXECUTABLE.to_string(),
-                    error: None,
-                })
-            }
-            Err(e) => {
-                self.cfg.status = LmcppBuildInstallStatus::NotBuiltOrInstalled;
-                self.store_cfg()?;
-                Ok(LmcppToolchainOutcome {
-                    duration: t0.elapsed(),
-                    bin_path: None,
-                    status: self.cfg.status.clone(),
-                    repo_tag: self
-                        .cfg
-                        .repo_tag
-                        .as_ref()
-                        .expect("Repo tag set in constructor")
-                        .clone(),
-                    compute_backend: self
-                        .cfg
-                        .compute_backend
-                        .as_ref()
-                        .expect("Compute backend set in constructor")
-                        .clone(),
-                    executable_name: "error".to_string(),
-                    error: Some(e),
-                })
-            }
-        }
-    }
-
-    pub fn validate(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
-        let t0 = std::time::Instant::now();
-        let bin_path = ValidFile::find_specific_file(&self.bin_dir, LMCPP_SERVER_EXECUTABLE)?;
-
-        self.fingerprint_matches()?;
+        self.store_cfg()?;
         Ok(LmcppToolchainOutcome {
             duration: t0.elapsed(),
-            bin_path: Some(bin_path),
+            bin_path,
             status: self.cfg.status.clone(),
             repo_tag: self
                 .cfg
@@ -367,7 +303,31 @@ impl LmcppRecipe {
                 .expect("Compute backend set in constructor")
                 .clone(),
             executable_name: LMCPP_SERVER_EXECUTABLE.to_string(),
-            error: None,
+        })
+    }
+
+    pub fn validate(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
+        let t0 = std::time::Instant::now();
+        let bin_path = ValidFile::find_specific_file(&self.bin_dir, LMCPP_SERVER_EXECUTABLE)?;
+
+        self.fingerprint_matches()?;
+        Ok(LmcppToolchainOutcome {
+            duration: t0.elapsed(),
+            bin_path,
+            status: self.cfg.status.clone(),
+            repo_tag: self
+                .cfg
+                .repo_tag
+                .as_ref()
+                .expect("Repo tag set in constructor")
+                .clone(),
+            compute_backend: self
+                .cfg
+                .compute_backend
+                .as_ref()
+                .expect("Compute backend set in constructor")
+                .clone(),
+            executable_name: LMCPP_SERVER_EXECUTABLE.to_string(),
         })
     }
 
