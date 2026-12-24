@@ -18,7 +18,7 @@ use std::os::{
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[cfg(windows)]
 use std::{
@@ -385,7 +385,20 @@ impl UdsClient {
     }
 
     fn open_stream(&self, timeout: Duration) -> io::Result<IpcStream> {
-        let s = self.connect_stream()?;
+        let deadline = Instant::now() + timeout.min(Duration::from_secs(1));
+        let s = loop {
+            match self.connect_stream() {
+                // macOS also refuses connections while too many others wait to be accepted.
+                Err(e)
+                    if cfg!(target_os = "macos")
+                        && e.kind() == io::ErrorKind::ConnectionRefused
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(1))
+                }
+                connected => break connected?,
+            }
+        };
         // Apply read- and write-side timeouts so a misbehaving peer cannot stall forever.
         s.set_read_timeout(Some(timeout))?;
         s.set_write_timeout(Some(timeout))?;
