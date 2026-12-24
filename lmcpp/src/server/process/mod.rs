@@ -17,6 +17,12 @@ mod tests_helpers {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub const TEST_EXE: &str = "llama_cpp_test";
+    #[cfg(target_os = "linux")]
+    pub const SHELL: &str = "sh";
+    #[cfg(target_os = "macos")]
+    pub const SHELL: &str = "bash"; // `sh` turns into this
+    #[cfg(windows)]
+    pub const SHELL: &str = "cmd.exe";
     #[cfg(target_os = "windows")]
     pub const TEST_EXE: &str = "llama_cpp_test";
 

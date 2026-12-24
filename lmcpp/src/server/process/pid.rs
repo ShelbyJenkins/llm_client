@@ -155,29 +155,29 @@ pub fn get_all_server_pids(executable_name: &str) -> Vec<u32> {
 
     sys.processes()
         .values()
-        .filter_map(|p| {
-            // Linux keeps only the first 15 bytes of a name
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::unix::ffi::OsStrExt;
-
-                if p.name().as_bytes()
-                    == &executable_name.as_bytes()[..15.min(executable_name.len())]
-                {
-                    return Some(p.pid().as_u32());
-                }
-            }
-            #[cfg(any(windows, target_os = "macos"))]
-            if p.name() == executable_name {
-                return Some(p.pid().as_u32());
-            }
-
-            None
-        })
+        .filter(|p| runs_executable(p, executable_name))
+        .map(|p| p.pid().as_u32())
         .collect()
 }
 
-pub fn get_server_pid_by_cmd_args<'a>(patterns: &[&[&'a str]]) -> Option<u32> {
+fn runs_executable(process: &sysinfo::Process, executable_name: &str) -> bool {
+    // Linux keeps only the first 15 bytes of a name
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        process.name().as_bytes() == &executable_name.as_bytes()[..15.min(executable_name.len())]
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        process.name() == executable_name
+    }
+}
+
+pub fn get_server_pid_by_cmd_args<'a>(
+    executable_name: &str,
+    patterns: &[&[&'a str]],
+) -> Option<u32> {
     fn argv_contains_sequence(cmd: &[OsString], seq: &[&str]) -> bool {
         // ── flatten argv ────────────────────────────────────────────────────
         let flat: Vec<String> = cmd
@@ -213,9 +213,10 @@ pub fn get_server_pid_by_cmd_args<'a>(patterns: &[&[&'a str]]) -> Option<u32> {
 
     // ── scan processes (no owner filtering) ────────────────────────────────
     for p in sys.processes().values() {
-        if patterns
-            .iter()
-            .any(|pat| argv_contains_sequence(p.cmd(), pat))
+        if runs_executable(p, executable_name)
+            && patterns
+                .iter()
+                .any(|pat| argv_contains_sequence(p.cmd(), pat))
         {
             return Some(p.pid().as_u32());
         }
@@ -387,7 +388,7 @@ mod tests {
         };
         #[cfg(target_os = "macos")]
         let child1 = {
-            let mut c = std::process::Command::new("sh");
+            let mut c = std::process::Command::new(SHELL);
             c.args([
                 "-c",
                 // A cheap infinite loop so the process survives long enough for the test.
@@ -421,7 +422,7 @@ mod tests {
             (&[&["bar", "--foo"]], None),           // wrong order
         ];
         for (patterns, expect) in cases {
-            let found = super::get_server_pid_by_cmd_args(patterns);
+            let found = super::get_server_pid_by_cmd_args(SHELL, patterns);
             match expect {
                 Some(p) => assert_eq!(
                     found,
@@ -442,7 +443,7 @@ mod tests {
         };
         #[cfg(target_os = "macos")]
         let child2 = {
-            let mut c = std::process::Command::new("sh");
+            let mut c = std::process::Command::new(SHELL);
             c.args([
                 "-c",
                 // A cheap infinite loop so the process survives long enough for the test.
@@ -464,7 +465,10 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
 
         let patterns: &[&[&str]] = &[&["--test-flag", "value"], &["--test-flag=value"]];
-        assert_eq!(super::get_server_pid_by_cmd_args(patterns), Some(pid2));
+        assert_eq!(
+            super::get_server_pid_by_cmd_args(SHELL, patterns),
+            Some(pid2)
+        );
 
         let _ = child2.kill();
     }

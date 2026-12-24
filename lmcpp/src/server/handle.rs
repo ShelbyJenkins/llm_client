@@ -153,6 +153,13 @@ impl LmcppServer {
         );
         debug_assert!(sanitize_filename::is_sanitized(&pidfile));
         let pidfile_path = bin_dir.join(pidfile);
+        let executable_name = bin_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| LmcppError::InvalidConfig {
+                field: "bin_path",
+                reason: format!("Server path `{}` has no filename", bin_path.display()),
+            })?;
 
         let model_name = if let Some(path) = &server_args.model {
             path.0
@@ -183,7 +190,11 @@ impl LmcppServer {
                 crate::error!(
                     "The client at that address is already loading a model. This shouldn't happen. Attempting to kill it before starting LmcppServer with correct model."
                 );
-                crate::server::process::kill::kill_by_client(&pidfile_path, &client.host())?;
+                crate::server::process::kill::kill_by_client(
+                    executable_name,
+                    &pidfile_path,
+                    &client.host(),
+                )?;
             }
             ServerStatus::RunningModel(running_model_name) => {
                 crate::error!(
@@ -191,7 +202,11 @@ impl LmcppServer {
                     model_name,
                     running_model_name
                 );
-                crate::server::process::kill::kill_by_client(&pidfile_path, &client.host())?;
+                crate::server::process::kill::kill_by_client(
+                    executable_name,
+                    &pidfile_path,
+                    &client.host(),
+                )?;
             }
             ServerStatus::ErrorOrOffline(_) => (), // Expected
         };

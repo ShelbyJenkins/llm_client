@@ -83,7 +83,7 @@ fn kill_by_client_end_to_end() {
     let host = server.client.host();
     let pidfile_path = server.pidfile_path.clone();
 
-    let _ = server::process::kill::kill_by_client(&pidfile_path, &host);
+    let _ = server::process::kill::kill_by_client(LMCPP_SERVER_EXECUTABLE, &pidfile_path, &host);
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(
         !server::process::pid::pid_alive(pid).expect("pid_alive failed"),
@@ -102,7 +102,8 @@ fn kill_by_client_fast_path() -> lmcpp::LmcppResult<()> {
     let pid = srv.pid();
     let host = srv.client.host();
     let pf = srv.pidfile_path.clone();
-    server::process::kill::kill_by_client(&pf, &host).expect("kill_by_client failed");
+    server::process::kill::kill_by_client(LMCPP_SERVER_EXECUTABLE, &pf, &host)
+        .expect("kill_by_client failed");
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(
         !server::process::pid::pid_alive(pid).unwrap(),
@@ -121,7 +122,8 @@ fn kill_by_client_argv_fallback() -> lmcpp::LmcppResult<()> {
     let pf = srv.pidfile_path.clone();
     // Emulate “missing pid‑file” so helper must fall back to argv scan
     std::fs::remove_file(&pf).unwrap();
-    server::process::kill::kill_by_client(&pf, &host).expect("kill_by_client (argv path) failed");
+    server::process::kill::kill_by_client(LMCPP_SERVER_EXECUTABLE, &pf, &host)
+        .expect("kill_by_client (argv path) failed");
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(
         !server::process::pid::pid_alive(pid).unwrap(),

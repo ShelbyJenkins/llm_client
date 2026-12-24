@@ -53,7 +53,7 @@ use std::{
 
 use super::{error::*, pid::*, *};
 
-pub fn kill_by_client(pidfile_path: &Path, host: &str) -> Result<()> {
+pub fn kill_by_client(executable_name: &str, pidfile_path: &Path, host: &str) -> Result<()> {
     // ── 1 ▪ PID-file fast path ────────────────────────────────────────────
     let pid: Option<u32> = std::fs::read_to_string(pidfile_path)
         .ok()
@@ -61,7 +61,7 @@ pub fn kill_by_client(pidfile_path: &Path, host: &str) -> Result<()> {
     if let Some(pid) = pid {
         match pid_alive(pid) {
             // a) recognised & alive ⇒ killfs
-            Ok(true) => {
+            Ok(true) if get_all_server_pids(executable_name).contains(&pid) => {
                 crate::info!("Killing server at {host} (PID {pid}) via pid-file");
                 let res = kill_pids(&[pid], POLITE_WAIT);
 
@@ -72,8 +72,8 @@ pub fn kill_by_client(pidfile_path: &Path, host: &str) -> Result<()> {
                 }
                 return res;
             }
-            // b) recognised & dead ⇒ stale file → delete & fall through
-            Ok(false) => match std::fs::remove_file(pidfile_path) {
+            // b) dead, or another program has the PID now ⇒ stale file → delete & fall through
+            Ok(_) => match std::fs::remove_file(pidfile_path) {
                 Ok(_) => (),
                 Err(e) => crate::warn!("Failed to remove stale pid-file for host {host}: {e}"),
             },
@@ -90,7 +90,7 @@ pub fn kill_by_client(pidfile_path: &Path, host: &str) -> Result<()> {
 
     // ── 2 ▪ Fallback: argv scan for --host / -h ───────────────────────────
     let patterns: &[&[&str]] = &[&["--host", host], &["-h", host]];
-    if let Some(pid) = get_server_pid_by_cmd_args(patterns) {
+    if let Some(pid) = get_server_pid_by_cmd_args(executable_name, patterns) {
         crate::info!("Killing server at {host} (PID {pid}) via argv scan");
         match kill_pids(&[pid], POLITE_WAIT) {
             Ok(()) => {
@@ -523,8 +523,9 @@ mod tests {
             let child = if spawn_child {
                 #[cfg(unix)]
                 {
-                    let mut c = std::process::Command::new("sh");
-                    c.args(["-c", "sleep 30"]);
+                    let mut c = std::process::Command::new(SHELL);
+                    // a loop, because a shell can turn into its last command
+                    c.args(["-c", "while true; do sleep 1; done"]);
                     if argv_scan {
                         c.arg("--host").arg(host);
                     }
@@ -553,7 +554,7 @@ mod tests {
             }
 
             // -------- exercise ------------------------------------------------
-            let result = kill_by_client(&pidfile_path, host);
+            let result = kill_by_client(SHELL, &pidfile_path, host);
 
             // -------- assertions ---------------------------------------------
             if expect_ok {
