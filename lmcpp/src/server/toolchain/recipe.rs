@@ -104,7 +104,6 @@ impl LmcppRecipe {
     const LLAMA_CPP_ENV_OVERRIDE: &str = "LLAMA_CPP_INSTALL_DIR";
 
     pub fn new(
-        project: &str,
         override_root: &Option<ValidDir>,
         repo_tag: &str,
         compute_cfg: &ComputeBackendConfig,
@@ -112,7 +111,6 @@ impl LmcppRecipe {
         build_args: &ArgSet,
         if_missing: IfMissing,
     ) -> LmcppResult<Self> {
-        assert!(!project.is_empty(), "Project name cannot be empty");
         assert!(!repo_tag.is_empty(), "Repo tag cannot be empty");
         assert!(
             !build_args.iter().any(|s| s.is_empty()),
@@ -138,7 +136,7 @@ impl LmcppRecipe {
         }
 
         let version = format!("llama_cpp_{}_{}", repo_tag, compute_backend);
-        let root_dir = Self::resolve_root(override_root.as_ref(), &project, if_missing)?;
+        let root_dir = Self::resolve_root(override_root.as_ref(), if_missing)?;
         let working_dir = if_missing.dir(root_dir.join(&version).join("working_dir"))?;
         let bin_dir = if_missing.dir(root_dir.join(&version).join("bin"))?;
 
@@ -178,7 +176,7 @@ impl LmcppRecipe {
             }
         }
 
-        // Kept next to the build it describes, not per project.
+        // Kept next to the build it describes.
         let state_file = root_dir.join(&version).join("state.toml");
         let mut cfg = Self::load_cfg(&state_file)?;
 
@@ -471,7 +469,6 @@ impl LmcppRecipe {
 
     fn resolve_root(
         override_root: Option<&ValidDir>,
-        project: &str,
         if_missing: IfMissing,
     ) -> LmcppResult<ValidDir> {
         // ── 0. Environment override, but only if the variable is *actually* set ─────
@@ -488,17 +485,18 @@ impl LmcppRecipe {
         }
 
         // 3. platform-native data directory
-        let project_dir = directories::ProjectDirs::from("com", project, Self::RECIPE_NAME)
-            .ok_or_else(|| {
-                LmcppError::file_system(
-                    "resolve_root",
-                    "directories derives path",
-                    std::io::Error::new(
-                        ErrorKind::NotFound,
-                        "Failed to resolve platform-native data directory",
-                    ),
-                )
-            })?;
+        let project_dir =
+            directories::ProjectDirs::from("com", "llama_cpp_toolchain", Self::RECIPE_NAME)
+                .ok_or_else(|| {
+                    LmcppError::file_system(
+                        "resolve_root",
+                        "directories derives path",
+                        std::io::Error::new(
+                            ErrorKind::NotFound,
+                            "Failed to resolve platform-native data directory",
+                        ),
+                    )
+                })?;
         let p = if_missing.dir(project_dir.data_dir())?;
 
         #[cfg(unix)]
@@ -771,7 +769,6 @@ mod tests {
         let override_root = Some(ValidDir::new(tmp.path())?);
 
         let mut recipe = LmcppRecipe::new(
-            "finalise_test",
             &override_root,
             "v0",
             &ComputeBackendConfig::Cpu,
@@ -838,7 +835,6 @@ mod tests {
         let override_root = Some(ValidDir::new(&tmp_dir).unwrap());
 
         LmcppRecipe::new(
-            "test_project",             // project
             &override_root,             // override_root
             "test-tag",                 // repo_tag
             &ComputeBackendConfig::Cpu, // compute_cfg
@@ -873,7 +869,6 @@ mod tests {
 
         /* ── 1. Simulate a successful *install-only* run ─────────────── */
         let mut install_recipe = LmcppRecipe::new(
-            "test_project",
             &Some(root_dir.clone()),
             "test-tag",
             &ComputeBackendConfig::Cpu,
@@ -888,7 +883,6 @@ mod tests {
 
         /* ── 2. A new *build-only* invocation must see drift ─────────── */
         let build_recipe = LmcppRecipe::new(
-            "test_project".into(),
             &Some(root_dir),
             "test-tag".into(),
             &ComputeBackendConfig::Cpu,
@@ -923,7 +917,6 @@ mod tests {
             move || {
                 let root_dir = ValidDir::new(&*root_arc).unwrap(); // fresh ValidDir
                 LmcppRecipe::new(
-                    "lock_test",
                     &Some(root_dir),
                     "v1",
                     &ComputeBackendConfig::Cpu,
@@ -986,14 +979,14 @@ mod tests {
         }
 
         let override_valid = ValidDir::new(override_dir.path())?;
-        let dir = LmcppRecipe::resolve_root(Some(&override_valid), "root_test", IfMissing::Create)?;
+        let dir = LmcppRecipe::resolve_root(Some(&override_valid), IfMissing::Create)?;
 
         // ── Canonicalise *both* sides before comparing ──
         let expected = std::fs::canonicalize(override_dir.path()).unwrap();
         assert_eq!(dir.as_ref(), expected);
 
         /* 2️⃣  Environment variable wins when no override is given             */
-        let dir = LmcppRecipe::resolve_root(None, "root_test", IfMissing::Create)?;
+        let dir = LmcppRecipe::resolve_root(None, IfMissing::Create)?;
         let expected = std::fs::canonicalize(env_dir.path()).unwrap();
         assert_eq!(dir.as_ref(), expected);
 
@@ -1001,8 +994,9 @@ mod tests {
         unsafe {
             std::env::remove_var(env_key);
         }
-        let dir = LmcppRecipe::resolve_root(None, "root_test", IfMissing::Create)?;
-        let proj_dirs = directories::ProjectDirs::from("com", "root_test", "llama_cpp").unwrap();
+        let dir = LmcppRecipe::resolve_root(None, IfMissing::Create)?;
+        let proj_dirs =
+            directories::ProjectDirs::from("com", "llama_cpp_toolchain", "llama_cpp").unwrap();
         assert_eq!(
             dir.as_ref(),
             std::fs::canonicalize(proj_dirs.data_dir()).unwrap()

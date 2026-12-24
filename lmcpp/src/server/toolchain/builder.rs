@@ -95,8 +95,6 @@ use crate::{
     },
 };
 
-const DEFAULT_PROJECT_NAME: &str = "llama_cpp_toolchain";
-
 /// https://github.com/ggml-org/llama.cpp/releases/tag/b13368
 /// 2026/12/16
 const LLAMA_CPP_DEFAULT_TAG: &str = "b13368";
@@ -129,10 +127,6 @@ pub struct LmcppToolChain {
     /// A custom path to the binary. In this case, the path is validated and returned.
     #[builder(into)]
     pub custom_bin_path: Option<std::path::PathBuf>,
-
-    /// Project name.
-    #[builder(default = DEFAULT_PROJECT_NAME.to_string(), into)]
-    pub project: String,
 
     #[builder(with = |dir: impl TryInto<ValidDir, Error = LmcppError>| -> LmcppResult<_> {
         dir.try_into()
@@ -195,7 +189,6 @@ impl LmcppToolChain {
             return self.validate_custom_bin_path(custom_bin_path);
         }
         let mut recipe = LmcppRecipe::new(
-            &self.project,
             &self.override_root,
             &self.repo_tag,
             &self.compute_cfg,
@@ -214,7 +207,6 @@ impl LmcppToolChain {
             return self.validate_custom_bin_path(custom_bin_path);
         }
         let mut recipe = LmcppRecipe::new(
-            &self.project,
             &self.override_root,
             &self.repo_tag,
             &self.compute_cfg,
@@ -230,7 +222,6 @@ impl LmcppToolChain {
     /// combination.  Fails while another process or thread holds its lock.
     pub fn remove(self) -> LmcppResult<()> {
         let mut recipe = LmcppRecipe::new(
-            &self.project,
             &self.override_root,
             &self.repo_tag,
             &self.compute_cfg,
@@ -334,12 +325,6 @@ impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
     pub fn build(self) -> LmcppResult<LmcppToolChain> {
         // Delegate to `build_internal()` to get the instance of user.
         let mut chain = self.build_internal();
-        if chain.project.is_empty() {
-            return Err(LmcppError::InvalidConfig {
-                field: "project",
-                reason: "cannot be empty".into(),
-            });
-        }
         if chain.repo_tag.is_empty() {
             return Err(LmcppError::InvalidConfig {
                 field: "repo_tag",
@@ -372,7 +357,6 @@ impl std::fmt::Display for LmcppToolChain {
         use std::fmt::Write;
         writeln!(f, "LmcppToolChain:")?;
         let mut indented = indenter::indented(f).with_str("   ");
-        writeln!(indented, "Project: {}", self.project)?;
         writeln!(indented, "Repo tag: {}", self.repo_tag)?;
         writeln!(indented, "Compute backend: {:?}", self.compute_cfg)?;
         writeln!(indented, "Mode: {:?}", self.mode)?;
@@ -693,10 +677,6 @@ mod tests {
     #[test]
     fn builder_invalid_inputs_error_out() {
         let cases: Vec<(&str, LmcppResult<LmcppToolChain>)> = vec![
-            (
-                "empty project",
-                LmcppToolChain::builder().project("").build_only().build(),
-            ),
             (
                 "empty repo_tag",
                 LmcppToolChain::builder().repo_tag("").build_only().build(),

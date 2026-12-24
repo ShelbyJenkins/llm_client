@@ -40,7 +40,6 @@
 //! | Flag                 | Default path / value     | Purpose                                                   |
 //! |----------------------|---------------------------|-----------------------------------------------------------|
 //! | `--root <PATH>`      | platform data directory   | Override the cache / build root.                          |
-//! | `--project <NAME>`   | `llama_cpp_toolchain`     | Sub-directory name under the data dir.                    |
 //!
 //! ---
 //! ## Examples
@@ -75,11 +74,6 @@ struct Cli {
     /// in the per‑user data directory.
     #[arg(long, value_name = "PATH")]
     root: Option<std::path::PathBuf>,
-
-    /// Project name used when resolving per‑user data directories
-    /// (defaults to “llama_cpp_toolchain”).
-    #[arg(long)]
-    project: Option<String>,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -146,7 +140,6 @@ fn build_recipe(spec: &RecipeSpec, cli: &Cli) -> LmcppResult<LmcppToolChain> {
         .build_install_mode(spec.mode.clone())
         .maybe_repo_tag(spec.repo_tag.clone())
         .maybe_override_root(cli.root.clone())?
-        .maybe_project(cli.project.clone())
         .build_args(spec.build_args.clone())
         .build()
 }
