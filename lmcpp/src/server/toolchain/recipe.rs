@@ -67,8 +67,8 @@ use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
     io::ErrorKind,
-    path::PathBuf,
-    sync::{Mutex, MutexGuard, OnceLock},
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
 use fs4::fs_std::FileExt;
@@ -183,13 +183,7 @@ impl LmcppRecipe {
 
         // Kept next to the build it describes, not per project.
         let state_file = root_dir.join(&version).join("state.toml");
-        let mut cfg: LmcppToolchainState = confy::load_path(&state_file).map_err(|e| {
-            LmcppError::file_system(
-                "loading toolchain state",
-                &state_file,
-                std::io::Error::new(std::io::ErrorKind::Other, e.to_string()),
-            )
-        })?;
+        let mut cfg = Self::load_cfg(&state_file)?;
 
         if let Some(ref cfg_repo_tag) = cfg.repo_tag {
             debug_assert!(*cfg_repo_tag == repo_tag, "Repo tag mismatch");
@@ -252,7 +246,18 @@ impl LmcppRecipe {
 
         // Either the binary is missing, or its fingerprint is stale.
         // From here on we need exclusive access.
-        let _lock = self.lock_file()?;
+        let _lock = self.lock_file(IfHeld::Wait)?;
+
+        // Whoever held the lock may have installed what we need.
+        let stored = Self::load_cfg(&self.state_file)?;
+        self.cfg.status = stored.status;
+        self.cfg.actual_build_args = stored.actual_build_args;
+        if let Ok(outcome) = self.validate() {
+            return Ok(LmcppToolchainOutcome {
+                duration: t0.elapsed(),
+                ..outcome
+            });
+        }
 
         self.reset_toolchain()?;
         let working_dir = self.working_dir.clone();
@@ -387,7 +392,7 @@ impl LmcppRecipe {
 
     pub fn remove(&mut self) -> LmcppResult<()> {
         // Make sure we are the only process touching this tree ──────────────
-        let _lock = self.lock_file()?;
+        let _lock = self.lock_file(IfHeld::Fail)?;
 
         // The root may hold other versions and files that are not ours.
         ValidDir::new(self.root_dir.join(&self.version))?.remove()
@@ -546,23 +551,32 @@ impl LmcppRecipe {
         Ok(())
     }
 
-    fn store_cfg(&self) -> LmcppResult<()> {
-        confy::store_path(&self.state_file, &self.cfg).map_err(|e| {
+    fn load_cfg(state_file: &Path) -> LmcppResult<LmcppToolchainState> {
+        // `confy` would create the file, but only the holder of the lock may write it.
+        if !state_file.exists() {
+            return Ok(LmcppToolchainState::default());
+        }
+        confy::load_path(state_file).map_err(|e| {
             LmcppError::file_system(
-                "saving toolchain state",
-                &self.state_file,
+                "loading toolchain state",
+                state_file,
                 std::io::Error::new(std::io::ErrorKind::Other, e.to_string()),
             )
         })
     }
 
+    fn store_cfg(&self) -> LmcppResult<()> {
+        // Renamed into place, so that nobody reads a half-written file.
+        let new_file = self.state_file.with_extension("new");
+        confy::store_path(&new_file, &self.cfg)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+            .and_then(|()| std::fs::rename(&new_file, &self.state_file))
+            .map_err(|e| LmcppError::file_system("saving toolchain state", &self.state_file, e))
+    }
+
     fn reset_toolchain(&mut self) -> LmcppResult<()> {
-        if self.working_dir.exists() {
-            self.working_dir.remove()?;
-        }
-        if self.bin_dir.exists() {
-            self.bin_dir.remove()?;
-        }
+        self.working_dir.reset()?;
+        self.bin_dir.reset()?;
         self.cfg.fail_count = 0;
         self.cfg.status = LmcppBuildInstallStatus::NotBuiltOrInstalled;
         self.store_cfg()?;
@@ -612,7 +626,7 @@ impl LmcppRecipe {
     /// `Mutex<()>` per unique lock-file path.  That lets us return a guard
     /// that lives as long as the program, while never exposing the `Mutex`
     /// itself to callers.
-    fn lock_file(&self) -> LmcppResult<(File, MutexGuard<'static, ()>)> {
+    fn lock_file(&self, if_held: IfHeld) -> LmcppResult<(File, MutexGuard<'static, ()>)> {
         let lock_path = self.root_dir.join(format!("{}.lock", self.version));
 
         // ────────────────────────────────────────────────────────────────
@@ -637,15 +651,20 @@ impl LmcppRecipe {
                 .entry(lock_path.clone())
                 .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))));
 
-            // Try to take the mutex immediately; fail if another thread
-            // already holds it.
-            m.try_lock().map_err(|e| {
-                LmcppError::file_system(
-                    "tool-chain dir is already being modified by another thread",
-                    self.root_dir.as_ref(),
-                    std::io::Error::new(ErrorKind::Other, e.to_string()),
-                )
-            })?
+            // Waiting for this version must not hold up the others.
+            drop(map);
+
+            match if_held {
+                // If the holder panicked, `run` starts over, as it does after a killed process.
+                IfHeld::Wait => m.lock().unwrap_or_else(PoisonError::into_inner),
+                IfHeld::Fail => m.try_lock().map_err(|e| {
+                    LmcppError::file_system(
+                        "tool-chain dir is already being modified by another thread",
+                        self.root_dir.as_ref(),
+                        std::io::Error::new(ErrorKind::Other, e.to_string()),
+                    )
+                })?,
+            }
         };
 
         // ────────────────────────────────────────────────────────────────
@@ -662,7 +681,11 @@ impl LmcppRecipe {
             .open(&lock_path)
             .map_err(|e| LmcppError::file_system("open lock file", &lock_path, e))?;
 
-        match file.try_lock_exclusive() {
+        let locked = match if_held {
+            IfHeld::Wait => file.lock_exclusive().map(|()| true),
+            IfHeld::Fail => file.try_lock_exclusive(),
+        };
+        match locked {
             // Holding both `file` and `guard` now guarantees exclusive access.
             Ok(true) => Ok((file, guard)),
             Ok(false) => Err(LmcppError::file_system(
@@ -686,6 +709,12 @@ pub struct LmcppToolchainState {
     compute_backend: Option<ComputeBackend>,
     actual_build_args: ArgSet,
     fail_count: u8,
+}
+
+/// What to do while another thread or process holds the lock.
+enum IfHeld {
+    Wait,
+    Fail,
 }
 
 #[cfg(test)]
@@ -962,7 +991,7 @@ mod tests {
             let new_recipe = new_recipe.clone(); // only captures an `Arc`, therefore `Clone`
             move || {
                 let recipe = new_recipe();
-                let _guard = recipe.lock_file().unwrap(); // owns both guards
+                let _guard = recipe.lock_file(IfHeld::Fail).unwrap(); // owns both guards
                 barrier_a.wait(); // let B proceed
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
@@ -974,7 +1003,7 @@ mod tests {
             barrier_b.wait(); // wait for A
             let recipe = new_recipe();
             let err = recipe
-                .lock_file()
+                .lock_file(IfHeld::Fail)
                 .expect_err("second thread should be blocked by in‑process mutex");
 
             assert!(

@@ -43,7 +43,7 @@
 //!
 //! * The underlying recipe enforces **cross-process** and **cross-thread**
 //!   exclusivity, so multiple invocations are safe – one that finds the cache
-//!   directory locked fails instead of clobbering it.
+//!   directory locked waits, then uses what the other one installed.
 //!
 //! # Caching layout
 //!
@@ -191,7 +191,8 @@ impl LmcppToolChain {
     pub const CUDA_ARG: &str = "-DGGML_CUDA=ON";
     /// Build *or* install (depending on [`self.mode`](LmcppToolChain::mode)) and
     /// return a rich [`LmcppToolchainOutcome`] with timing, status and
-    /// binary path.
+    /// binary path.  Waits while another process or thread installs the same
+    /// version.
     pub fn run(&self) -> LmcppResult<LmcppToolchainOutcome> {
         if let Some(custom_bin_path) = &self.custom_bin_path {
             return self.validate_custom_bin_path(custom_bin_path);

@@ -68,21 +68,25 @@ impl ValidDir {
         Ok(Self(canonical))
     }
 
-    /// **Delete** the directory (recursively) *and recreate it empty*.
+    /// **Delete** everything in the directory, or create it if it is missing.
     ///
     /// Handy for “scratch” folders that must start from a clean slate at
     /// program start‑up or before a test case.
     pub fn reset(&self) -> LmcppResult<()> {
-        match std::fs::remove_dir_all(&self.0) {
-            Ok(_) => (),                                              // removed
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), // already gone – fine
-            Err(e) => {
-                return Err(LmcppError::file_system("reset dir", &self.0, e));
+        // The directory itself stays: another program may be checking it right now.
+        let empty = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&self.0)?;
+            for entry in std::fs::read_dir(&self.0)?.collect::<std::io::Result<Vec<_>>>()? {
+                let path = entry.path();
+                if path.is_dir() {
+                    std::fs::remove_dir_all(path)?;
+                } else {
+                    std::fs::remove_file(path)?;
+                }
             }
-        }
-        std::fs::create_dir_all(&self.0)
-            .map_err(|e| LmcppError::file_system("recreate dir", &self.0, e))?;
-        Ok(())
+            Ok(())
+        };
+        empty().map_err(|e| LmcppError::file_system("reset dir", &self.0, e))
     }
 
     /// Permanently remove the directory and *do not* recreate it.
