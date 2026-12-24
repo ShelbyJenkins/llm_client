@@ -126,13 +126,6 @@ pub struct ServerArgs {
     pub slot_save_path: Option<AbsolutePath>,
 
     // ───────────────────── Logging & verbosity ─────────────────────
-    /// Completely disable logging. No log output will be produced (either to console
-    /// or file) when this flag is set.  
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    #[builder(default)]
-    #[arg(flag = "--log-disable")]
-    pub log_disable: bool,
-
     /// Path to a log file. If set, log messages will be written to this file. (If not
     /// set, logs are output to standard error or as configured).  
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -145,6 +138,13 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--log-colors")]
     pub log_colors: Option<OnOffAuto>,
+    // Passed after the two options above, because they turn the log on again.
+    /// Completely disable logging. No log output will be produced (either to console
+    /// or file) when this flag is set.  
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--log-disable")]
+    pub log_disable: bool,
 
     /// Shorthand for maximum verbosity logging. Using `-v` (or `--verbose`) will
     /// set the log verbosity to the highest level, causing all debug and trace
