@@ -1,8 +1,8 @@
 //! OpenAI‑compatible endpoints for **`LmcppServer`**
 //!
 //! This module exposes **thin, untyped** helpers that forward directly to
-//! llama.cpp’s OpenAI‑style HTTP surface (`/v1/*`).  Each helper takes and
-//! returns a `serde_json::Value`, giving callers full freedom to build requests
+//! llama.cpp’s OpenAI‑style HTTP surface (`/v1/*`).  Most helpers take and
+//! return a `serde_json::Value`, giving callers full freedom to build requests
 //! with `serde_json::json!`, `serde_json::from_str`, or any other JSON API.
 //! The transport layer itself still works with raw bytes; JSON
 //! (de)serialisation happens only at the edge.
@@ -21,12 +21,10 @@
 //! the number of tokens in the request, `open_ai_v1_audio_speech` a sound file. The three
 //! chat calls also exist for the Responses format, as `open_ai_v1_responses*`.
 //!
-//! Internally, everything funnels through the private
+//! Internally, the calls here that return a single `serde_json::Value` go through the private
 //! `LmcppServer::openai_json` helper.  That function selects `GET` or `POST`,
 //! attaches the JSON body (if any), and delegates to the lower‑level
-//! `ServerClientExt` shims.  When we eventually migrate to fully‑typed
-//! request/response structs, only `openai_json` will need to change—no
-//! transport code will be touched.
+//! `ServerClientExt` shims.
 //!
 //! ### Call Flow
 //!
@@ -48,7 +46,7 @@
 //! ### Caveats
 //!
 //! * The wrapper performs **no schema validation**; malformed requests are
-//!   forwarded as‑is and the server’s error response is returned verbatim.
+//!   forwarded as‑is and the server’s error message is returned verbatim.
 
 use serde_json::Value;
 
@@ -63,7 +61,7 @@ impl LmcppServer {
     ///
     /// * `method` – "GET" or "POST" (others are unreachable).
     /// * `path`   – Endpoint starting with a leading slash, e.g. "/v1/models".
-    /// * `body`   – `None` for GET or empty‑body POST, otherwise the JSON payload.
+    /// * `body`   – `None` for GET or a POST of `null`, otherwise the JSON payload.
     fn openai_json(
         &self,
         method: &'static str,
@@ -153,7 +151,7 @@ impl LmcppServer {
     }
 
     /// POST `/v1/audio/speech` – speaks a text, returns the bytes of a WAV file unless the
-    /// body asks for raw `pcm`
+    /// body asks for raw `pcm` or `pcm16`
     pub fn open_ai_v1_audio_speech(&self, body: &Value) -> LmcppResult<Vec<u8>> {
         let sound = self
             .client
@@ -235,7 +233,7 @@ mod tests {
         let server = LmcppServerLauncher::builder()
             .server_args(
                 ServerArgs::builder()
-                    .pooling(Pooling::Cls) // Requires pooling to be set when loading?
+                    .pooling(Pooling::Cls)
                     .embeddings_only(true)
                     .default_model()?
                     .build(),

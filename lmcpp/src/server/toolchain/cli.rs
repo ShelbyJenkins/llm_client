@@ -1,10 +1,10 @@
 use crate::server::toolchain::builder::{ComputeBackendConfig, LmcppBuildInstallMode};
 
-/// Options that uniquely identify *one* variant of the tool‑chain.
-/// Re‑used (`flatten`ed) by every sub‑command so there is no duplication.
+// Options that uniquely identify *one* variant of the tool‑chain.
+// Re‑used (`flatten`ed) by every sub‑command so there is no duplication.
 #[derive(Debug, clap::Args)]
 pub struct RecipeSpec {
-    /// Git tag or commit to fetch; falls back to library default.
+    /// Git tag to fetch; falls back to library default.
     #[arg(long)]
     pub repo_tag: Option<String>,
 

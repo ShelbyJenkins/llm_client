@@ -11,7 +11,7 @@
 //! * **Build‑install mode** – `InstallOnly` or `BuildOnly`
 //!
 //! For every `(backend, mode)` pair we launch a server and validate it by invoking
-//! **every public inference endpoint** through `common::endpoints`.
+//! the completion, tokenize and detokenize endpoints through `common::endpoints`.
 
 use lmcpp::*;
 use serial_test::serial;

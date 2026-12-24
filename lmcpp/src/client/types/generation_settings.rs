@@ -95,7 +95,7 @@ pub struct GenerationSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n_ctx: Option<usize>,
 
-    // ── Other fields seen in the server payload but not documented in the API ──
+    // ── Other fields of the server payload ──
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_format: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -183,15 +183,15 @@ pub struct SamplingParams {
     // ──────────────────────── dynamic temperature ────────────────────────────
     /// Dynamic temperature range for sampling.
     ///
-    /// If set, the effective temperature will be randomly chosen for each token within ± this range of the base `temperature`. For example, if `temperature = 0.8` and `dynatemp_range = 0.1`, then the actual temperature for each token will be in [0.7, 0.9].
+    /// If set, the effective temperature of each token is chosen within ± this range of the base `temperature`, based on the entropy of its candidates. For example, if `temperature = 0.8` and `dynatemp_range = 0.1`, then the actual temperature for each token will be in [0.7, 0.9].
     /// Default: `0.0` (disabled, no dynamic variation in temperature).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynatemp_range: Option<f32>,
 
     /// Dynamic temperature exponent.
     ///
-    /// This exponent modifies the distribution from which dynamic temperatures are drawn (when `dynatemp_range` is used). It influences how biased the random temperature selection is towards the edges or center of the range.
-    /// Default: `1.0` (linear distribution).
+    /// This exponent is applied to the normalized entropy when `dynatemp_range` picks the temperature.
+    /// Default: `1.0` (linear).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynatemp_exponent: Option<f32>,
 
@@ -199,27 +199,27 @@ pub struct SamplingParams {
     /// Repetition penalty factor.
     ///
     /// When greater than `1.0`, the model will penalize tokens that have already appeared, reducing their likelihood (discouraging repetition). A value of `1.0` means no repetition penalty (disabled), and values below `1.0` would *increase* the likelihood of repeats (not commonly used).
-    /// Default: `1.1` (slightly discouraging repetition).
+    /// Default: `1.0` (disabled).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repeat_penalty: Option<f32>,
 
     /// Last-N repetition penalty context length.
     ///
-    /// Only the last `repeat_last_n` tokens are considered when applying the repetition penalty. For example, if set to 64, the model will look at the 64 most recent tokens to penalize repeats. If set to `0`, repetition penalty is disabled entirely. If set to `-1`, the model's full context window is used.
+    /// Only the last `repeat_last_n` tokens are considered when applying the repetition penalty. For example, if set to 64, the model will look at the 64 most recent tokens to penalize repeats. If set to `0`, repetition penalty is disabled entirely.
     /// Default: `64`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repeat_last_n: Option<i64>,
 
     /// Presence penalty (OpenAI-style).
     ///
-    /// A positive presence penalty reduces the probability of any token that has already appeared in the text, regardless of frequency. It encourages the model to talk about new topics.
+    /// A positive presence penalty reduces the probability of any token that appears in the last `repeat_last_n` tokens, regardless of frequency. It encourages the model to talk about new topics.
     /// Default: `0.0` (no presence penalty).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presence_penalty: Option<f32>,
 
     /// Frequency penalty (OpenAI-style).
     ///
-    /// A positive frequency penalty reduces the probability of tokens in proportion to how often they have already appeared in the text. This helps prevent the model from repeating the same token frequently.
+    /// A positive frequency penalty reduces the probability of tokens in proportion to how often they appear in the last `repeat_last_n` tokens. This helps prevent the model from repeating the same token frequently.
     /// Default: `0.0` (no frequency penalty).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frequency_penalty: Option<f32>,
@@ -248,30 +248,30 @@ pub struct SamplingParams {
 
     /// DRY penalty window (last-N tokens to consider for repetition).
     ///
-    /// Determines how far back the model looks for repeated sequences when applying the DRY penalty. A value of `-1` means the entire context is considered. `0` disables DRY repetition checking entirely.
-    /// Default: `-1` (use the full context for detecting repeats).
+    /// Determines how far back the model looks for repeated sequences when applying the DRY penalty. `0` disables DRY repetition checking entirely.
+    /// Default: `64`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dry_penalty_last_n: Option<i64>,
 
     /// Sequence breakers for DRY sampling.
     ///
-    /// A list of strings that, when encountered, will break the sequence for the purpose of DRY repetition detection. In other words, sequences separated by any of these "breakers" are not considered continuous for repetition penalty. By the breakers are newline (`"\n"`), colon (`":"`), double quote (`"\""`), and asterisk (`"*"`), which helps reset repetition at sentence or list boundaries, etc.
-    /// Providing a custom list will replace the defaults. You can also specify `["none"]` to indicate that no sequence breakers should be used at all.
+    /// A list of strings that, when encountered, will break the sequence for the purpose of DRY repetition detection. In other words, sequences separated by any of these "breakers" are not considered continuous for repetition penalty. By default the breakers are newline (`"\n"`), colon (`":"`), double quote (`"\""`), and asterisk (`"*"`), which helps reset repetition at sentence or list boundaries, etc.
+    /// Providing a custom list will replace the defaults.
     /// Default: `["\n", ":", "\"", "*"]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dry_sequence_breakers: Option<Vec<String>>,
 
     // ──────────────────────────── XTC sampling ───────────────────────────────
-    /// XTC (eXtreme Token Compression) removal probability.
+    /// XTC (Exclude Top Choices) removal probability.
     ///
-    /// XTC sampling randomly removes low-probability tokens to potentially improve generation quality. This setting is the probability of applying the removal at each step. For example, `0.1` means a 10% chance that low-probability tokens (below the threshold) will be removed from consideration at each token generation step.
+    /// XTC sampling randomly removes the most probable tokens to potentially improve generation quality. This setting is the probability of applying the removal at each step. For example, `0.1` means a 10% chance that they are removed from consideration at each token generation step.
     /// Default: `0.0` (XTC disabled).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xtc_probability: Option<f32>,
 
     /// XTC removal probability threshold.
     ///
-    /// If XTC is active (see `xtc_probability`), this value is the minimum probability a token must have to *avoid* being removed. Tokens with probability below this threshold are candidates for removal when the XTC mechanism triggers.
+    /// If XTC is active (see `xtc_probability`), tokens with at least this probability are removed when XTC triggers, except the least probable of them.
     /// **Note:** If `xtc_threshold` is above `0.5`, XTC will effectively be disabled (since the threshold would be too high to remove any token in practice).
     /// Default: `0.1`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -279,6 +279,7 @@ pub struct SamplingParams {
 
     // ────────────────────────── adaptive-p sampling ──────────────────────────
     /// Prefer tokens whose probability is close to this value, from 0 to 1 (default: off).
+    /// Needs [`Sampler::AdaptiveP`] in `samplers`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adaptive_target: Option<f32>,
 
@@ -318,7 +319,7 @@ pub struct SamplingParams {
     /// - A positive bias increases the token's probability (e.g. `1.0` adds a moderate boost, while `100` would make a token nearly guaranteed to be selected if possible).
     /// - A negative bias decreases the token's probability (e.g. `-1.0` makes it less likely, and a very large negative like `-100` can effectively ban the token).
     /// - You can also use a boolean `false` as the bias to explicitly forbid a token (equivalent to a very large negative bias).
-    /// **Examples:** `[[15043, 1.0]]` might increase the likelihood of the token with ID 15043 (which could be the word "Hello"), whereas `[[15043, false]]` would prevent that token from ever being generated. You can target sequences by providing text: e.g. `[["Hello, World!", -0.5]]` will reduce the likelihood of the exact sequence "Hello, World!" (by applying a penalty to each token in that sequence), similar to a specialized presence penalty for that phrase.
+    /// **Examples:** `[[15043, 1.0]]` might increase the likelihood of the token with ID 15043 (which could be the word "Hello"), whereas `[[15043, false]]` would prevent that token from ever being generated. You can target sequences by providing text: e.g. `[["Hello, World!", -0.5]]` will reduce the likelihood of each token of "Hello, World!", wherever it appears.
     /// Default: `[]` (no bias adjustments; all tokens are considered with their default probabilities).
     #[serde(
         default,
@@ -330,15 +331,14 @@ pub struct SamplingParams {
     /// Return top-N token probabilities with each generated token.
     ///
     /// If set to a value > 0, the response will include an array of the top N tokens (and their probabilities or log-probs) for each step of generation, in addition to the generated text. For example, if `n_probs = 5`, for each token generated the model will output the top 5 candidate tokens it considered and their probabilities at that step.
-    /// *Note:* When `temperature < 0` (greedy sampling) or other samplers are in effect, these probabilities are still computed from the raw model logits via a softmax, ignoring the filtering of those samplers.
+    /// *Note:* Without `post_sampling_probs`, these are computed from the raw model logits via a softmax, ignoring what the samplers filter out.
     /// Default: `0` (no probability info returned).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n_probs: Option<u32>,
 
     /// Ensure samplers keep a minimum number of tokens.
     ///
-    /// If > 0, this guarantees that each sampler in the chain will always leave at least this many token options. For instance, setting `min_keep = 1` ensures no sampler ever eliminates all tokens; setting `min_keep = 5` ensures at least 5 tokens remain possible after each sampling stage.
-    /// This can help avoid situations where aggressive sampling filters (like very low top_p combined with top_k) might remove all candidates.
+    /// If > 0, the `top_p`, `min_p`, `typical_p` and XTC samplers each leave at least this many token options.
     /// Default: `0` (no minimum enforced beyond each sampler's own threshold).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_keep: Option<u32>,
@@ -390,9 +390,9 @@ impl SamplingParams {
 
 /// Custom sampler ordering for generation.
 ///
-/// By the model applies samplers in a specific chain (penalties, then dry run, top-K, typical-P, top-P, min-P, XTC, temperature). This field allows you to override that order or choose a subset of samplers. Provide an array of sampler names in the exact order you want them applied.
+/// By default the model applies samplers in a specific chain (penalties, then DRY, top-n-sigma, top-K, typical-P, top-P, min-P, XTC, temperature). [`SamplingParams::samplers`] allows you to override that order or choose a subset of samplers. Provide an array of sampler names in the order you want them applied (`adaptive_p` always comes last).
 /// Available sampler names include: `"dry"`, `"top_k"`, `"typ_p"`, `"top_p"`, `"min_p"`, `"xtc"`, `"temperature"`, `"top_n_sigma"`, `"adaptive_p"`, `"infill"`, and `"penalties"` (which covers repeat and presence/frequency penalties). If a sampler name is omitted from the list, that sampling method will not be used. If a name appears multiple times, that sampler will be applied multiple times in sequence.
-/// Default order (using all samplers) is: `["dry", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"]`.
+/// Default order is: `["penalties", "dry", "top_n_sigma", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sampler {
@@ -435,7 +435,7 @@ impl std::fmt::Display for Sampler {
 /// Pooling strategy for embedding vectors. Applicable if `embeddings_only` mode
 /// is used. Options: `"none"` (no pooling, possibly return per-token embeddings),
 /// `"mean"` (average all token embeddings), `"cls"` (use the first token's embedding,
-/// e.g., [CLS] token), `"last"` (use the last token's embedding), `"rank"` (use a
+/// e.g., \[CLS\] token), `"last"` (use the last token's embedding), `"rank"` (use a
 /// specialized pooling for reranker models).  
 ///
 /// *The lowercase Serde mapping means `"None"` serializes as `"none"`*,

@@ -22,9 +22,8 @@ use crate::{
 ///
 /// 1. **Builds / validates** a `llama‑server` binary through [`LmcppToolChain`].  
 /// 2. **Picks the Unix socket**: `host`, or a new one in the temp directory.  
-/// 3. **Spawns or attaches** to the process and blocks until the model
-///    reaches the `RunningModel` state, mirroring the server’s internal
-///    state‑machine (`Loading` → `RunningModel` → `ErrorOrOffline`).
+/// 3. **Spawns** the process and blocks until the model
+///    reaches the `RunningModel` state.
 ///
 /// ### Deterministic budgets
 /// * **`LoadBudget`**     – max time to map weights & build a KV‑cache.  
@@ -47,7 +46,7 @@ pub struct LmcppServerLauncher {
     #[builder(default = LmcppToolChain::default())]
     pub toolchain: LmcppToolChain,
 
-    /// Strongly‑typed CLI configuration forwarded verbatim to the server
+    /// Strongly‑typed CLI configuration forwarded to the server
     /// process (e.g. `model`, `host`).
     pub server_args: ServerArgs,
 
@@ -71,7 +70,7 @@ impl<S> LmcppServerLauncherBuilder<S>
 where
     S: lmcpp_server_launcher_builder::IsComplete,
 {
-    /// Compile (or reuse) the binary, spawn / attach,
+    /// Compile (or reuse) the binary, spawn the server,
     /// and block until the model is healthy.  
     /// Returns a fully‑initialised [`LmcppServer`] handle.
     pub fn load(self) -> LmcppResult<LmcppServer> {
@@ -80,7 +79,7 @@ where
 }
 
 impl LmcppServerLauncher {
-    /// Compile (or reuse) the binary, spawn / attach,
+    /// Compile (or reuse) the binary, spawn the server,
     /// and block until the model is healthy.  
     /// Returns a fully‑initialised [`LmcppServer`] handle.
     pub fn load(&self) -> LmcppResult<LmcppServer> {

@@ -1,9 +1,9 @@
 //! Server IPC – Unix Domain Socket (UDS) client
 //! ============================================
 //!
-//! A tiny **HTTP-over-UDS** client used by the integration tests of this crate.
+//! A tiny **HTTP-over-UDS** client for the server.
 //! It transparently handles platform differences (`UnixStream` vs `TcpStream` on
-//! Windows named pipes), opens a connection for each call, enforces read /
+//! Windows), opens a connection for each call, enforces read /
 //! write time-outs, and understands the subset of HTTP it needs
 //! (fixed-length, `chunked`, and `204/304` empty responses).
 //!
@@ -41,20 +41,20 @@ type IpcStream = TcpStream;
 const JSON: &str = "application/json";
 const CRLF: &str = "\r\n";
 const NL: &str = "\n";
-const UDS_MAX: usize = 91; //  108 incl. NUL byte,  104 on Solaris, 92 on macOS
+const UDS_MAX: usize = 91; //  108 incl. NUL byte,  104 on macOS
 
 /// High-level HTTP client that talks to a server process through a
-/// **temporary Unix-domain socket** (or Windows named pipe).
+/// **temporary Unix-domain socket**.
 ///
 /// The client:
 /// * opens a new connection for each call,
 /// * attaches read/write time-outs, see [`RequestTimeout`], and
-/// * limits response bodies to **16 MiB** as a defence-in-depth measure.
+/// * limits chunked and error response bodies to **16 MiB** as a defence-in-depth measure.
 #[derive(Debug)]
 pub struct UdsClient {
-    /// Absolute path of the freshly created, process-local socket.
+    /// Absolute path of the server's socket.
     base_url: PathBuf,
-    /// Default time-out applied to `get_raw` / `post_raw`.
+    /// Default time-out of a call.
     timeout: Duration,
     /// Identifier for the server derived from the executable name, schema, and UUID.
     pid_id: String,
@@ -191,7 +191,7 @@ impl UdsClient {
             .and_then(|s| s.parse().ok())
             .unwrap_or(500); // default to 500 if parsing fails
 
-        // Surfaces protocol desynchronisation early instead of silently treating the response as a 500.
+        // Surfaces a status code outside of HTTP's range.
         debug_assert!((100..=599).contains(&status));
 
         // Scan headers we care about (Content-Length and Transfer-Encoding).
@@ -227,7 +227,6 @@ impl UdsClient {
     }
 
     /// Core request/response state machine.  
-    /// See source for exhaustive inline assertions.
     fn send_inner(
         stream: IpcStream,
         verb: &'static str,
@@ -263,7 +262,6 @@ impl UdsClient {
         // Otherwise fall back to the capped, chunk-aware reader.
         let body_buf = Self::read_body(&mut reader, chunked, content_len)?;
 
-        // Parse the JSON into the caller’s requested type.
         Ok(body_buf)
     }
 
@@ -314,7 +312,7 @@ impl UdsClient {
     }
 
     /// Takes `host` or picks a unique socket path in the system temp directory, and
-    /// *pre-binds* it to ensure no competitor grabs it first. A `host` that already
+    /// *pre-binds* it to check that nothing holds it. A `host` that already
     /// exists is an error: the file may belong to someone else.
     fn next_free_id(
         executable_name: &str,
@@ -350,7 +348,7 @@ impl UdsClient {
                 }
             };
 
-            // skip if path would overflow the platform limit
+            // fail if the path would overflow the platform limit
             if path.as_os_str().len() > UDS_MAX {
                 return Err(ClientError::Setup {
                     reason: format!(
@@ -418,7 +416,7 @@ impl UdsClient {
             "connect_stream: received an invalid raw fd"
         );
 
-        // SAFETY: we own the fd; into_raw_fd would leak
+        // SAFETY: we own the fd, and into_raw_fd hands it to the stream
         Ok(unsafe { UnixStream::from_raw_fd(sock.into_raw_fd()) })
     }
 

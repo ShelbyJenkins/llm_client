@@ -185,7 +185,7 @@ fn fetch_with_ureq(url: &str, dest: &Path, tries: u8) -> LmcppResult<()> {
             }
         }
 
-        // back-off: 1 s, 2 s, 4 s, capped at 8 s afterwards
+        // back-off: 2 s, 4 s, capped at 8 s afterwards
         if attempt < tries {
             std::thread::sleep(std::time::Duration::from_secs(1 << attempt.min(3)));
         }
@@ -210,7 +210,7 @@ mod tests {
     use super::*;
 
     // ──────────────────────────────────────────────────────────────────────────
-    // helpers – kept inline to obey “no extra functions” guideline
+    // helpers
     // ──────────────────────────────────────────────────────────────────────────
     fn tiny_zip(path: &std::path::Path) {
         let file = std::fs::File::create(path).unwrap();

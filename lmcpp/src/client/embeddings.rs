@@ -15,7 +15,7 @@ impl LmcppServer {
         request: A,
     ) -> LmcppResult<EmbeddingResponse> {
         request.with_request(|req| {
-            // `self.post` → Result<EmbeddingsResponse, ClientError>
+            // `self.client.post` → Result<EmbeddingsResponse, ClientError>
             let embds: EmbeddingsResponse = self.client.post("/embedding", req)?;
 
             let [item]: [EmbeddingResponse; 1] =
@@ -48,7 +48,7 @@ impl LmcppServer {
 }
 
 /// Request body for **`POST /embedding`** (single) *and*
-/// **`POST /embeddings`** (batch).#[derive(Debug, Serialize, Deserialize, Builder)]
+/// **`POST /embeddings`** (batch).
 #[derive(Builder, Debug, Clone, Serialize, Deserialize)]
 #[builder(derive(Debug, Clone), finish_fn(vis = "", name = build_internal))]
 pub struct EmbeddingsRequest {
@@ -63,7 +63,7 @@ pub struct EmbeddingsRequest {
 
 impl<S: embeddings_request_builder::IsComplete> EmbeddingsRequestBuilder<S> {
     pub fn build(self) -> LmcppResult<EmbeddingsRequest> {
-        // Delegate to `build_internal()` to get the instance of user.
+        // Delegate to `build_internal()` to get the request.
         let req = self.build_internal();
 
         match req.input {
@@ -188,7 +188,7 @@ where
     where
         F: FnOnce(&EmbeddingsRequest) -> LmcppResult<R>,
     {
-        let req = self.build()?; // ← may return a `crate::Error`
+        let req = self.build()?; // ← may return an `LmcppError`
         f(&req)
     }
 }

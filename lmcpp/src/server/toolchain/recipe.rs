@@ -4,7 +4,7 @@
 //! This module holds the *state machine* that actually **builds**, **downloads**,
 //! **fingerprints**, and **publishes** a `llama-server` executable.  It is a
 //! **private implementation detail** – everything here is consumed by
-//! `toolchain.rs`, never by end-users.
+//! `builder.rs`, never by end-users.
 //!
 //! # Responsibilities
 //!
@@ -17,27 +17,27 @@
 //!      to allow atomic moves.
 //!
 //! 2. **Exclusive access**  
-//!    * Guards the entire tree with **two* layers of locking:  
+//!    * Guards each `<version>` directory with **two** layers of locking:  
 //!       • an *in-process* `Mutex` (one per path, leaked for `'static`)  
 //!       • a *cross-process* advisory `flock` on `"<version>.lock"`  
 //!    The helper `lock_file` returns **both** guards to the caller, guaranteeing
 //!    that no competing thread or process can corrupt an ongoing build/install.
 //!
 //! 3. **Build / install pipelines**  
-//!    * [`build_from_source`]: CMake checkout → configure → build.  
-//!    * [`install_prebuilt`]: download an official zip and unzip it.  
+//!    * `build_from_source`: source download → CMake configure → build.  
+//!    * `install_prebuilt`: download an official archive and extract it.  
 //!    Selection is driven by [`LmcppBuildInstallMode`]; *BuildOrInstall* will try
 //!    source first, then fall back to binaries.
 //!
 //! 4. **Fingerprinting & drift detection**  
-//!    * Persists [`LmcppToolchainState`] via `confy` (one TOML per
-//!      `repo_tag × backend × mode`) in the cache root.
-//!    * `fingerprint_matches` rejects stale binaries when the build args,
-//!      backend, or status no longer line up with the current request.
+//!    * Persists [`LmcppToolchainState`] via `confy` (one `state.toml` per
+//!      `repo_tag × backend`) in the `<version>` directory.
+//!    * `fingerprint_matches` rejects stale binaries when the build args
+//!      or status no longer line up with the current request.
 //!
 //! 5. **Failure handling & self-healing**  
 //!    * Tracks a *fail counter*; after `fail_limit` consecutive errors the
-//!      entire `<version>` directory is purged and the next invocation starts
+//!      `working_dir` and `bin` directories are purged and the next invocation starts
 //!      from scratch.
 //!
 //! 6. **Finalisation**  
@@ -57,9 +57,8 @@
 //!
 //! # Error strategy
 //!
-//! All public helpers return `Result<T>` with rich context via
-//! `anyhow::Context`.  The outer caller (the builder in `toolchain.rs`) decides
-//! whether to propagate or recover.
+//! All public helpers return `LmcppResult<T>`.  The outer caller
+//! (`LmcppToolChain`) decides whether to propagate or recover.
 //!
 //! **Never** import this module directly from application code; rely on
 //! `LmcppToolChain` instead.
@@ -712,13 +711,13 @@ mod tests {
             let override_root = Some(ValidDir::new(root).unwrap());
 
             let chain = LmcppRecipe::new(
-                "dummy_project",                   // project
-                &override_root,                    // override_root
-                fail_limit,                        // fail‑limit
-                "v0",                              // repo_tag
-                &ComputeBackendConfig::Cpu,        // backend = CPU
-                &LmcppBuildInstallMode::BuildOnly, // any build‑only mode will hit CMake early
-                &ArgSet::default(),                // no build‑args
+                "dummy_project",            // project
+                &override_root,             // override_root
+                fail_limit,                 // fail‑limit
+                "v0",                       // repo_tag
+                &ComputeBackendConfig::Cpu, // backend = CPU
+                &LmcppBuildInstallMode::BuildOnly,
+                &ArgSet::default(), // no build‑args
             )
             .unwrap();
 
@@ -758,7 +757,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
 
-        // fail‑limit == 1   →  second failure must purge directories
+        // fail‑limit == 1   →  every failure purges the directories
         let mut recipe = DummyRecipe::new(root, /*fail_limit=*/ 1);
 
         /* 1️⃣  First run — fails but *also* resets right away
@@ -960,7 +959,7 @@ mod tests {
         /* Thread A – acquires the lock and holds it briefly */
         let barrier_a = barrier.clone();
         let handle_a = std::thread::spawn({
-            let new_recipe = new_recipe.clone(); // closure is `Fn`, therefore `Clone`
+            let new_recipe = new_recipe.clone(); // only captures an `Arc`, therefore `Clone`
             move || {
                 let recipe = new_recipe();
                 let _guard = recipe.lock_file().unwrap(); // owns both guards

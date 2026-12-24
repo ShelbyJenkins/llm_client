@@ -9,7 +9,7 @@ use super::generation_settings::*;
 #[builder(on(String, into))]
 #[builder(derive(Debug, Clone), state_mod(vis = "pub"))]
 pub struct CompletionRequest {
-    /// The input prompt for text generation. This can be a string of text or a sequence of token IDs (or a mixed list of both).
+    /// The input prompt for text generation. This can be a string of text, a sequence of token IDs or text with media.
     ///
     /// If `cache_prompt` is enabled and this prompt has a common prefix with the previous request, the shared prefix can be reused from the cache (avoiding re-processing it).
     /// A beginning-of-stream token will be inserted automatically at the start of the prompt if required by the model (when the prompt is text and the model's tokenizer metadata indicates BOS is needed).
@@ -31,28 +31,28 @@ pub struct CompletionRequest {
     /// { "items": { "type": "string" }, "minItems": 10, "maxItems": 100 }
     /// ```
     /// would constrain the output to a JSON array of strings with length between 10 and 100. An empty schema `{}` will allow any JSON object.
-    /// *Note:* If your schema uses external `$ref`s, you may need to convert it to grammar format (see `json_schema_to_grammar.py` in the llama.cpp repository).
+    /// *Note:* External `$ref`s are not supported.
     /// Default: None (no JSON schema constraint).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub json_schema: Option<serde_json::Value>,
 
     /// The maximum number of tokens to generate in this completion.
     ///
-    /// **Note:** The model may generate a few more tokens than this limit if the last token is a multibyte character. If set to `0`, no new tokens will be generated at all (the request will only evaluate the prompt into the cache). A special value of `-1` is treated as "infinite" (no specific limit).
-    /// Default: `-1` (no fixed limit on generation length).
+    /// **Note:** If set to `0`, the prompt is evaluated into the cache and one token is still generated.
+    /// Default: the server's `n_predict`, which is `-1` (no limit) unless set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n_predict: Option<u64>,
 
     /// Specify the minimum indent (number of leading whitespace characters) for each new line in the generated text.
     ///
-    /// This is useful for code completion tasks to ensure the model continues with the correct indentation level.
-    /// Default: `0` (no forced indentation).
+    /// Generation stops at a new line that is indented less, and that line is cut off. This is useful for code completion tasks.
+    /// Default: `0` (off).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n_indent: Option<u32>,
 
     /// Specify the number of tokens from the prompt to retain in the context when the context window is exceeded.
     ///
-    /// If the prompt plus generated tokens would exceed the model's context length, older tokens will be dropped. This parameter sets how many initial prompt tokens to keep (excluding any BOS token) rather than dropping the entire prompt.
+    /// If the prompt plus generated tokens would exceed the context length, the server drops older tokens if it runs with `context_shift`, and stops otherwise. This parameter sets how many initial prompt tokens are never dropped (excluding any BOS token).
     /// By default this is `0`, meaning no prompt tokens are kept (the prompt can be entirely discarded if needed). Use `-1` to keep all prompt tokens regardless of length.
     /// Default: `0`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,7 +81,7 @@ pub struct CompletionRequest {
 
     /// Maximum generation time in milliseconds.
     ///
-    /// If set to a value > 0, the generation phase (after prompt processing) will be limited to approximately this amount of time. Once at least one newline character has been generated and the time limit is exceeded, the generation will stop as if a stop condition were met. This is useful for limiting how long the model can continue, for instance in real-time applications or fill-in-the-middle tasks to prevent it from rambling indefinitely.
+    /// If set to a value > 0, the generation phase (after prompt processing) will be limited to approximately this amount of time. Once the time limit is exceeded, the generation will stop at the next newline, as if a stop condition were met. This is useful for limiting how long the model can continue, for instance in real-time applications or fill-in-the-middle tasks to prevent it from rambling indefinitely.
     /// Default: `0` (no time limit).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub t_max_predict_ms: Option<u64>,
@@ -120,9 +120,8 @@ pub struct CompletionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preserved_tokens: Option<Vec<String>>,
 
-    /// Include per-token timing information in the response.
+    /// Include timing information in every piece of a stream.
     ///
-    /// If true, the server will report how long it took to process the prompt and to generate each token (tokens per second, etc.) in the response. This is useful for debugging or monitoring performance, as each response can include detailed timing breakdowns.
     /// Default: `false`.
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
@@ -143,7 +142,7 @@ pub struct CompletionRequest {
 
     /// A list of specific fields to include in the response JSON.
     ///
-    /// By default, the server returns a standard set of fields (e.g. `content`, `tokens`, `stop_reason`, etc.). Using `response_fields`, you can request only certain fields or additional fields that are normally omitted. For example:
+    /// By default, the server returns a standard set of fields (e.g. `content`, `tokens`, `stop_type`, etc.). Using `response_fields`, you can request only certain fields. For example:
     /// ```json
     /// "response_fields": ["content", "generation_settings/n_predict"]
     /// ```
@@ -160,14 +159,13 @@ pub struct CompletionRequest {
     /// Provide a list of LoRA adapter configurations, each with an `id` (referring to a loaded LoRA by its index or identifier) and a `scale` (the strength with which to apply that adapter). This allows modifying the base model's behavior on-the-fly if LoRAs are available.
     /// If a LoRA is not listed here, it will be assumed to have a scale of 0. Example usage: `[{ "id": 0, "scale": 0.5}, { "id": 1, "scale": 1.1 }]` would apply two LoRA adapters with specified scales.
     /// *Note:* Requests that use different sets of LoRA adapters will not be batchable together by the server (it may reduce throughput if each request has unique LoRA settings).
-    /// Default: None (no LoRA adapters applied, or all scales are 0).
+    /// Default: None, the server's scales. An empty list does the same.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lora: Option<Vec<LoraAdapter>>,
 
     /// All sampling‑related knobs (temperature, top‑k, penalties, etc.).
     ///
-    /// The fields of `SamplingParams` are *flattened* so the public JSON
-    /// schema and the builder API remain perfectly flat and backward‑compatible.
+    /// The fields of `SamplingParams` are *flattened* in the JSON.
     #[serde(flatten)]
     #[builder(default = SamplingParams::builder().build())]
     pub sampling: SamplingParams,
@@ -233,12 +231,12 @@ pub struct CompletionResponse {
     pub content: Option<String>,
 
     /// Raw generated token IDs corresponding to the completion.
-    /// Populated only while streaming or if `return_tokens` was true in the request (otherwise None).
+    /// Populated only while streaming or if `return_tokens` was true in the request (otherwise empty).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Vec<u64>>,
 
     /// Sequence index of this completion in a batch (if multiple completions were requested).
-    /// This is None for single-completion requests.
+    /// This is `0` for single-completion requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
 
@@ -252,12 +250,12 @@ pub struct CompletionResponse {
     pub id_slot: Option<usize>,
 
     /// **Streaming flag** – `true` once generation has stopped, only relevant in streaming mode.
-    /// In non-streaming usage this may remain None or false. (Not to be confused with the request's stopping criteria.)
+    /// In non-streaming usage this is always `true`. (Not to be confused with the request's stopping criteria.)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<bool>,
 
     /// Per-token log-probability data for the generated tokens.
-    /// Contains one entry per predicted token (length should equal the number of tokens generated).
+    /// Contains one entry per token, except for tokens that end inside a UTF-8 character and, without streaming, those of a stopping word.
     /// If `post_sampling_probs` was requested, probabilities are given instead of log probabilities.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completion_probabilities: Option<Vec<TokenProbability>>,
@@ -268,13 +266,12 @@ pub struct CompletionResponse {
     pub model: Option<String>,
 
     /// The prompt used for this request, after any preprocessing.
-    /// This may include inserted special tokens or formatting (e.g., BOS token or system prompt) as applied by the server.
+    /// This may include inserted special tokens or formatting (e.g., the BOS token) as applied by the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
 
     /// Generation parameters and settings that were used.
-    /// This includes all options (like `n_predict`, sampling settings, etc.) except the prompt itself.
-    /// *Note:* We keep this as a bundled `GenerationSettings` struct; its sub-fields are not expanded here.
+    /// This includes options like `n_predict` and the sampling settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_settings: Option<GenerationSettings>,
 
@@ -286,7 +283,7 @@ pub struct CompletionResponse {
     /// Indicates how/why the generation stopped. Possible values include:
     /// - `"none"`: Generation has not stopped (still in progress).
     /// - `"eos"`: Stopped upon encountering the end-of-sequence token.
-    /// - `"limit"`: Stopped because the maximum number of tokens (`n_predict`) was reached before an EOS or stop word.
+    /// - `"limit"`: Stopped by `n_predict`, the context size, `n_indent` or `t_max_predict_ms`.
     /// - `"word"`: Stopped upon encountering a user-provided stopping **word/sequence**.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_type: Option<String>,
@@ -296,18 +293,16 @@ pub struct CompletionResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopping_word: Option<String>,
 
-    /// Whether the last generated token was a newline (line break).
-    /// If true, the content ends with a newline character (which might be auto-appended by the model).
+    /// Whether any generated token held a newline (line break).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_new_line: Option<bool>,
 
-    /// Number of prompt tokens reused from a previous cache (prompt overlap).
-    /// This indicates how many tokens from the prompt were **not** re-evaluated because they were loaded from the model's KV cache (i.e., `n_past` optimization).
+    /// Number of prompt and generated tokens in the slot's cache after this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens_cached: Option<usize>,
 
-    /// Number of prompt tokens that were actually evaluated for this request.
-    /// This is essentially the prompt length minus any `tokens_cached`. It represents how many prompt tokens had to be processed by the model.
+    /// Number of tokens in the prompt.
+    /// This includes those reused from the cache.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens_evaluated: Option<usize>,
 
@@ -316,8 +311,8 @@ pub struct CompletionResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens_predicted: Option<usize>,
 
-    /// `true` if the context was truncated due to length limits.
-    /// If the sum of prompt tokens (`tokens_evaluated`) and generated tokens exceeded the model context `n_ctx`, the prompt was truncated and this flag is set.
+    /// `true` if the context ran out of space.
+    /// Old tokens were then dropped (with `context_shift`), or generation stopped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
 
@@ -372,8 +367,8 @@ pub struct TokenProbability {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_logprobs: Option<Vec<TopTokenProbability>>,
 
-    /// Top-N alternate tokens *before* sampling, with linear probabilities.
-    /// This is populated if `n_probs` > 0 and `post_sampling_probs` is true (same concept as `top_logprobs` but after conversion to probs).
+    /// Top-N alternate tokens *after* the sampling chain, with linear probabilities.
+    /// This is populated if `n_probs` > 0 and `post_sampling_probs` is true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_probs: Option<Vec<TopTokenProbability>>,
 }

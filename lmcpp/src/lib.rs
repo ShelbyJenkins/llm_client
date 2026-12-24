@@ -7,12 +7,12 @@
 //! - **Multiple Versions** – Each release tag and backend is cached separately, allowing you to install multiple versions of `llama.cpp`.
 //!
 //! ## Blazing Fast UDS
-//! - **UDS IPC** – Integrates with `llama-server`’s Unix-domain-socket client on Linux, macOS, and Windows.  
+//! - **UDS IPC** – Integrates with `llama-server`’s Unix-domain-socket support on Linux, macOS, and Windows.  
 //! - **Fast!** – Is it faster than HTTP? Yes. Is it *measurably* faster? Maybe.
 //!
 //! ## Fully Typed / Fully Documented
-//! - **Server Args** – *All* `llama-server` arguments implemented by [`ServerArgs`].  
-//! - **Endpoints** – Each endpoint has request and response types defined.
+//! - **Server Args** – `llama-server` arguments implemented by [`ServerArgs`].  
+//! - **Endpoints** – Typed requests and responses, or plain `serde_json::Value`, see the table below.
 //! - **Good Docs** – Every parameter was researched to improve upon the original `llama-server` documentation.
 //!
 //! ## CLI Tools
@@ -60,7 +60,7 @@
 //!       │         ↓
 //!       ├─→ LmcppServerLauncher   (spawns & monitors)
 //!       │         ↓
-//!       └─→ LmcppServer           (typed handle over UDS*)
+//!       └─→ LmcppServer           (typed handle over UDS)
 //!                 │
 //!                 ├─→ completion()       → text generation
 //!                 └─→ other endpoints    → stuff
@@ -74,7 +74,9 @@
 //! | `POST /completion`  | `completion()`          | [`CompletionRequest`]   | [`CompletionResponse`] |
 //! | `POST /completion`  | `completions()`         | [`CompletionRequest`]   | [`Vec<CompletionResponse>`] |
 //! | `POST /infill`      | `infill()`              | [`InfillRequest`]       | [`CompletionResponse`] |
+//! | `POST /embedding`   | `embedding()`           | [`EmbeddingsRequest`]   | [`EmbeddingResponse`]  |
 //! | `POST /embeddings`  | `embeddings()`          | [`EmbeddingsRequest`]   | [`EmbeddingsResponse`] |
+//! | `POST /rerank`      | `rerank()`              | [`RerankRequest`]       | [`RerankResponse`]     |
 //! | `POST /tokenize`    | `tokenize()`            | [`TokenizeRequest`]     | [`TokenizeResponse`]   |
 //! | `POST /detokenize`  | `detokenize()`          | [`DetokenizeRequest`]   | [`DetokenizeResponse`] |
 //! | `POST /apply-template` | `apply_template()`  | [`serde_json::Value`]   | `String`               |
@@ -85,9 +87,9 @@
 //! | `GET  /slots`       | `slots()`               | –                       | [`Slot`]               |
 //! | `POST /slots/{id}`  | `save_slot()`, `restore_slot()`, `erase_slot()` | – | [`SaveSlotResponse`], [`RestoreSlotResponse`], [`EraseSlotResponse`] |
 //! | *custom*            | `status()` ¹            | –                       | [`ServerStatus`]       |
-//! | *Open AI*           | `open_ai_v1_*()`        |   [`serde_json::Value`] | [`serde_json::Value`]  |
+//! | *Open AI*           | `open_ai_v1_*()`        | mostly [`serde_json::Value`] | mostly [`serde_json::Value`] |
 //! | `POST /v1/audio/transcriptions` | `open_ai_v1_audio_transcriptions()` | [`TranscriptionRequest`] | [`serde_json::Value`] |
-//! | *Anthropic*         | `anthropic_v1_*()`      | [`serde_json::Value`]   | [`serde_json::Value`]  |
+//! | *Anthropic*         | `anthropic_v1_*()`      | [`serde_json::Value`]   | mostly [`serde_json::Value`]  |
 //! | `POST /v1/systemone` | `v1_systemone()`       | [`serde_json::Value`]   | [`serde_json::Value`]  |
 //!
 //! ¹ Internal helper for server health.
@@ -101,7 +103,7 @@
 //! |------------|-----|------|-------|----------------------|
 //! | Linux x64  | ✅ | ✅ | –  | Pre-built + Source |
 //! | macOS ARM  | ✅ | –  | ✅ | Pre-built + Source |
-//! | macOS x64  | ✅ | –  | ✅ | Pre-built + Source |
+//! | macOS x64  | ✅ | –  | ✅ | Source |
 //! | Windows x64| ✅ | ✅ | –  | Pre-built + Source |
 //!
 //! ---

@@ -2,8 +2,8 @@
 //! ===========================================
 //!
 //! Thin, ergonomic command‑line wrapper around the `lmcpp` orchestration layer.
-//! Its job is to **locate or build** a `llama.cpp` server binary, **spawn or
-//! attach** to the process, and then **block until the model is healthy** – all
+//! Its job is to **locate or build** a `llama.cpp` server binary, **spawn**
+//! the process, and then **block until the model is healthy** – all
 //! from one command.  In addition it exposes a few convenience sub‑commands for
 //! everyday operations such as listing or terminating running servers.
 //!
@@ -18,8 +18,8 @@
 //! ```
 //!
 //! The binary is intentionally *stateless*: every invocation fully describes
-//! the desired outcome via flags and then exits when the underlying process
-//! stops (Ctrl‑C or budget exceeded).  See the item‑level documentation below
+//! the desired outcome via flags and then runs until Ctrl‑C, or fails if the
+//! model does not load within the budget.  See the item‑level documentation below
 //! for semantics of each flag.
 
 // cargo run --bin lmcpp-server-cli -- -m <path>

@@ -37,14 +37,11 @@ impl LmcppServer {
 /// # How the server uses these fields
 /// * The server wraps your values with the model’s special tokens:
 ///   ```text
-///   <FIM_PRE>{input_prefix}<FIM_SUF>{input_suffix}<FIM_MID>{prompt}
+///   <FIM_PRE>{input_prefix}{prompt}<FIM_SUF>{input_suffix}<FIM_MID>
 ///   ```
-///   and, when the model exposes repo-level tokens, it prepends each
-///   `input_extra` file inside a `<FIM_REP>` / `<FIM_FILE_SEP>` block.
-/// * Sampling knobs such as `temperature`, `top_k`, `n_predict`, etc. are
-///   accepted alongside this struct because the `/infill` route inherits
-///   _all_ `/completion` parameters. They are **omitted here** to keep the
-///   type focused on fields unique to infill.
+///   and puts the `input_extra` files in front, marked with `<FIM_REP>` / `<FIM_FILE_SEP>`
+///   tokens when the model has them.
+/// * All `/completion` parameters are accepted too, through `completion`.
 ///
 /// # Output
 /// [`LmcppServer::infill`] returns the whole insertion text in `content`,
@@ -54,8 +51,7 @@ impl LmcppServer {
 #[builder(derive(Debug, Clone))]
 pub struct InfillRequest {
     /// Everything that appears *before* the cursor.
-    /// Usually raw source-code text, but you can also pass a
-    /// token-ID string if your frontend encodes the prefix that way.
+    /// Usually raw source-code text.
     /// Required.
     pub input_prefix: String,
 
@@ -75,8 +71,7 @@ pub struct InfillRequest {
 
     /// All options available in the `CompletionRequest` struct.
     ///
-    /// The prompt text is inserted immediately after the
-    /// `<FIM_MID>` marker (i.e. after the gap to be filled).
+    /// The prompt text is appended to `input_prefix`, before the gap to be filled.
     /// Use this to nudge style or give instructions; leave it out for
     /// a plain “fill the gap” request. Tokens and media are an error.
     /// Optional.

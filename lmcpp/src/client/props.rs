@@ -22,19 +22,19 @@ pub struct PropsResponse {
     // ── Model / prompt metadata ──────────────────────────────────────────────
     /// Beginning-of-stream (BOS) token extracted from GGUF metadata.
     /// Useful when constructing raw prompts manually.  
-    /// Absent on very old model files that don’t declare a BOS token.
+    /// Empty if the model has no BOS token.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bos_token: Option<String>,
 
     /// Raw chat-prompt template string (Jinja-2 style) shipped with the model,
     /// or provided via `--chat-template`.  
-    /// Empty / None for models that are *not* chat-tuned.
+    /// ChatML if there is neither.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_template: Option<String>,
 
     // ── Server / build information ───────────────────────────────────────────
     /// Build identifier of the running llama.cpp binary
-    /// (usually `b<build-nr>-<git-sha>` or `"unknown"` for unofficial builds).
+    /// (`b<build-nr>-<git-sha>`, or `b0-unknown` if built from sources without git).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_info: Option<String>,
 
@@ -44,7 +44,7 @@ pub struct PropsResponse {
     pub total_slots: Option<u32>,
 
     // ── Model location & modality info ───────────────────────────────────────
-    /// Absolute filesystem path to the loaded GGUF / GGML model.
+    /// Absolute filesystem path to the loaded GGUF model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_path: Option<PathBuf>,
 
@@ -62,9 +62,9 @@ pub struct PropsResponse {
     pub voices: Option<Vec<String>>,
 
     // ── Default generation parameters ───────────────────────────────────────
-    /// Struct holding the server’s **default** generation settings—
-    /// exactly the object you’d find echoed under `generation_settings`
-    /// in a `/completion` response when *no overrides* are supplied.
+    /// Struct holding the server’s **default** generation settings.
+    /// Apart from `n_ctx`, only the sampling ones follow the server’s arguments, and
+    /// `stop`, `grammar`, `logit_bias` and a few others are missing.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

@@ -1,7 +1,4 @@
 //! Shared helpers for the full‑stack integration‑test suite.
-//
-//  The helpers below avoid any `use` statements so they honour the project
-//  guideline “do not show imports unless requested”.
 #![allow(dead_code)]
 
 pub mod endpoints;
@@ -24,7 +21,7 @@ pub fn cuda_available() -> bool {
     false
 }
 
-/// Cartesian product of every legal `(backend, mode)` pair for the current host.
+/// Cartesian product of the host's backends with `BuildOnly` and `InstallOnly`.
 ///
 /// *   CPU is always available.<br>
 /// *   CUDA only when `cuda_available` is `true` on Linux/Windows.<br>
@@ -73,7 +70,7 @@ pub fn current_server_exe_name(pid: u32) -> String {
         .expect("launched server PID not present in /proc list");
 
     // `Process::name()` is already truncated to the kernel’s 15‑char limit
-    // on Linux and never exceeds that length on macOS / Windows either.
+    // on Linux.
     proc.name().to_string_lossy().into_owned()
 }
 

@@ -1,7 +1,7 @@
 //! Lmcpp Toolchain CLI — manage local builds of **llama.cpp**
 //! ==================================================
 //!
-//! A thin command-line wrapper around the `campion_toolchain` library that
+//! A thin command-line wrapper around the `lmcpp` library that
 //! **downloads, builds, validates, and removes** cached copies of *llama.cpp*
 //! for a chosen compute backend (CPU, CUDA, Metal, …).
 //!
@@ -12,7 +12,7 @@
 //! ```
 //!
 //! ## Quick start
-//! Install the latest CPU-only build into the default cache root:
+//! Build or install the library's default tag into the default cache root:
 //! ```bash
 //! cargo run --bin lmcpp-toolchain-cli -- install
 //! ```
@@ -25,28 +25,28 @@
 //! | **validate**      | Check that a cached build exists **and** matches the requested spec; prints a status report. |
 //! | **remove**        | Delete the cached files for the requested spec.                                              |
 //!
-//! (Add `--help` after any subcommand to see all flags.)
+//! (Add `--help` after any subcommand to see its flags.)
 //!
 //! ---
 //! ## Shared *recipe* flags
 //! | Flag &nbsp;(*repeatable?*)           | Default                | Purpose                                                     |
 //! |-------------------------------------|-------------------------|-------------------------------------------------------------|
-//! | `--repo-tag <TAG>`                  | library default         | Git tag or commit to check out.                             |
+//! | `--repo-tag <TAG>`                  | library default         | Git tag to check out.                                       |
 //! | `--backend <BACKEND>`               | `default`               | Target hardware: `cpu`, `cuda`, `cuda-if-available`, …      |
-//! | `--mode <MODE>`                     | `build-or-install`      | Choose build-from-source, install-only, or auto.            |
-//! | `--build-arg <FLAG>` *(repeatable)* | _(none)_                | Extra `-D…` CMake flags forwarded verbatim.                 |
+//! | `--mode <MODE>`                     | `build-or-install`      | `build-only`, `install-only`, or `build-or-install`.        |
+//! | `--build-args <FLAG>` *(repeatable)*| _(none)_                | Extra `-D…` CMake flags forwarded verbatim.                 |
 //!
 //! ## Global flags
 //! | Flag                 | Default path / value     | Purpose                                                   |
 //! |----------------------|---------------------------|-----------------------------------------------------------|
 //! | `--root <PATH>`      | platform data directory   | Override the cache / build root.                          |
-//! | `--project <NAME>`   | `campion_toolchain`       | Sub-directory name under the data dir.                    |
+//! | `--project <NAME>`   | `llama_cpp_toolchain`     | Sub-directory name under the data dir.                    |
 //!
 //! ---
 //! ## Examples
 //! *Build a tagged CUDA build into `/tmp/campion`:*
 //! ```bash
-//! lmcpp-toolchain-cli install --repo-tag v0.2.1 --backend cuda --root /tmp/campion
+//! lmcpp-toolchain-cli --root /tmp/campion install --repo-tag b13368 --backend cuda
 //! ```
 //!
 //! *Validate an existing Metal build:*
@@ -77,7 +77,7 @@ struct Cli {
     root: Option<std::path::PathBuf>,
 
     /// Project name used when resolving per‑user data directories
-    /// (defaults to “campion_toolchain”).
+    /// (defaults to “llama_cpp_toolchain”).
     #[arg(long)]
     project: Option<String>,
 

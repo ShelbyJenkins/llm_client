@@ -1,13 +1,12 @@
-//! Thin, *import-free* wrappers that exercise every public inference
-//! endpoint exposed by `LmcppServer`.
+//! Thin wrappers that exercise the completion, tokenize and detokenize
+//! endpoints of `LmcppServer`.
 //!
 //! They are intentionally lightweight: tiny prompts, single calls, and only
-//! basic sanity assertions so the suite runs in a few hundred ms even on
-//! low-core CI runners.
+//! basic sanity assertions.
 
 use lmcpp::*;
-/// Runs a happy-path request against every endpoint and returns early on the
-/// first error.
+/// Runs a happy-path request against the completion, tokenize and detokenize
+/// endpoints and returns early on the first error.
 ///
 /// ### Guarantees
 /// * No network or GPU is strictly required (CPU backend + local tiny model).

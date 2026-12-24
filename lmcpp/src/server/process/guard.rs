@@ -2,21 +2,19 @@
 //! ====================
 //!
 //! Launches and supervises a *single* instance of the inference‑server
-//! binary, guaranteeing robust clean‑up across Linux/BSD, macOS and
+//! binary, guaranteeing robust clean‑up across Linux, macOS and
 //! Windows.
 //!
 //! Key responsibilities  
 //! --------------------
 //! * **Spawn** the server with validated command‑line arguments.  
-//! * **Persist** a unique *pid‑file* to prevent concurrent launches.  
-//! * **Contain** the entire process tree using the best mechanism per
-//!   platform (process‑group, anonymous pipe, or Windows job object).  
+//! * **Persist** a unique *pid‑file*.  
+//! * **Contain** the server process (`PDEATHSIG` on Linux, a job object on
+//!   Windows, nothing on macOS).  
 //! * **Clean up** gracefully (`SIGTERM`/`Kill` → timeout → force kill)
-//!   and delete artefacts on [`stop`] or on `Drop`.
+//!   and delete artefacts on [`stop`](ServerProcessGuard::stop) or on `Drop`.
 //!
-//! The implementation favours **RAII** over global state: if a test or a
-//! CI job crashes, the OS still reaps the child because the guard’s
-//! destructor runs when the process aborts.
+//! The implementation favours **RAII** over global state.
 
 use std::{
     io::Write,
@@ -33,19 +31,14 @@ use crate::server::types::start_args::ServerArgs;
 
 /// RAII handle owning a running server instance.
 ///
-/// While this guard is alive:
-/// * the child process is guaranteed to stay running, and  
-/// * external launches are prevented by the on‑disk *pid‑file*.
-///
-/// Dropping the guard (or calling [`stop`]) kills **the whole process
-/// tree** and removes the pid‑file, regardless of the platform‑specific
-/// containment method.
+/// Dropping the guard (or calling [`stop`](Self::stop)) kills the server process
+/// and removes the pid‑file, regardless of the platform‑specific containment method.
 ///
 /// **Platform notes**
 /// | OS | Containment method | Extra field |
 /// |----|--------------------|-------------|
-/// | Linux/BSD | Process‑group + `prctl(PDEATHSIG)` | `_life` |
-/// | macOS | Anonymous pipe (*lifeline*) | `_life` |
+/// | Linux | Process‑group + `prctl(PDEATHSIG)` | `_life` |
+/// | macOS | None: `llama-server` ignores the *lifeline* pipe | `_life` |
 /// | Windows | NT Job object (*kill‑on‑close*) | `_job` |
 #[derive(Debug)]
 pub struct ServerProcessGuard {
@@ -72,7 +65,6 @@ impl ServerProcessGuard {
             bin_dir.is_dir(),
             "Server binary directory must be a directory"
         );
-        // debug_assert!(server_args.validate().is_ok(), "ServerArgs must be valid");
 
         let mut cmd = Command::new(bin_path);
         cmd.current_dir(bin_dir);
@@ -102,7 +94,7 @@ impl ServerProcessGuard {
             });
         }
 
-        // The kernel never gives PID 0 to user processes; catching a hypothetical failure from spawn early costs nothing in release builds.fs
+        // The kernel never gives PID 0 to user processes; catching a hypothetical failure from spawn early costs nothing in release builds.
         debug_assert!(pid > 0, "OS returned an invalid PID (0)");
 
         debug_assert!(
@@ -124,8 +116,8 @@ impl ServerProcessGuard {
 
     /// Attempt a best‑effort, idempotent shutdown:
     /// 1. *Polite* → send `SIGTERM` / `TerminateProcess`.  
-    /// 2. Wait up to [`POLITE_WAIT`].  
-    /// 3. *Force* → `kill(‑9)` / `Taskkill`.  
+    /// 2. Wait up to `POLITE_WAIT`.  
+    /// 3. *Force* → `kill(‑9)` / `TerminateProcess`.  
     /// 4. Delete the pid‑file (ignoring permissions errors).
     ///
     /// Logging is performed at **info** level for graceful exits and at
@@ -139,7 +131,7 @@ impl ServerProcessGuard {
             Ok(()) => {
                 let pid = child.id();
                 slot.take();
-                // A newer server at this address may have written its own PID by now.
+                // Leave a pid-file that holds another PID.
                 if std::fs::read_to_string(&self.pidfile)
                     .is_ok_and(|s| s.trim().parse::<u32>().is_ok_and(|other| other != pid))
                 {
@@ -272,7 +264,7 @@ impl Drop for ServerProcessGuard {
     }
 }
 
-// Linux / other Unix ────────────────────────────
+// Linux ────────────────────────────
 #[cfg(all(unix, not(target_os = "macos")))]
 mod attach {
     //! Platform glue for `ServerProcessGuard`
@@ -367,7 +359,7 @@ mod attach {
     pub type JobGuard = (); // no job object on mac
 
     pub fn attach(mut cmd: Command, pidfile: PathBuf) -> Result<ServerProcessGuard> {
-        // ✓ 1. Open the pipe (still fallible → same error handling)
+        // ✓ 1. Open the pipe
         let (r, w) = pipe().map_err(|e| ProcessError::CommandFailed {
             action: "create pipe for pre_exec",
             source: e.into(),
@@ -379,7 +371,7 @@ mod attach {
             "pipe() returned duplicate FDs"
         );
 
-        // ✓ 3. fcntl works with raw FDs
+        // ✓ 3. Set the descriptor flags
 
         fcntl(r.as_fd(), FcntlArg::F_SETFD(FdFlag::empty())).map_err(|e| {
             ProcessError::CommandFailed {
@@ -494,7 +486,7 @@ mod attach {
             source: Box::new(e),
         })?;
 
-        // ── 4. Put the child into the job (ignore “already in a job”) ─────────
+        // ── 4. Put the child into the job ─────────
         let assign_res = unsafe { AssignProcessToJobObject(hjob, HANDLE(child.as_raw_handle())) };
 
         if let Err(e) = assign_res {
@@ -528,8 +520,8 @@ mod tests {
         process::{error::ProcessError, tests_helpers::*},
         types::start_args::ServerArgs,
     };
-    /// Cross-platform helper: make a directory read-only so a subsequent
-    /// `std::fs::remove_file` call is guaranteed to fail.
+    /// Cross-platform helper: make a directory read-only so that, on Unix, a
+    /// subsequent `std::fs::remove_file` call in it fails.
     fn make_dir_read_only(path: &std::path::Path) -> std::io::Result<()> {
         let meta = std::fs::metadata(path)?;
         let mut perms = meta.permissions();
@@ -547,7 +539,7 @@ mod tests {
 
     // ───────────────────────── Consolidated happy- / sad-paths ─────────────
 
-    /// One test that exercises every internal state branch of `ServerProcessGuard::stop()`.
+    /// Exercises `ServerProcessGuard::stop()` after exit, without a child and with a live one.
     #[test]
     fn stop_variants() {
         // ── 1. Child has already exited ────────────────────────────────────

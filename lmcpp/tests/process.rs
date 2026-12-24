@@ -2,10 +2,8 @@
 //! =================================
 //!
 //! These end-to-end checks spawn *real* OS processes and exercise the
-//! public helpers in `crate::server::process` to make sure that
+//! public helpers in `lmcpp::server::process` to make sure that
 //! launching, crashing, and shutting down work exactly as specified.
-//
-//  No `use` statements — every path is fully-qualified on purpose.
 
 mod common;
 use common::*;
@@ -145,7 +143,7 @@ fn pid_alive_and_relaunch_flow() -> lmcpp::LmcppResult<()> {
         server::process::pid::pid_alive(pid).unwrap(),
         "pid_alive false for fresh server"
     );
-    let _ = server::process::kill::kill_pid(pid); // hard‑kill
+    let _ = server::process::kill::kill_pid(pid); // SIGTERM / TerminateProcess
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(
         !server::process::pid::pid_alive(pid).unwrap(),
@@ -153,7 +151,7 @@ fn pid_alive_and_relaunch_flow() -> lmcpp::LmcppResult<()> {
     );
     drop(srv); // guard cleans pid‑file
 
-    // Re‑launch should succeed because cleanup removed obstruction
+    // Re‑launch should succeed
     let srv2 = make_server()?; // new unique host
     let _ = srv2.stop();
     Ok(())

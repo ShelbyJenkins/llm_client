@@ -61,7 +61,7 @@ pub enum RemoteErrorKind {
     NotFound,
     #[serde(rename = "permission_error")]
     Permission,
-    /// The model is still loading.
+    /// The model is still loading, or the server is shutting down.
     #[serde(rename = "unavailable_error")]
     Unavailable,
     #[serde(rename = "not_supported_error")]

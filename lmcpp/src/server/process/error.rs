@@ -22,7 +22,7 @@ pub enum ProcessError {
     #[error("no matching server process found for {query}")]
     NoSuchProcess { query: String },
 
-    /// Graceful termination window expired; these PIDs remain alive.
+    /// Termination window expired; these PIDs remain alive.
     #[error("{operation} exceeded {elapsed:?}; PIDs still running: {leftovers:?}")]
     TerminationTimeout {
         operation: &'static str,

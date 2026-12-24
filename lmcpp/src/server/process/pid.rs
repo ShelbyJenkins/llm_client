@@ -6,7 +6,6 @@
 //!
 //! ```text
 //!  ┌─ disk • pidfile helpers ───────────────────────┐
-//!  │ pidfile_path()      → deterministic file name  │
 //!  │ create_pidfile()    → exclusive create (+chmod)│
 //!  │ pid_from_pidfile()  → read & parse u32         │
 //!  │ discover_pidfiles() → scan directory           │
@@ -122,9 +121,8 @@ pub fn discover_pidfiles(bin_dir: &Path, executable_name: &str) -> Vec<(String, 
             Err(_) => continue,
         };
 
-        // ── FIX: make the lossy conversion live long enough ──────────────
-        let name_owned: String = entry.file_name().to_string_lossy().into_owned(); // now we own it
-        let file_str = name_owned.as_str(); // &str that lives
+        let name_owned: String = entry.file_name().to_string_lossy().into_owned();
+        let file_str = name_owned.as_str();
 
         if !(file_str.starts_with(&prefix) && file_str.ends_with(suffix)) {
             continue;

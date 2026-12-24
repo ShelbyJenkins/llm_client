@@ -21,7 +21,6 @@ pub struct TokenizeRequest {
     /// The text content to tokenize (required).
     ///
     /// This is the input string that will be converted into tokens by the model's tokenizer.
-    /// If not provided or empty, no tokens will be produced.
     #[builder(into)]
     pub content: String,
 

@@ -1,14 +1,12 @@
 //! Server Types – Server CLI Arguments
 //! ===========================
 //!
-//! This module defines **all** command‑line configuration for the `lmcpp` HTTP
-//! inference server.  It centralises the parsing, validation and ergonomic
-//! construction of server start‑up arguments so that the binary can be driven
-//! both from the shell and programmatically.
+//! This module defines the command‑line arguments that `lmcpp` passes to the
+//! inference server, and their builder.
 //!
 //! ## Key concepts
-//! * **`ServerArgs`** – a single struct representing every CLI flag / option
-//!   understood by the server.  It derives [`cmdstruct::Command`] so it can
+//! * **`ServerArgs`** – a single struct of the CLI flags / options that `lmcpp`
+//!   passes to the server.  It derives [`cmdstruct::Command`] so it can
 //!   populate the server start Command directly, **and** [`bon::Builder`] so it
 //!   can be built fluently in code.
 //! * **Type‑state builder** – `ServerArgsBuilder` encodes invariants (e.g. “a
@@ -20,23 +18,11 @@
 //!   parsed `ServerArgs` can be logged, persisted, or forwarded to another
 //!   process without loss of information.
 //!
-//! ## Why a monolithic struct?
-//! Keeping every flag in one place guarantees that:
-//! * **Help output stays consistent** – `cmdstruct` renders `--help` directly
-//!   from this definition.
-//! * **Docs never drift** – field‑level doc comments double as CLI help, Rust
-//!   docs and JSON schema descriptions.
-//! * **Validation is local** – invariants such as mutual exclusivity of
-//!   `cpu_mask` and `cpu_range`, or compile‑time enforcement of the
-//!   model path, are encoded right here instead of scattered checks.
-//!
 //! ## Feature highlights
 //! * **Builder ergonomics** with automatic `into()` on `String` inputs,
 //!   dramatically reducing boilerplate in higher‑level code.
 //! * **Compile‑time safety**: attempting to call `.build()` without setting a
 //!   model path fails to compile – a misuse caught before the program runs.
-//! * **Display impl alignment rules**: downstream code that formats enums uses
-//!   `writeln!` with left‑aligned keys for human‑friendly logs.
 
 use std::{
     fmt::{self, Display},
@@ -59,7 +45,7 @@ use crate::{
 #[command(executable = "overwritten_at_runtime")]
 pub struct ServerArgs {
     // ──────────────── Model selection ─────────────────
-    /// Path to the local model file (GGUF or GGML format).
+    /// Path to the local model file (GGUF format).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[builder(setters(vis = "", name = model_internal))]
     #[arg(option = "-m")]
@@ -72,8 +58,8 @@ pub struct ServerArgs {
 
     // ────────────────── Server identity / binding ───────────────────
     /// Custom alias to identify the model instance. This name may appear in the
-    /// REST API (for example, in health or metadata endpoints) to tag which model is
-    /// running (default: the model's file name).
+    /// REST API (for example, in `/props` and `/v1/models`) to tag which model is
+    /// running (default: the model's path).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-a")]
     pub alias: Option<String>,
@@ -90,9 +76,9 @@ pub struct ServerArgs {
     pub tags: Option<Vec<String>>,
 
     // ─────────────────── Endpoint feature flags ─────────────────────
-    /// Run in embedding-only mode. This enables only the embedding generation
+    /// Run in embedding mode. This enables the embedding generation
     /// endpoint (e.g., `/embeddings`) and should be used with models intended for
-    /// embedding tasks (no text completion will be served).  
+    /// embedding tasks.  
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     #[arg(flag = "--embedding")]
@@ -107,7 +93,7 @@ pub struct ServerArgs {
     pub reranking: bool,
 
     /// Enable the Prometheus-compatible metrics endpoint (`/metrics`). This allows
-    /// scraping runtime metrics (like request rates, memory usage) for monitoring
+    /// scraping runtime metrics (like token counts and throughput) for monitoring
     /// purposes.  
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
@@ -120,9 +106,8 @@ pub struct ServerArgs {
     #[arg(flag = "--no-slots")]
     pub no_slots: bool,
 
-    /// Enable the properties endpoint. When on, a `/props` endpoint is available to
-    /// change global generation settings via POST (e.g., adjusting default parameters
-    /// at runtime).  
+    /// Let `POST /props` succeed; llama.cpp does not change any setting through it yet.
+    /// `GET /props` works without this.  
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     #[arg(flag = "--props")]
@@ -164,8 +149,8 @@ pub struct ServerArgs {
     pub verbose: bool,
 
     /// Set a specific verbosity level (log level threshold). Messages more verbose
-    /// than this level will be suppressed. For example, `verbosity = 1` might show
-    /// only warnings and errors if higher levels are used for debug/info.  
+    /// than this level will be suppressed. For example, `verbosity = 2` shows only
+    /// warnings and errors (default 3, which adds info).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-lv")]
     pub verbosity: Option<u8>,
@@ -195,13 +180,14 @@ pub struct ServerArgs {
 
     /// Number of threads to use for model inference (text generation). Setting this
     /// can optimize performance: e.g., use more threads for better throughput.
-    /// `-1` means use an automatic default (likely the number of CPU cores).  
+    /// If not set, the number of physical (performance) cores; `0` means all hardware
+    /// threads.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-t")]
     pub threads: Option<u64>,
 
     /// Number of threads to use for the prompt processing and batching stage. This
-    /// typically covers tokenization and initial prompt evaluation. Defaults to the
+    /// typically covers initial prompt evaluation. Defaults to the
     /// same as `threads` if not set.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-tb")]
@@ -243,44 +229,43 @@ pub struct ServerArgs {
     #[arg(option = "--poll")]
     pub poll: Option<u8>,
 
-    /// CPU affinity mask for batch/prompt threads, in hex format. Overrides the main
-    /// `cpu_mask` for the threads handling batching. Defaults to the same mask as
-    /// general threads if not set.  
+    /// CPU affinity mask for batch/prompt threads, in hex format. Only used if
+    /// `threads_batch` is set (then no mask by default), else batch threads take the
+    /// settings of the main threads.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-Cb")]
     pub cpu_mask_batch: Option<String>,
 
     /// CPU affinity range for batch threads. Specifies allowed CPUs (e.g., `4-7` for
-    /// batch threads to run on cores 4–7). If not set, uses the same range as normal
-    /// threads.  
+    /// batch threads to run on cores 4–7). Only used if `threads_batch` is set (then
+    /// no range by default).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-Crb")]
     pub cpu_range_batch: Option<String>,
 
     /// Strict CPU affinity for batch threads. If 1, batch/prompt threads will
-    /// strictly adhere to `cpu_mask_batch`/`cpu_range_batch` settings. By default,
-    /// it mirrors the `cpu_strict` setting.  
+    /// strictly adhere to `cpu_mask_batch`/`cpu_range_batch` settings. Only used if
+    /// `threads_batch` is set (default 0).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--cpu-strict-batch")]
     pub cpu_strict_batch: Option<u8>,
 
     /// Scheduling priority for batch threads. Uses the same scale as `prio` (0=normal
-    /// up to 3=realtime). If not set, inherits the main priority setting.  
+    /// up to 3=realtime). Only used if `threads_batch` is set (default 0).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--prio-batch")]
     pub prio_batch: Option<u8>,
 
-    /// Whether batch threads should use polling (busy-wait) or not. Accepts 0 or 1.
-    /// If not specified, batch threads follow the same polling behavior as main
-    /// threads (`poll` setting).  
+    /// Polling level for batch threads, on the same scale as `poll`. Only used if
+    /// `threads_batch` is set (default 50).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--poll-batch")]
     pub poll_batch: Option<u8>,
 
     // ─────────────────── Context & batching params ─────────────────
     /// The context size (in tokens) for the model. This is the maximum combined length
-    /// of prompt and generated output. Default is 4096, or 0 to use the model’s
-    /// native context length from its metadata.  
+    /// of prompt and generated output. If not set, the model’s native context length,
+    /// which `fit` may lower; `0` keeps the full length.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--ctx-size")]
     pub ctx_size: Option<u64>,
@@ -341,17 +326,15 @@ pub struct ServerArgs {
     #[arg(option = "--flash-attn")]
     pub flash_attn: Option<OnOffAuto>,
 
-    /// Disable internal performance measurements. Normally, the server may record
-    /// timings (for prompts, generation, etc.) for logging or debugging; this flag
-    /// turns off those measurements.  
+    /// Turn off llama.cpp's internal performance counters. The `timings` that the
+    /// server reports are not affected.  
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     #[arg(flag = "--no-perf")]
     pub no_perf: bool,
 
-    /// Do not process escape sequences in prompt input. By default, sequences like
-    /// `\\n` or `\\t` in the prompt text are interpreted as newline or tab; with this
-    /// flag, they are left as literal backslash characters.  
+    /// Do not process escape sequences such as `\n` or `\t` in `reverse_prompt` and
+    /// `dry_sequence_breakers`. Requests are not affected.  
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     #[arg(flag = "--no-escape")]
@@ -359,7 +342,7 @@ pub struct ServerArgs {
 
     // ─────────────────────── RoPE scaling ────────────────────────
     /// Method for RoPE (Rotary Position Embedding) scaling to extend context length.
-    /// Options are: `"none"` (no scaling, use model default), `"linear"` (NTK linear
+    /// Options are: `"none"` (never scale), `"linear"` (NTK linear
     /// scaling), or `"yarn"` (YaRN scaling). By default, if not specified, linear
     /// scaling is used unless the model defines otherwise.  
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -381,7 +364,7 @@ pub struct ServerArgs {
     pub rope_freq_base: Option<f32>,
 
     /// Frequency scaling factor for RoPE (used in NTK-aware context extension). This
-    /// effectively divides the rotation frequency by the given factor (making angles
+    /// effectively multiplies the rotation frequency by the given factor (below 1, angles
     /// change more slowly), extending context by factor 1/`rope_freq_scale`.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--rope-freq-scale")]
@@ -404,8 +387,8 @@ pub struct ServerArgs {
     pub yarn_ext_factor: Option<f32>,
 
     /// YaRN attention scaling factor. Adjusts the magnitude of attention for extended
-    /// context (e.g., scaling by √t). Default 1.0 means standard; other values tweak
-    /// attention strength in the extrapolated context.  
+    /// context (e.g., scaling by √t). Default: the model's, usually 1.0. Not used if
+    /// `yarn_ext_factor` is above 0, as it is by default with YaRN.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--yarn-attn-factor")]
     pub yarn_attn_factor: Option<f32>,
@@ -427,10 +410,7 @@ pub struct ServerArgs {
     // ─────────────── KV-cache & memory / NUMA ────────────────────
     #[builder(default)]
     #[serde(default, skip_serializing_if = "<&bool>::not")]
-    /// Keep the KV cache in main memory and do not offload it. Normally, if running
-
-    /// on GPU, the KV (key/value) cache might be offloaded to CPU RAM to save VRAM.
-    /// This flag prevents that, keeping the cache on the primary device.  
+    /// Keep the KV (key/value) cache in main memory instead of offloading it to the GPU.  
     #[arg(flag = "--no-kv-offload")]
     pub no_kv_offload: bool,
 
@@ -464,8 +444,8 @@ pub struct ServerArgs {
     #[arg(option = "--checkpoint-min-step")]
     pub checkpoint_min_step: Option<u64>,
 
-    /// MiB of memory for keeping earlier prompts (default 8192, `0` = off, `-1` = no
-    /// limit).
+    /// MiB of memory for keeping earlier prompts (default 8192, 0 for decision models;
+    /// `0` = off, `-1` = no limit).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--cache-ram")]
     pub cache_ram: Option<i64>,
@@ -510,14 +490,14 @@ pub struct ServerArgs {
 
     // ────────────────── GPU off-load control ─────────────────────
     /// Specify the device(s) for GPU offloading. Provide a comma-separated list of
-    /// device identifiers (backend-specific, e.g., `"cuda:0"` or `"metal:0"`). Use
+    /// device identifiers (backend-specific, e.g., `"CUDA0"` or `"MTL0"`). Use
     /// `--list-devices` to see available options. `"none"` means use CPU only.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--device")]
     pub device: Option<String>,
 
-    /// **Advanced:** Override the storage type of certain model tensors. Accepts a
-    /// comma-separated list of overrides (format may be model-specific). For example,
+    /// **Advanced:** Override the buffer type of certain model tensors. Accepts a list of
+    /// `<tensor name pattern>=<buffer type>` overrides. For example,
     /// this could be used to force certain layers to use CPU memory. (*Note:* Use only
     /// if you understand the model's internals; not commonly needed).  
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -525,8 +505,8 @@ pub struct ServerArgs {
     pub override_tensor: Option<Vec<String>>,
 
     /// Number of transformer layers to offload to the GPU. For example, `gpu_layers = 20`
-    /// will place the first 20 layers on the GPU (or spread across GPUs as specified)
-    /// and keep the rest on CPU. Use this to fit large models partially on GPU.  
+    /// will place the last 20 layers (the output layer counts as one) on the GPU (or spread
+    /// across GPUs) and keep the rest on CPU. Use this to fit large models partially on GPU.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--gpu-layers")]
     pub gpu_layers: Option<u64>,
@@ -598,16 +578,14 @@ pub struct ServerArgs {
 
     /// **Advanced:** Override a model metadata key-value pair. Format:
     /// `key=type:value`. For example, `--override-kv tokenizer.ggml.add_bos_token=bool:false`
-    /// can override whether a beginning-of-stream token is added. This
-    /// can be repeated for multiple overrides.  
+    /// can override whether a beginning-of-stream token is added.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--override-kv")]
     pub override_kv: Option<CsvValues>,
 
     // ─────────────── LoRA / control-vector loading ────────────────
-    /// Path to a LoRA adapter file to load. LoRA adapters apply learned weight
-    /// deltas to the model to fine-tune it. This option can be used multiple times to
-    /// load and merge several LoRA adapters at startup.  
+    /// Paths of LoRA adapter files to load. LoRA adapters apply learned weight
+    /// deltas to the model to fine-tune it.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--lora")]
     pub lora: Option<CsvValues>,
@@ -658,10 +636,8 @@ pub struct ServerArgs {
     #[arg(flag = "--no-warmup")]
     pub no_warmup: bool,
 
-    /// Enable SPM infill mode (Suffix-Prefix-Middle pattern). In this mode, if the
-    /// prompt is structured for fill-in-the-middle tasks, the model will interpret it
-    /// as such. This flag switches the expected prompt format from the default
-    /// Prefix...Suffix to Suffix...Prefix around a middle gap.  
+    /// Build infill prompts in SPM order (Suffix-Prefix-Middle), which some models prefer,
+    /// instead of the default Prefix-Suffix-Middle.  
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     #[arg(flag = "--spm-infill")]
@@ -673,7 +649,7 @@ pub struct ServerArgs {
     pub pooling: Option<Pooling>,
 
     /// How to normalize embeddings: `-1` = not at all, `0` = by the largest absolute
-    /// value, `1` = taxicab, `2` = euclidean (default), above = p-norm.
+    /// value to the int16 range, `1` = taxicab, `2` = euclidean (default), above = p-norm.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--embd-normalize")]
     pub embd_normalize: Option<i32>,
@@ -830,9 +806,8 @@ pub struct ServerArgs {
     #[arg(option = "--mmproj")]
     pub mmproj: Option<String>,
 
-    /// Explicitly disable loading a multimodal projector. Even if a model has an
-    /// associated projector (e.g., a vision model), this flag forces the server to
-    /// ignore it and operate in text-only mode.  
+    /// Has no effect with local model files: it only stops llama.cpp from downloading
+    /// a projector. A given `mmproj` is still loaded.
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     #[arg(flag = "--no-mmproj")]
@@ -907,8 +882,7 @@ pub struct ServerArgs {
     // ───────────────── Chat template & reasoning ──────────────────
     /// JSON string of parameters to pass to the chat template system. Use this to
     /// provide additional context or options for a Jinja-based chat template. For
-    /// example: `--chat-template-kwargs '{\"enable_thinking\":false}'` can disable
-    /// certain template features if the template supports that parameter.  
+    /// example: `{"key":"value"}`. To turn thinking on or off, use `reasoning` instead.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--chat-template-kwargs")]
     pub chat_template_kwargs: Option<String>,
@@ -924,7 +898,7 @@ pub struct ServerArgs {
     ///  
     /// * **`deepseek`** (default) – extracts the text inside the tags and
     ///   places it in `message.reasoning_content`, leaving the visible
-    ///   reply in `message.content` (tags remain when streaming).  
+    ///   reply in `message.content`.  
     /// * **`none`** – leaves the tags intact in `message.content` and skips
     ///   the extra field.  
     ///
@@ -961,10 +935,8 @@ pub struct ServerArgs {
     #[arg(flag = "--no-reasoning-preserve")]
     pub no_reasoning_preserve: bool,
 
-    /// Specify a built-in chat template or provide a custom template string to format
-    /// chat conversations. If the name matches a known template (e.g., "vicuna" or
-    /// "chatml"), that template is used. You can also supply a full Jinja
-    /// template here. Overrides the model's default template.  
+    /// Chat template to use instead of the model's: a Jinja template or `chatml`. Names of
+    /// other built-in templates, such as `vicuna`, need `no_jinja`.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--chat-template")]
     pub chat_template: Option<String>,
@@ -1002,14 +974,14 @@ pub struct ServerArgs {
     // ───────────────────── Networking & I/O ───────────────────────
     /// Timeout for network read/write operations, in seconds. This applies to how
     /// long the server will wait on a client connection for data or for sending data
-    /// before giving up. Default is 600 seconds (10 minutes).  
+    /// before giving up. Default is 3600 seconds (1 hour).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-to")]
     pub timeout: Option<u64>,
 
     /// Number of threads dedicated to handling HTTP requests. This is separate from
-    /// the inference threads. `-1` means use an automatic default (usually based on
-    /// number of CPU cores or a fixed small number).  
+    /// the inference threads. By default it is chosen automatically (based on the number of
+    /// CPU cores and `parallel`).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--threads-http")]
     pub threads_http: Option<u64>,
@@ -1025,10 +997,9 @@ pub struct ServerArgs {
     #[arg(option = "--sse-ping-interval")]
     pub sse_ping_interval: Option<i64>,
 
-    /// Enable prompt cache reuse with a minimum prefix length. If set to N > 0 and
-    /// the new prompt starts with at least N tokens in common with the previous
-    /// prompt, the server will reuse the previous inference's KV cache for that prefix
-    /// (skipping re-computation). Default 0 disables this feature.  
+    /// Smallest chunk of tokens to reuse from the cached prompt after the common prefix, by
+    /// shifting the KV cache; the common prefix is reused without this. Needs prompt
+    /// caching. Default 0 disables this feature.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--cache-reuse")]
     pub cache_reuse: Option<u64>,
@@ -1037,8 +1008,8 @@ pub struct ServerArgs {
     /// Similarity threshold for reusing an existing slot (conversation state). When
     /// a new request comes in, its prompt is compared to existing slots' prompts; if
     /// the similarity is above this value, the server may use that slot to continue
-    /// the conversation. Ranges 0.0 (disable) to 1.0 (must be identical). Default is
-    /// 0.5 (50% similar).  
+    /// the conversation. Ranges 0.0 (disable) to 1.0. Default is
+    /// 0.1 (10% similar).  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-sps")]
     pub slot_prompt_similarity: Option<f32>,
@@ -1052,24 +1023,21 @@ pub struct ServerArgs {
     #[arg(option = "--spec-draft-n-max")]
     pub draft_max: Option<u64>,
 
-    /// Minimum number of draft tokens to use in speculative decoding. This ensures
-    /// the draft model contributes at least this many tokens before potentially
-    /// handing back to the main model. Default 0 means no minimum (it could stop
-    /// using draft tokens sooner if conditions dictate).  
+    /// Minimum number of draft tokens to use in speculative decoding. A shorter draft is
+    /// discarded. Default 0 means no minimum.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--spec-draft-n-min")]
     pub draft_min: Option<u64>,
 
     /// Probability threshold for draft token acceptance (for speculative decoding).
     /// The draft model's predicted token is accepted greedily if its probability is
-    /// above this value. Default 0.8 means the draft token must be fairly likely; if
-    /// below, the main model will generate instead.  
+    /// above this value. Default is 0.0.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--draft-p-min")]
     pub draft_p_min: Option<f32>,
 
     /// Device specification for the draft model. Similar format to `--device`, you
-    /// can specify which GPU(s) (or CPU) to use for the smaller draft model. This
+    /// can specify which GPU(s) (or `none`) to use for the smaller draft model. This
     /// allows running the draft model on a different device than the main model if
     /// desired.  
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1078,12 +1046,12 @@ pub struct ServerArgs {
 
     /// Number of layers of the draft model to offload to GPU. If the draft model is
     /// also large, you can decide how many of its layers to keep in VRAM. Default is
-    /// to offload as configured similarly to the main model, or 0 for CPU-only.  
+    /// `auto`; `0` is CPU-only.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-ngld")]
     pub gpu_layers_draft: Option<u32>,
 
-    /// Path to a draft model file (GGUF/GGML) to use for speculative decoding. The
+    /// Path to a draft model file (GGUF) to use for speculative decoding. The
     /// draft model should be a smaller, faster model related to the main model (e.g.,
     /// distilled version) used to generate candidate tokens ahead of the main model.  
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1183,7 +1151,7 @@ pub struct ServerArgs {
     #[arg(option = "--spec-ngram-simple-size-m")]
     pub spec_ngram_simple_size_m: Option<u64>,
 
-    /// `NgramSimple`: matches needed for a guess (default 1).
+    /// `NgramSimple`: has no effect, llama.cpp ignores it.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--spec-ngram-simple-min-hits")]
     pub spec_ngram_simple_min_hits: Option<u64>,
@@ -1198,7 +1166,7 @@ pub struct ServerArgs {
     #[arg(option = "--spec-ngram-map-k-size-m")]
     pub spec_ngram_map_k_size_m: Option<u64>,
 
-    /// `NgramMapK`: matches needed for a guess (default 1).
+    /// `NgramMapK`: has no effect, llama.cpp ignores it.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--spec-ngram-map-k-min-hits")]
     pub spec_ngram_map_k_min_hits: Option<u64>,
@@ -1223,7 +1191,7 @@ pub struct ServerArgs {
     #[arg(option = "--lookup-cache-static")]
     pub lookup_cache_static: Option<String>,
 
-    /// `NgramCache`: file to look tokens up in, updated while generating.
+    /// `NgramCache`: file to look tokens up in, updated when the server unloads the model.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--lookup-cache-dynamic")]
     pub lookup_cache_dynamic: Option<String>,

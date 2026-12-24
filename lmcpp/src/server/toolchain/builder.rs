@@ -4,7 +4,7 @@
 //! This file exposes the **one-stop** interface a caller needs to
 //! *download*, *build*, *cache*, *validate*, or *remove* a fully-functional
 //! **llama.cpp** server binary.  Everything lower-level lives in
-//! [`recipe.rs`]; consumers should interact **only** with the types re-exported
+//! `recipe.rs`; consumers should interact **only** with the types re-exported
 //! here.
 //!
 //! # Core abstraction
@@ -17,23 +17,24 @@
 //! | [`LmcppBuildInstallMode`]   | Strategy: always build, always install, or “try build then install”. |
 //! | [`LmcppToolchainOutcome`]   | Rich, serialisable summary: status, duration, paths. |
 //!
-//! All public structs and enums derive **`Serialize`/`Deserialize`** so the
+//! The configuration types derive **`Serialize`/`Deserialize`** so the
 //! chosen configuration can be stored (e.g. `~/.config/myapp.toml`) or shipped
 //! over IPC unchanged.
 //!
 //! # Typical lifecycle
 //!
 //! ```rust,ignore
-//! fn main() -> Result<()> {
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // 1. Describe what we want
-//!     let outcome = LmcppToolChain::new()                    // defaults are sane
-//!         .repo_tag("b5890")                                // pick a ggml-org tag
+//!     let outcome = LmcppToolChain::builder()                // defaults are sane
+//!         .repo_tag("b13368")                               // pick a ggml-org tag
 //!         .compute_backend(ComputeBackendConfig::CudaIfAvailable)
 //!         .build_or_install()                               // strategy
+//!         .build()?
 //!         .run()?;                                          // 2. Execute
 //!
 //!     // 3. Use the server
-//!     std::process::Command::new(outcome.bin_path()?).spawn()?;
+//!     std::process::Command::new(outcome.bin_path().ok_or("no server")?).spawn()?;
 //!     Ok(())
 //! }
 //! ```
@@ -41,15 +42,13 @@
 //! # Concurrency & safety
 //!
 //! * The underlying recipe enforces **cross-process** and **cross-thread**
-//!   exclusivity, so multiple invocations are safe – they will serialize on the
-//!   same cache directory instead of clobbering each other.
-//! * `run`, `validate`, and `remove` **consume** the builder; you cannot forget
-//!   to call one, and you cannot re-use a potentially inconsistent value.
+//!   exclusivity, so multiple invocations are safe – one that finds the cache
+//!   directory locked fails instead of clobbering it.
 //!
 //! # Caching layout
 //!
 //! ```text
-//! <cache-root>/                          # e.g. ~/.local/share/com/<project>/llama_cpp
+//! <cache-root>/                          # e.g. ~/.local/share/llama_cpp on Linux
 //! └── llama_cpp_<tag>_<backend>/
 //!     ├── working_dir/   # scratch space (ephemeral)
 //!     └── bin/           # published artifacts
@@ -65,16 +64,14 @@
 //! * Quick prototyping on end-user laptops.  
 //! * Deterministic bit-for-bit reproducibility across machines.
 //!
-//! Conversely, *BuildOnly* gives you bleeding-edge commits or local patches.
-//!
 //! # CLI parity
 //!
 //! The crate ships with a tiny companion binary,
 //!
 //! ```text
-//! $ llama-cpp-toolchain-cli install --backend cuda --repo-tag b5890
-//! $ llama-cpp-toolchain-cli validate --backend default
-//! $ llama-cpp-toolchain-cli remove   --backend default
+//! $ lmcpp-toolchain-cli install --backend cuda --repo-tag b13368
+//! $ lmcpp-toolchain-cli validate --backend default
+//! $ lmcpp-toolchain-cli remove   --backend default
 //! ```
 //!
 //! ensuring the same functionality is available from the shell.
@@ -115,15 +112,12 @@ pub const LMCPP_SERVER_EXECUTABLE: &str = "llama-server.exe";
 ///
 /// ### Typical lifecycle
 ///
-/// 1.  Call [`LmcppToolChain::new`] or rely on [`Default`].  
+/// 1.  Call [`LmcppToolChain::builder`] or rely on [`Default`].  
 /// 2.  Chain any number of setters (`repo_tag`, `compute_backend`, `build_arg`, …).  
-/// 3.  Finish with **one** of  
+/// 3.  `build` it and finish with **one** of  
 ///    * [`run`](Self::run)      – build/install and *ensure* the binary exists;  
 ///    * [`validate`](Self::validate) – check fingerprint only (no side effects);  
 ///    * [`remove`](Self::remove)    – purge the cached files.
-///
-/// The object is *consumed* by these terminal calls so it is impossible to
-/// forget one.
 #[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 #[builder(derive(Debug, Clone), finish_fn(vis = "", name = build_internal))]
 pub struct LmcppToolChain {
@@ -136,7 +130,7 @@ pub struct LmcppToolChain {
     #[builder(into)]
     pub custom_bin_path: Option<std::path::PathBuf>,
 
-    /// Project name..
+    /// Project name.
     #[builder(default = DEFAULT_PROJECT_NAME.to_string(), into)]
     pub project: String,
 
@@ -149,7 +143,7 @@ pub struct LmcppToolChain {
     pub fail_limit: u8,
 
     /// The git revision that will be checked out.  Accepts *tags*.
-    /// Defaults to [module-level default](LLAMA_CPP_DEFAULT_TAG).
+    /// Defaults to `LLAMA_CPP_DEFAULT_TAG`.
     #[builder(default = LLAMA_CPP_DEFAULT_TAG.to_string(), into)]
     pub repo_tag: String,
 
@@ -234,9 +228,8 @@ impl LmcppToolChain {
         Ok(res)
     }
 
-    /// Remove all cached artefacts for the selected `repo_tag` × backend × mode
-    /// combination.  Always succeeds unless the files are locked by *another*
-    /// process.
+    /// Remove all cached artefacts for the selected `repo_tag` × backend
+    /// combination.  Fails while another process or thread holds its lock.
     pub fn remove(self) -> LmcppResult<()> {
         let mut recipe = LmcppRecipe::new(
             &self.project,
@@ -274,7 +267,7 @@ impl LmcppToolChain {
             bin_path: Some(bin_path),
             status: LmcppBuildInstallStatus::CustomBinPath,
             repo_tag: "custom_bin_path".to_string(),
-            compute_backend, // No backend for custom paths
+            compute_backend,
             executable_name,
             error: None, // No error for custom paths
         })
@@ -437,7 +430,7 @@ impl Default for LmcppBuildInstallMode {
 /// invocation.  Used to detect whether a future run needs to rebuild.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum LmcppBuildInstallStatus {
-    /// The binary was *downloaded* and verified.
+    /// The binary was *downloaded*.
     Installed,
 
     /// The binary was *built from source*.
@@ -457,15 +450,15 @@ impl Default for LmcppBuildInstallStatus {
 }
 
 /// Human-readable summary object returned by [`LmcppToolChain::run`] and
-/// [`validate`](LmcppToolChain::validate).  Implements [`Display`] for
+/// [`validate`](LmcppToolChain::validate).  Implements [`std::fmt::Display`] for
 /// pretty printing.
 #[derive(Serialize, Debug)]
 pub struct LmcppToolchainOutcome {
     /// End-to-end wall-clock time spent in the workflow.
     pub duration: Duration,
-    /// Git tag / commit that was built or installed.
+    /// Git tag that was built or installed.
     pub repo_tag: String,
-    /// Whether the binary was *Built*, *Installed* or *re-used* unchanged.
+    /// How the binary was obtained; `NotBuiltOrInstalled` if that failed.
     pub status: LmcppBuildInstallStatus,
     /// Concrete backend chosen after all fall-backs (never *Default*).
     pub compute_backend: ComputeBackend,
@@ -623,8 +616,6 @@ impl ComputeBackendConfig {
             Self::metal_if_available()
         } else if cfg!(any(target_os = "linux", target_os = "windows")) {
             Self::validate_cuda(mode)
-                // .or_else(|_| Self::validate_amd())
-                // .or_else(|_| Self::validate_intel()) // Intel Arc, etc.
                 .or_else(|_| Ok(ComputeBackend::Cpu))
         } else {
             Ok(ComputeBackend::Cpu)
@@ -653,10 +644,6 @@ impl Default for ComputeBackendConfig {
 }
 
 /// The *resolved* backend that a recipe was actually built for.
-///
-/// Once a build is complete the backend is stored alongside the produced
-/// binaries so that the next invocation can detect drift (e.g. binaries that
-/// were compiled for CPU only but are now requested for CUDA).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ComputeBackend {
     Cpu,
@@ -816,7 +803,7 @@ mod tests {
         );
     }
 
-    // ── ComputeBackend & Display helpers (unchanged) ────────────────────────
+    // ── ComputeBackend & Display helpers ────────────────────────
 
     #[test]
     fn compute_backend_display_strings() {

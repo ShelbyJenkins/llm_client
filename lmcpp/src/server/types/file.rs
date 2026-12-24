@@ -5,20 +5,16 @@
 //! [`ValidFile`]—that statically guarantee *at construction time* that a given
 //! path is:
 //!
-//! * **Absolute & canonical** (`..` removed, symlinks resolved, platform‑
-//!   specific case‑folding applied).
+//! * **Absolute**; a `ValidDir` is also canonical (`..` removed, symlinks
+//!   resolved).
 //! * **Type‑correct** (`ValidDir` → directory, `ValidFile` → regular file).
-//!
-//! By enforcing these invariants up front, the rest of your code can freely
-//! assume that every `&Path` obtained from these wrappers is safe to pass to
-//! the standard library without extra `std::fs::metadata` checks.
 //!
 //! ## Feature highlights
 //!
 //! * **Auto‑creation** – `ValidDir::new` transparently `mkdir -p`s missing
 //!   ancestors, eliminating boiler‑plate.
 //! * **Safety nets** – Attempting to wrap the *wrong* entry type (e.g. a
-//!   symlink‑to‑dir inside `ValidFile::new`) yields an immediate `anyhow::Error`.
+//!   symlink‑to‑dir inside `ValidFile::new`) yields an immediate `LmcppError`.
 //! * **Utility helpers** – Methods such as [`ValidDir::reset`] and
 //!   [`ValidFile::make_executable`] cover common filesystem chores.  
 
@@ -35,10 +31,6 @@ use crate::error::{LmcppError, LmcppResult};
 /// ### Invariants
 /// 1. Absolute, canonicalised (`Path::canonicalize`) representation.  
 /// 2. `metadata().is_dir()` is `true`.  
-///
-/// Because the inner value satisfies these constraints *forever*, every borrow
-/// obtained via [`Deref`] or [`AsRef<Path>`] is safe to hand to file‑system
-/// APIs without further checks.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 #[repr(transparent)]
@@ -138,7 +130,7 @@ impl<'a> TryFrom<&'a str> for ValidDir {
     }
 }
 
-/// A *canonical* path guaranteed to reference an **existing regular file**
+/// An *absolute* path guaranteed to reference an **existing regular file**
 /// (never a directory and never a symlink whose ultimate target is a
 /// directory).
 ///
@@ -146,9 +138,6 @@ impl<'a> TryFrom<&'a str> for ValidDir {
 /// 1. Absolute path **without** automatic symlink resolution—so a symlink
 ///    remains a symlink if that is what was supplied.
 /// 2. The referenced filesystem entry is a *regular* file.  
-///
-/// All standard library APIs that accept `&Path` can therefore be used on a
-/// `ValidFile` safely and without extra sanity checks.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 #[repr(transparent)]
@@ -219,8 +208,8 @@ impl ValidFile {
     /// Depth‑first traversal is used; the **first** match wins.
     ///
     /// # Errors
-    /// * Propagates I/O errors encountered while traversing the tree.  
-    /// * Returns a `bail!` message if `target` cannot be found.
+    /// * I/O errors reading `root_dir` itself; errors below it are skipped.  
+    /// * `LmcppError::FileSystem` if `target` cannot be found.
     pub fn find_specific_file(root_dir: &ValidDir, target: &str) -> LmcppResult<ValidFile> {
         // Helper that works with plain `&Path` so recursion is inexpensive.
         fn walk(dir: &Path, target: &str) -> LmcppResult<ValidFile> {
@@ -240,7 +229,7 @@ impl ValidFile {
                     // Validate once, then bubble the `ValidFile` upward.
                     return ValidFile::new(path);
                 } else if path.is_dir() {
-                    // Depth-first search: propagate success upward, ignore “not found” errors.
+                    // Depth-first search: propagate success upward, ignore errors from subdirectories.
                     if let Ok(found) = walk(&path, target) {
                         return Ok(found);
                     }
@@ -296,7 +285,7 @@ impl<'a> TryFrom<&'a str> for ValidFile {
 
 #[cfg(test)]
 mod tests {
-    /// Re‑export the crate’s result alias so every test can simply return it.
+    /// Import the crate’s result alias so every test can simply return it.
     use super::LmcppResult;
     /* ----------------------------------------------------------------- *
      *                    ValidDir::new – creation paths                  *

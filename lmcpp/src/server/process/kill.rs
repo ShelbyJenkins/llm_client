@@ -4,21 +4,21 @@
 //! Cross-platform helpers for terminating *server instances* started by this
 //! crate.  The public surface consists of two primary entry points:
 //!
-//! * [`kill_by_hostname`] – shut down **exactly one** instance that was launched
-//!   with `--host <hostname>` (or `-h <hostname>`).
+//! * [`kill_by_client`] – shut down **exactly one** instance that was launched
+//!   with `--host <host>`.
 //! * [`kill_all_servers`] – blanket kill for **all** running copies of the same
 //!   executable.
 //!
 //! Internally the module follows a three-step escalation ladder:
 //!
 //! 1. **PID-file fast path** – If the server created a PID-file we trust it and
-//!    attempt a *polite* signal (`SIGTERM`, `CTRL_BREAK`, or the platform
+//!    attempt a *polite* signal (`SIGTERM`, or the platform
 //!    equivalent) against the recorded PID.  
 //! 2. **Command-line scan fallback** – When the PID-file is missing or stale we
 //!    search the process list for an argument pair matching `--host <hostname>`
 //!    or `-h <hostname>` (same logic used by the launcher).  
 //! 3. **Force-kill escalation** – If the target is still alive after the
-//!    configurable *grace period* (`POLITE_WAIT`) we deliver an unconditional
+//!    *grace period* (`POLITE_WAIT`) we deliver an unconditional
 //!    kill (`SIGKILL` / `TerminateProcess`).  
 //!
 //! The helper returns **as soon as every targeted PID is gone** or the
@@ -60,7 +60,7 @@ pub fn kill_by_client(executable_name: &str, pidfile_path: &Path, host: &str) ->
         .and_then(|s| s.trim().parse().ok());
     if let Some(pid) = pid {
         match pid_alive(pid) {
-            // a) recognised & alive ⇒ killfs
+            // a) recognised & alive ⇒ kill
             Ok(true) if get_all_server_pids(executable_name).contains(&pid) => {
                 crate::info!("Killing server at {host} (PID {pid}) via pid-file");
                 let res = kill_pids(&[pid], POLITE_WAIT);
@@ -117,7 +117,7 @@ pub fn kill_by_client(executable_name: &str, pidfile_path: &Path, host: &str) ->
 pub fn kill_all_servers(executable_name: &str) -> Result<()> {
     crate::info!("Killing all {executable_name} processes");
 
-    // ── 1 ▪ kill-by-path / name (old behaviour) ────────────────
+    // ── 1 ▪ kill by name ────────────────
     let pids = get_all_server_pids(executable_name);
     let mut errors = Vec::new();
 
@@ -127,9 +127,8 @@ pub fn kill_all_servers(executable_name: &str) -> Result<()> {
         }
     }
 
-    // ── 2 ▪ sweep pid-files we just invalidated ────────────────
+    // ── 2 ▪ check that the PIDs are gone ────────────────
     for pid in pids {
-        // If the process is gone (or we just killed it), delete the file.
         match pid_alive(pid) {
             Ok(false) => crate::info!("PID {pid} shut down"),
             Ok(true) => crate::warn!("PID {pid} still alive, but we tried to kill it"),
@@ -156,7 +155,7 @@ fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
         return Ok(());
     }
     let start = Instant::now();
-    // phase 1 ▪ TERM / taskkill /T
+    // phase 1 ▪ TERM / TerminateProcess
     for pid in &uniq {
         match pid_alive(*pid) {
             Ok(true) => match kill_pid(*pid) {
@@ -190,7 +189,7 @@ fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
         std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
     }
 
-    // phase 3 ▪ KILL / taskkill /F
+    // phase 3 ▪ KILL / TerminateProcess
     for &pid in pids {
         if let Err(e) = force_kill_pid(pid) {
             crate::error!("Failed to force-kill PID {pid}: {e}");
@@ -371,7 +370,7 @@ mod tests {
     use crate::server::process::tests_helpers::*;
 
     // ─────────────────────────────────────────────────────────────────────
-    //  kill_pids – unchanged edge-case matrix
+    //  kill_pids – edge-case matrix
     // ─────────────────────────────────────────────────────────────────────
     #[test]
     #[serial]
@@ -447,12 +446,12 @@ mod tests {
     #[test]
     #[serial]
     fn kill_by_client_scenarios() {
-        use sanitize_filename::sanitize; // kept local to honour “no extra imports” request
+        use sanitize_filename::sanitize;
 
         struct Case<'a> {
             name: &'a str,
             pidfile_raw: Option<&'a str>, // None ⇒ no pid-file
-            spawn_child: bool,            // spawn a long_cmd() child?
+            spawn_child: bool,            // spawn a long-running child?
             expect_ok: bool,              // expect Ok(())
             pf_removed: bool,             // should pid-file be gone?
             argv_scan: bool,              // child must advertise --host
@@ -513,9 +512,7 @@ mod tests {
             let td = tempdir().unwrap();
             let host = name; // host string kept short to stay well below 240 chars
 
-            // Construct the pid-file path *exactly* the way production code does.
-            // We mimic the “*_unix_*” layout for simplicity; the exact flavour
-            // (unix / http / tcp) is irrelevant to the termination logic.
+            // Construct the pid-file path the way production code does.
             let pid_id = sanitize(format!("{TEST_EXE}_unix_{host}").to_ascii_lowercase());
             let pidfile_path = td.path().join(format!("{pid_id}.pid"));
 

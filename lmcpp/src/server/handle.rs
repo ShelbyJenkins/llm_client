@@ -34,7 +34,7 @@ use crate::{
 #[derive(PartialEq, Debug)]
 pub enum ServerStatus {
     /// Model is ready to serve requests.  
-    /// Inner string = canonicalised model filename (lower‑case, no extension).
+    /// Inner string = model filename, lower‑cased.
     RunningModel(String),
     /// HTTP 503: the server is still mapping weights into memory.
     Loading,
@@ -102,27 +102,25 @@ impl From<std::time::Duration> for RequestTimeout {
 ///
 /// # Equality & Hashing
 /// Two handles compare equal (and hash alike) when they refer to the same
-/// `base_url` **and** the same `model_name`, irrespective of other fields.
+/// client `pid_id` **and** the same `model_name`, irrespective of other fields.
 #[derive(Debug)]
 pub struct LmcppServer {
     /// Guarantees the external process is killed when the handle is dropped.
     pub guard: ServerProcessGuard,
     /// Low‑level client bound to the server’s socket.
     pub client: Box<dyn ServerClient>,
-    /// Canonicalised model filename the caller expects to be loaded.
+    /// Model filename the caller expects to be loaded.
     pub model_name: String,
     pub pidfile_path: PathBuf,
 }
 
 impl LmcppServer {
-    /// Spawn a new llama.cpp server (or attach to one already booting) and wait
+    /// Spawn a new llama.cpp server and wait
     /// until the desired model is fully loaded.
     ///
-    /// * `executable_name` – filename (not path) of the server binary; used
-    ///   only for PID discovery and error messages.
     /// * `bin_path` / `bin_dir` – absolute path to the executable and its
-    ///   directory; required for process management on *some* platforms.
-    /// * `server_args` – command‑line arguments describing the model source.
+    ///   directory.
+    /// * `server_args` – command‑line arguments of the server.
     /// * `load_budget` – time‑limit for model *loading* after the binary runs.
     /// * `retry_delay` – interval between `/health` polls.
     /// * `client` – client of the socket the server will listen on.
@@ -210,14 +208,6 @@ impl LmcppServer {
             }
             ServerStatus::ErrorOrOffline(_) => (), // Expected
         };
-
-        // let original = if !use_gpu {
-        //     let original = std::env::var("CUDA_VISIBLE_DEVICES").ok();
-        //     std::env::set_var("CUDA_VISIBLE_DEVICES", "");
-        //     original
-        // } else {
-        //     None
-        // };
 
         let mut guard = ServerProcessGuard::new(&bin_path, &bin_dir, &pidfile_path, &server_args)?;
 
@@ -308,7 +298,7 @@ impl LmcppServer {
         Ok(())
     }
 
-    /// One‑shot probe translating the current `/health` + `/props` responses
+    /// Probe translating the current `/health` + `/props` responses
     /// into a [`ServerStatus`] value.
     pub fn status(&self) -> ServerStatus {
         Self::server_status(
@@ -321,8 +311,7 @@ impl LmcppServer {
     /// Probe `/health` and `/props` with retries until `total_budget`
     /// is exhausted.
     ///
-    /// Returns a [`ServerStatus`] snapshot that never blocks longer than
-    /// `total_budget`.
+    /// Returns a [`ServerStatus`] snapshot.
     pub fn server_status(
         client: &Box<dyn ServerClient>,
         total_budget: Duration,
@@ -404,7 +393,7 @@ impl LmcppServer {
 
                     return ServerStatus::RunningModel(model_name);
                 }
-                // any non-alive (or transport) error: retry if time remains
+                // any error: retry if time remains
                 Err(e) => {
                     if Instant::now() >= deadline {
                         return ServerStatus::ErrorOrOffline(format!(
