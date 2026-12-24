@@ -96,7 +96,6 @@ use crate::{
 };
 
 const DEFAULT_PROJECT_NAME: &str = "llama_cpp_toolchain";
-const DEFAULT_FAIL_LIMIT: u8 = 3;
 
 /// https://github.com/ggml-org/llama.cpp/releases/tag/b13368
 /// 2026/12/16
@@ -139,9 +138,6 @@ pub struct LmcppToolChain {
         dir.try_into()
     })]
     pub override_root: Option<ValidDir>,
-
-    #[builder(default = DEFAULT_FAIL_LIMIT)]
-    pub fail_limit: u8,
 
     /// The git revision that will be checked out.  Accepts *tags*.
     /// Defaults to `LLAMA_CPP_DEFAULT_TAG`.
@@ -201,7 +197,6 @@ impl LmcppToolChain {
         let mut recipe = LmcppRecipe::new(
             &self.project,
             &self.override_root,
-            self.fail_limit,
             &self.repo_tag,
             &self.compute_cfg,
             &self.mode,
@@ -220,7 +215,6 @@ impl LmcppToolChain {
         let mut recipe = LmcppRecipe::new(
             &self.project,
             &self.override_root,
-            self.fail_limit,
             &self.repo_tag,
             &self.compute_cfg,
             &self.mode,
@@ -236,7 +230,6 @@ impl LmcppToolChain {
         let mut recipe = LmcppRecipe::new(
             &self.project,
             &self.override_root,
-            self.fail_limit,
             &self.repo_tag,
             &self.compute_cfg,
             &self.mode,
@@ -348,12 +341,6 @@ impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
             return Err(LmcppError::InvalidConfig {
                 field: "repo_tag",
                 reason: "cannot be empty".into(),
-            });
-        }
-        if chain.fail_limit == 0 {
-            return Err(LmcppError::InvalidConfig {
-                field: "fail_limit",
-                reason: "must be greater than zero".into(),
             });
         }
 
@@ -710,10 +697,6 @@ mod tests {
             (
                 "empty repo_tag",
                 LmcppToolChain::builder().repo_tag("").build_only().build(),
-            ),
-            (
-                "zero fail_limit",
-                LmcppToolChain::builder().fail_limit(0).build_only().build(),
             ),
             (
                 "empty build-arg",

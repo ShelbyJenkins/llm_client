@@ -36,9 +36,8 @@
 //!      or status no longer line up with the current request.
 //!
 //! 5. **Failure handling & self-healing**  
-//!    * Tracks a *fail counter*; after `fail_limit` consecutive errors the
-//!      `working_dir` and `bin` directories are purged and the next invocation starts
-//!      from scratch.
+//!    * Every attempt first empties the `working_dir` and `bin` directories, so
+//!      it starts from scratch.
 //!
 //! 6. **Finalisation**  
 //!    * Marks the fresh binary as executable (Unix).  
@@ -94,7 +93,6 @@ pub struct LmcppRecipe {
     pub root_dir: ValidDir,
     pub working_dir: ValidDir,
     pub bin_dir: ValidDir,
-    pub fail_limit: u8,
     pub version: String,
     pub state_file: PathBuf,
 }
@@ -108,7 +106,6 @@ impl LmcppRecipe {
     pub fn new(
         project: &str,
         override_root: &Option<ValidDir>,
-        fail_limit: u8,
         repo_tag: &str,
         compute_cfg: &ComputeBackendConfig,
         mode: &LmcppBuildInstallMode,
@@ -116,7 +113,6 @@ impl LmcppRecipe {
     ) -> LmcppResult<Self> {
         assert!(!project.is_empty(), "Project name cannot be empty");
         assert!(!repo_tag.is_empty(), "Repo tag cannot be empty");
-        assert!(fail_limit > 0, "Fail limit must be greater than zero");
         assert!(
             !build_args.iter().any(|s| s.is_empty()),
             "A build argument cannot be empty"
@@ -206,7 +202,6 @@ impl LmcppRecipe {
             root_dir,
             working_dir,
             bin_dir,
-            fail_limit,
             version,
             state_file,
             expected_build_args: build_args.clone(),
@@ -317,7 +312,6 @@ impl LmcppRecipe {
 
         match inner_result {
             Ok(bin_path) => {
-                self.cfg.fail_count = 0;
                 self.store_cfg()?;
                 Ok(LmcppToolchainOutcome {
                     duration: t0.elapsed(),
@@ -341,19 +335,7 @@ impl LmcppRecipe {
             }
             Err(e) => {
                 self.cfg.status = LmcppBuildInstallStatus::NotBuiltOrInstalled;
-                self.cfg.fail_count = self.cfg.fail_count.saturating_add(1);
-                let n = self.cfg.fail_count;
-
-                if n >= self.fail_limit {
-                    crate::error!(
-                        "{n} consecutive failures - purging {} and starting fresh",
-                        self.root_dir.display()
-                    );
-                    self.reset_toolchain()?;
-                } else {
-                    crate::error!(" {n} consecutive failures");
-                    self.store_cfg()?;
-                };
+                self.store_cfg()?;
                 Ok(LmcppToolchainOutcome {
                     duration: t0.elapsed(),
                     bin_path: None,
@@ -602,7 +584,6 @@ impl LmcppRecipe {
 
     fn reset_toolchain(&mut self) -> LmcppResult<()> {
         // Stored first, so that a half-emptied folder never counts as installed.
-        self.cfg.fail_count = 0;
         self.cfg.status = LmcppBuildInstallStatus::NotBuiltOrInstalled;
         self.store_cfg()?;
         // What cannot be deleted yet does no harm, and the next install deletes it.
@@ -745,7 +726,6 @@ pub struct LmcppToolchainState {
     status: LmcppBuildInstallStatus,
     compute_backend: Option<ComputeBackend>,
     actual_build_args: ArgSet,
-    fail_count: u8,
 }
 
 /// What to do while another thread or process holds the lock.
@@ -759,92 +739,6 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::error::LmcppError;
-
-    /* ────────────────────────────────────────────────────────────────
-     *  Helper: a “dummy” recipe that never succeeds
-     * ───────────────────────────────────────────────────────────── */
-
-    /// A minimal harness that exercises the *failure* paths of
-    /// `LmcppRecipe::run` / `reset_toolchain` without invoking CMake,
-    /// downloading archives, etc.
-    struct DummyRecipe {
-        chain: LmcppRecipe,
-    }
-
-    impl DummyRecipe {
-        fn new(root: &std::path::Path, fail_limit: u8) -> Self {
-            let override_root = Some(ValidDir::new(root).unwrap());
-
-            let chain = LmcppRecipe::new(
-                "dummy_project",            // project
-                &override_root,             // override_root
-                fail_limit,                 // fail‑limit
-                "v0",                       // repo_tag
-                &ComputeBackendConfig::Cpu, // backend = CPU
-                &LmcppBuildInstallMode::BuildOnly,
-                &ArgSet::default(), // no build‑args
-            )
-            .unwrap();
-
-            Self { chain }
-        }
-
-        /// Deliberately *fails* and triggers the same error‑handling
-        /// branches that `LmcppRecipe::run` would exercise after a build error.
-        fn run_toolchain(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
-            // Simulate a failed build/install attempt ────────────────
-            let build_err = LmcppError::InvalidConfig {
-                field: "dummy_field",
-                reason: "Simulated failure for testing purposes".into(),
-            };
-
-            // Increment the fail counter exactly the way `run` does —
-            // including the “reset or store” logic.
-            self.chain.cfg.fail_count = self.chain.cfg.fail_count.saturating_add(1);
-            let n = self.chain.cfg.fail_count;
-
-            if n >= self.chain.fail_limit {
-                self.chain.reset_toolchain()?; // purge working_dir & bin_dir
-            } else {
-                self.chain.store_cfg()?; // just persist state
-            }
-
-            Err(build_err.into())
-        }
-    }
-
-    /* ────────────────────────────────────────────────────────────────
-     *   reset_toolchain() is called after N consecutive failures
-     * ───────────────────────────────────────────────────────────── */
-
-    #[test]
-    fn resets_after_n_fails() {
-        let tmp = tempdir().unwrap();
-        let root = tmp.path();
-
-        // fail‑limit == 1   →  every failure purges the directories
-        let mut recipe = DummyRecipe::new(root, /*fail_limit=*/ 1);
-
-        /* 1️⃣  First run — fails but *also* resets right away
-         *     because n==fail_limit.                                */
-        let _ = recipe.run_toolchain().expect_err("must fail #1");
-
-        /* Create a sentinel file inside bin/ that should disappear
-         * when reset_toolchain() is triggered again.                */
-        std::fs::create_dir_all(&recipe.chain.bin_dir).unwrap();
-        let sentry = recipe.chain.bin_dir.join("sentry");
-        std::fs::write(&sentry, b"x").unwrap();
-        assert!(sentry.exists(), "sentry file must exist before 2nd run");
-
-        /* 2️⃣  Second failure — should purge bin/ and therefore the sentinel. */
-        let _ = recipe.run_toolchain().expect_err("must fail #2");
-
-        assert!(
-            !sentry.exists(),
-            "sentry file must be removed by reset_toolchain()"
-        );
-    }
 
     /* ────────────────────────────────────────────────────────────────
      *  finalise() moves artefacts and validates fingerprint
@@ -858,7 +752,6 @@ mod tests {
         let mut recipe = LmcppRecipe::new(
             "finalise_test",
             &override_root,
-            3, // fail‑limit (unused here)
             "v0",
             &ComputeBackendConfig::Cpu,
             &LmcppBuildInstallMode::BuildOnly, // fingerprint expects “Built”
@@ -925,7 +818,6 @@ mod tests {
         LmcppRecipe::new(
             "test_project",             // project
             &override_root,             // override_root
-            3,                          // fail_limit
             "test-tag",                 // repo_tag
             &ComputeBackendConfig::Cpu, // compute_cfg
             &mode,
@@ -960,7 +852,6 @@ mod tests {
         let mut install_recipe = LmcppRecipe::new(
             "test_project",
             &Some(root_dir.clone()),
-            3,
             "test-tag",
             &ComputeBackendConfig::Cpu,
             &LmcppBuildInstallMode::InstallOnly,
@@ -975,7 +866,6 @@ mod tests {
         let build_recipe = LmcppRecipe::new(
             "test_project".into(),
             &Some(root_dir),
-            3,
             "test-tag".into(),
             &ComputeBackendConfig::Cpu,
             &LmcppBuildInstallMode::BuildOnly,
@@ -1010,7 +900,6 @@ mod tests {
                 LmcppRecipe::new(
                     "lock_test",
                     &Some(root_dir),
-                    3,
                     "v1",
                     &ComputeBackendConfig::Cpu,
                     &LmcppBuildInstallMode::BuildOrInstall,
