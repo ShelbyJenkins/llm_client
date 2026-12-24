@@ -693,7 +693,13 @@ impl LmcppRecipe {
             .map_err(|e| LmcppError::file_system("open lock file", &lock_path, e))?;
 
         let locked = match if_held {
-            IfHeld::Wait => file.lock_exclusive().map(|()| true),
+            IfHeld::Wait => loop {
+                match file.lock_exclusive() {
+                    // A signal arrived; the lock is still held.
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    locked => break locked.map(|()| true),
+                }
+            },
             IfHeld::Fail => file.try_lock_exclusive(),
         };
         match locked {
