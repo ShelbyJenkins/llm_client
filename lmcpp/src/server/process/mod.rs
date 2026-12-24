@@ -3,7 +3,7 @@ pub mod guard;
 pub mod kill;
 pub mod pid;
 
-pub use error::*;
+pub use error::ProcessError;
 pub use kill::*;
 pub use pid::*;
 
