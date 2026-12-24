@@ -55,7 +55,7 @@ use crate::{
 };
 
 #[derive(Serialize, Deserialize, Debug, Clone, Command, Builder)]
-#[builder(derive(Debug, Clone), on(String, into), finish_fn(vis = "", name = build_internal))]
+#[builder(derive(Debug, Clone), on(String, into), on(CsvValues, into), finish_fn(vis = "", name = build_internal))]
 #[command(executable = "overwritten_at_runtime")]
 pub struct ServerArgs {
     // ──────────────── Model selection ─────────────────
@@ -68,7 +68,7 @@ pub struct ServerArgs {
     /// Other files of a split model, if they are not next to `model`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--shard")]
-    pub shards: Option<Vec<String>>,
+    pub shards: Option<CsvValues>,
 
     // ────────────────── Server identity / binding ───────────────────
     /// Custom alias to identify the model instance. This name may appear in the
@@ -602,7 +602,7 @@ pub struct ServerArgs {
     /// can be repeated for multiple overrides.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--override-kv")]
-    pub override_kv: Option<Vec<String>>,
+    pub override_kv: Option<CsvValues>,
 
     // ─────────────── LoRA / control-vector loading ────────────────
     /// Path to a LoRA adapter file to load. LoRA adapters apply learned weight
@@ -610,24 +610,24 @@ pub struct ServerArgs {
     /// load and merge several LoRA adapters at startup.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--lora")]
-    pub lora: Option<Vec<String>>,
+    pub lora: Option<CsvValues>,
 
     /// LoRA adapters with a scale, each as `FILE:SCALE`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--lora-scaled")]
-    pub lora_scaled: Option<Vec<String>>,
+    pub lora_scaled: Option<CsvValues>,
 
     /// Path to a control vector file to add to the model. Control vectors are like
     /// trainable prompts or biases that can steer model behavior (for example, style
     /// or content filtering cues). Multiple control vectors can be added.  
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--control-vector")]
-    pub control_vector: Option<Vec<String>>,
+    pub control_vector: Option<CsvValues>,
 
     /// Control vectors with a scale, each as `FILE:SCALE`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--control-vector-scaled")]
-    pub control_vector_scaled: Option<Vec<String>>,
+    pub control_vector_scaled: Option<CsvValues>,
 
     /// Layers to apply the control vectors to.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1472,6 +1472,34 @@ pub struct LayerRange {
 impl Arg for LayerRange {
     fn append_arg(&self, command: &mut std::process::Command) {
         command.args([self.start.to_string(), self.end.to_string()]);
+    }
+}
+
+/// Values of an option that the server splits at commas. Each is quoted, so it can contain them.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(transparent)]
+pub struct CsvValues(pub Vec<String>);
+
+impl From<Vec<String>> for CsvValues {
+    fn from(values: Vec<String>) -> Self {
+        Self(values)
+    }
+}
+
+impl Arg for CsvValues {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        let quoted: Vec<_> = self
+            .0
+            .iter()
+            .map(|value| format!("\"{}\"", value.replace('"', "\"\"")))
+            .collect();
+        command.arg(quoted.join(","));
+    }
+
+    fn append_option(&self, name: &str, command: &mut std::process::Command) {
+        if !self.0.is_empty() {
+            self.append_arg(command.arg(name));
+        }
     }
 }
 
