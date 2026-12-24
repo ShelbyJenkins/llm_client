@@ -147,7 +147,7 @@ impl UdsClient {
         let len = body.len(); // cache for reuse in the header
 
         // Write the request line and headers in one buffered burst.
-        {
+        let sent = (|| {
             let mut writer = std::io::BufWriter::new(&mut stream);
             write!(
                 writer,
@@ -160,15 +160,31 @@ impl UdsClient {
             if len > 0 {
                 writer.write_all(body)?; // copy payload bytes, if any
             }
-            writer.flush()?; // send everything immediately
-        } // writer dropped here, releasing its borrow on the stream
+            writer.flush() // send everything immediately
+        })(); // writer dropped here, releasing its borrow on the stream
 
         // Set up a buffered reader for the response.
         let mut reader = BufReader::new(stream);
 
         // Read the status line (e.g. "HTTP/1.1 200 OK\r\n").
         let mut line = String::new();
-        reader.read_line(&mut line)?;
+        match sent {
+            // The server rejects a request that is too large without reading all of it.
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                if !matches!(reader.read_line(&mut line), Ok(1..)) {
+                    return Err(e.into());
+                }
+            }
+            sent => {
+                sent?;
+                reader.read_line(&mut line)?;
+            }
+        }
         let status: u16 = line
             .split_whitespace()
             .nth(1) // second token is the status code
