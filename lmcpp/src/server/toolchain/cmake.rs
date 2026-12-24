@@ -1,9 +1,9 @@
-use std::{
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{path::Path, process::Command};
 
-use crate::error::{LmcppError, LmcppResult};
+use crate::{
+    error::{LmcppError, LmcppResult},
+    server::process::output::OutputTail,
+};
 
 pub fn cmake_is_available() -> LmcppResult<()> {
     //   Locate the executable
@@ -95,6 +95,15 @@ pub fn cmake_build_project(working_dir: &Path) -> LmcppResult<()> {
         .map(|n| n.get())
         .unwrap_or(1);
 
+    let spawn_err = |e| LmcppError::FileSystem {
+        operation: "spawn cmake --build",
+        path: working_dir.to_path_buf(),
+        source: e,
+    };
+    // Compilers write errors to stderr, but some build tools print them to stdout.
+    let (output, stderr) = std::io::pipe().map_err(spawn_err)?;
+    let stdout = stderr.try_clone().map_err(spawn_err)?;
+
     let mut cmd = Command::new("cmake");
     cmd.arg("--build")
         .arg("build")
@@ -105,29 +114,21 @@ pub fn cmake_build_project(working_dir: &Path) -> LmcppResult<()> {
         .arg("-t")
         .arg("llama-server")
         .current_dir(working_dir)
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+        .stdout(stdout)
+        .stderr(stderr);
 
     crate::trace!("Running cmake command: {:?}", cmd);
 
     // 3. Run it once and stream output live
-    let status = cmd.status().map_err(|e| LmcppError::FileSystem {
-        operation: "spawn cmake --build",
-        path: working_dir.to_path_buf(),
-        source: e,
-    })?;
+    let output = OutputTail::follow(output);
+    let status = cmd.status().map_err(spawn_err)?;
+    drop(cmd); // closes our ends of the pipe
+    let last_lines = output.last_lines();
 
     if !status.success() {
-        if let Some(code) = status.code() {
-            return Err(LmcppError::BuildFailed(format!(
-                "cmake --build failed (exit code {code}). \
-                   Scroll up for the first compiler/linker error."
-            )));
-        } else {
-            return Err(LmcppError::BuildFailed(format!(
-                "cmake --build was terminated by a signal"
-            )));
-        }
+        return Err(LmcppError::BuildFailed(format!(
+            "cmake --build failed ({status}). The end of its output:\n{last_lines}"
+        )));
     }
 
     crate::trace!("cmake completed successfully");

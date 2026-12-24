@@ -20,13 +20,13 @@ use std::{
     io::Write,
     num::NonZeroU64,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus, Stdio},
     time::Duration,
 };
 
 use wait_timeout::ChildExt;
 
-use super::{error::*, kill::*, pid::*, *};
+use super::{error::*, kill::*, output::OutputTail, pid::*, *};
 use crate::server::types::start_args::ServerArgs;
 
 /// RAII handle owning a running server instance.
@@ -46,6 +46,8 @@ pub struct ServerProcessGuard {
     child: std::sync::RwLock<Option<Child>>,
     /// Absolute path to the pid‑file created on successful launch.
     pidfile: PathBuf,
+    /// What the server writes to stderr; `None` if that isn’t piped.
+    output: Option<OutputTail>,
     /// Windows‑only: RAII wrapper around the Job object.
     _job: attach::JobGuard,
     /// macOS: our end of the server’s terminal. Linux: keeps the launching thread alive.
@@ -73,7 +75,8 @@ impl ServerProcessGuard {
         // Always passed, because the server's default is four requests that share one context.
         let parallel = server_args.parallel.unwrap_or(NonZeroU64::MIN).to_string();
         cmd.args(server_args.command().get_args())
-            .args(["--parallel", &parallel, "--no-webui"]);
+            .args(["--parallel", &parallel, "--no-webui"])
+            .stderr(Stdio::piped());
 
         let mut pidfile_handle = create_pidfile(&pidfile_path)?;
 
@@ -131,6 +134,8 @@ impl ServerProcessGuard {
             Ok(()) => {
                 let pid = child.id();
                 slot.take();
+                // Waits until the rest of the log is shown.
+                self.last_output();
                 // Leave a pid-file that holds another PID.
                 if std::fs::read_to_string(&self.pidfile)
                     .is_ok_and(|s| s.trim().parse::<u32>().is_ok_and(|other| other != pid))
@@ -156,6 +161,24 @@ impl ServerProcessGuard {
                 Err(e)
             }
         }
+    }
+
+    /// `None` while the server runs.
+    pub fn exit_status(&self) -> Result<Option<ExitStatus>> {
+        let mut slot = self.child.write().expect("Failed to acquire write lock");
+        let child = slot.as_mut().expect("Child process not spawned");
+        child.try_wait().map_err(|e| ProcessError::CommandFailed {
+            action: "get exit status",
+            source: e.into(),
+        })
+    }
+
+    /// The end of the server’s log. Call it when the server has ended.
+    pub fn last_output(&self) -> String {
+        self.output
+            .as_ref()
+            .map(OutputTail::last_lines)
+            .unwrap_or_default()
     }
 
     fn kill_child(child: &mut Child) -> Result<()> {
@@ -229,6 +252,7 @@ impl ServerProcessGuard {
         Self {
             child: None.into(),
             pidfile: PathBuf::from("/dummy/path"),
+            output: None,
             _job: (),
             _life: std::sync::mpsc::channel().0,
         }
@@ -239,6 +263,7 @@ impl ServerProcessGuard {
         Self {
             child: None.into(),
             pidfile: PathBuf::from("/dummy/path"),
+            output: None,
             _job: (),
             _life: attach::Lifeline(None),
         }
@@ -249,6 +274,7 @@ impl ServerProcessGuard {
         Self {
             child: None.into(),
             pidfile: PathBuf::from("/dummy/path"),
+            output: None,
             _job: attach::JobGuard(None),
             _life: (),
         }
@@ -314,11 +340,12 @@ mod attach {
         let launched = launched
             .recv()
             .expect("the launching thread sends its result");
-        let child = launched.map_err(|e| ProcessError::CommandFailed {
+        let mut child = launched.map_err(|e| ProcessError::CommandFailed {
             action: "spawn child process",
             source: e.into(),
         })?;
         Ok(ServerProcessGuard {
+            output: child.stderr.take().map(OutputTail::follow),
             child: Some(child).into(),
             pidfile,
             _job: (),
@@ -390,12 +417,13 @@ mod attach {
                 Ok(())
             })
         };
-        let child = cmd.spawn().map_err(|e| ProcessError::CommandFailed {
+        let mut child = cmd.spawn().map_err(|e| ProcessError::CommandFailed {
             action: "spawn",
             source: Box::new(e),
         })?;
 
         Ok(ServerProcessGuard {
+            output: child.stderr.take().map(OutputTail::follow),
             child: Some(child).into(),
             pidfile,
             _job: (),
@@ -469,7 +497,7 @@ mod attach {
 
         // ── 3. Spawn the child process normally ───────────────────────────────
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP.0);
-        let child = cmd.spawn().map_err(|e| ProcessError::CommandFailed {
+        let mut child = cmd.spawn().map_err(|e| ProcessError::CommandFailed {
             action: "spawn",
             source: Box::new(e),
         })?;
@@ -495,6 +523,7 @@ mod attach {
             .expect("job handle should still be present");
 
         Ok(ServerProcessGuard {
+            output: child.stderr.take().map(OutputTail::follow),
             child: Some(child).into(),
             pidfile,
             _job: JobGuard(Some(hjob)), // RAII: handle closed (and tree killed) on Drop

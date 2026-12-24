@@ -1,6 +1,7 @@
 pub mod error;
 pub mod guard;
 pub mod kill;
+pub mod output;
 pub mod pid;
 
 pub use error::ProcessError;

@@ -269,21 +269,25 @@ impl LmcppServer {
                 // still loading the correct model → wait and retry
                 ServerStatus::Loading => (),
 
-                // the socket can open late, e.g. while Metal compiles its shaders
-                ServerStatus::ErrorOrOffline(_) if pid_alive(guard.pid())? => (),
+                ServerStatus::ErrorOrOffline(_) => match guard.exit_status()? {
+                    // the socket can open late, e.g. while Metal compiles its shaders
+                    None => (),
 
-                // this should fail instantly
-                ServerStatus::ErrorOrOffline(msg) => {
-                    guard.stop()?;
-                    return Err(LmcppError::ServerLaunch(format!(
-                        "Server failed to start: {msg}"
-                    )));
-                }
+                    // this should fail instantly
+                    Some(exit_status) => {
+                        guard.stop()?;
+                        return Err(LmcppError::ServerLaunch(format!(
+                            "Server failed to start ({exit_status}). The end of its log:\n{}",
+                            guard.last_output()
+                        )));
+                    }
+                },
             }
             if Instant::now() >= deadline {
                 guard.stop()?;
                 return Err(LmcppError::ServerLaunch(format!(
-                    "Timed out after {overall_budget:?} waiting for model to load"
+                    "Timed out after {overall_budget:?} waiting for model to load. The end of the server's log:\n{}",
+                    guard.last_output()
                 )));
             }
             sleep(retry_delay);
