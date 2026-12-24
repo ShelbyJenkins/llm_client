@@ -417,32 +417,34 @@ impl LmcppRecipe {
             .repo_tag
             .as_ref()
             .expect("Repo tag set in constructor");
-        let repo_url = Self::LLAMA_CPP_REPO_URL;
+        let backend = self
+            .cfg
+            .compute_backend
+            .expect("Compute backend set in constructor");
+        let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
 
-        let url = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            format!(
-                "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-ubuntu-x64.tar.gz"
-            )
-        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-            format!(
-                "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-ubuntu-arm64.tar.gz"
-            )
-        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            format!(
-                "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-macos-arm64.tar.gz"
-            )
-        } else if cfg!(target_os = "windows") {
-            format!(
-                "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-win-cuda-12.4-x64.zip"
-            )
-        } else {
-            return Err(LmcppError::BackendUnavailable {
-                what: "Llama.cpp",
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-                reason: "There is no ready-made server for this platform".to_string(),
-            });
+        // The CUDA versions in these names change from release to release.
+        let file = match (os, arch, backend) {
+            ("linux", "x86_64", ComputeBackend::Cpu) => "ubuntu-x64.tar.gz",
+            ("linux", "x86_64", ComputeBackend::Cuda) => "ubuntu-cuda-12.8-x64.tar.gz",
+            ("linux", "aarch64", ComputeBackend::Cpu) => "ubuntu-arm64.tar.gz",
+            ("linux", "aarch64", ComputeBackend::Cuda) => "ubuntu-cuda-13.5-arm64.tar.gz",
+            ("macos", "aarch64", ComputeBackend::Metal) => "macos-arm64.tar.gz",
+            ("windows", _, ComputeBackend::Cpu) => "win-cpu-x64.zip",
+            ("windows", _, ComputeBackend::Cuda) => "win-cuda-12.4-x64.zip",
+            _ => {
+                return Err(LmcppError::BackendUnavailable {
+                    what: "Llama.cpp",
+                    os,
+                    arch,
+                    reason: format!("There is no ready-made {backend} server for this platform"),
+                });
+            }
         };
+        let url = format!(
+            "{}/releases/download/{repo_tag}/llama-{repo_tag}-bin-{file}",
+            Self::LLAMA_CPP_REPO_URL
+        );
 
         if cfg!(windows) {
             super::zip::download_and_extract_zip(&url, working_dir, "llama_cpp_binary")?;

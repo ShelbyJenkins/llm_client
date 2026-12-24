@@ -415,7 +415,10 @@ pub enum LmcppBuildInstallMode {
     BuildOnly,
 
     /// Download and extract a *pre-built* archive if one exists for the current
-    /// platform; errors otherwise.
+    /// platform and backend; errors otherwise.
+    ///
+    /// NVIDIA's CUDA libraries (version 12, on ARM Linux 13) are not downloaded. Without
+    /// them, a CUDA server silently runs on the CPU.
     InstallOnly,
 
     /// First *try* a source build; on failure, fall back to `InstallOnly`.
@@ -515,7 +518,7 @@ impl std::fmt::Display for LmcppToolchainOutcome {
 pub enum ComputeBackendConfig {
     /// Use the fastest backend detected on this platform.
     Default,
-    /// Force a pure CPU build (always succeeds).
+    /// Force a pure CPU build (on macOS only from source).
     Cpu,
     /// Require CUDA – error out if no NVIDIA GPU is found.
     Cuda,

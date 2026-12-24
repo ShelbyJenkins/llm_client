@@ -52,6 +52,8 @@ pub fn runtime_variants() -> Vec<(ComputeBackendConfig, LmcppBuildInstallMode)> 
     }
 
     cases.push((ComputeBackendConfig::Cpu, LmcppBuildInstallMode::BuildOnly));
+    // There is no ready-made server without Metal.
+    #[cfg(not(target_os = "macos"))]
     cases.push((
         ComputeBackendConfig::Cpu,
         LmcppBuildInstallMode::InstallOnly,
