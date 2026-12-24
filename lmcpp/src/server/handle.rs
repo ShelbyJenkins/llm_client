@@ -239,6 +239,14 @@ impl LmcppServer {
         let deadline = Instant::now() + overall_budget;
         loop {
             match Self::server_status(&client, Duration::from_secs(3), retry_delay) {
+                ServerStatus::RunningModel(_) if !pid_alive(guard.pid())? => {
+                    guard.stop()?;
+                    return Err(LmcppError::ServerLaunch(format!(
+                        "Another server already uses the address {}",
+                        client.host()
+                    )));
+                }
+
                 ServerStatus::RunningModel(running_model_name)
                     if model_ids_match(&running_model_name, &model_name) =>
                 {

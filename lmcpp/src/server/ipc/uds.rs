@@ -482,6 +482,10 @@ impl ServerClient for UdsClient {
     }
 
     fn stop(&self) -> Result<()> {
+        // A server that still answers here belongs to someone else.
+        if self.connect_stream().is_ok() {
+            return Ok(());
+        }
         match std::fs::remove_file(&self.base_url) {
             Ok(_) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()), // already gone → fine
