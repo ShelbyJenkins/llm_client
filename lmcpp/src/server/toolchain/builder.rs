@@ -43,7 +43,8 @@
 //!
 //! * The underlying recipe enforces **cross-process** and **cross-thread**
 //!   exclusivity, so multiple invocations are safe – one that finds the cache
-//!   directory locked waits, then uses what the other one installed.
+//!   directory locked waits, then uses what the other one installed, or fails
+//!   if that has other settings.
 //!
 //! # Caching layout
 //!
@@ -192,7 +193,7 @@ impl LmcppToolChain {
     /// Build *or* install (depending on [`self.mode`](LmcppToolChain::mode)) and
     /// return a rich [`LmcppToolchainOutcome`] with timing, status and
     /// binary path.  Waits while another process or thread installs the same
-    /// version.
+    /// version, and fails if that used other settings.
     pub fn run(&self) -> LmcppResult<LmcppToolchainOutcome> {
         if let Some(custom_bin_path) = &self.custom_bin_path {
             return self.validate_custom_bin_path(custom_bin_path);

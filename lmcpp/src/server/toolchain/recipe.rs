@@ -250,13 +250,24 @@ impl LmcppRecipe {
 
         // Whoever held the lock may have installed what we need.
         let stored = Self::load_cfg(&self.state_file)?;
+        let changed = stored.status != self.cfg.status
+            || *stored.actual_build_args != *self.cfg.actual_build_args;
         self.cfg.status = stored.status;
         self.cfg.actual_build_args = stored.actual_build_args;
-        if let Ok(outcome) = self.validate() {
-            return Ok(LmcppToolchainOutcome {
-                duration: t0.elapsed(),
-                ..outcome
-            });
+        match self.validate() {
+            Ok(outcome) => {
+                return Ok(LmcppToolchainOutcome {
+                    duration: t0.elapsed(),
+                    ..outcome
+                });
+            }
+            // It was installed just now with other settings, so somebody is about to use it.
+            Err(e @ LmcppError::Fingerprint { .. })
+                if changed && self.cfg.status != LmcppBuildInstallStatus::NotBuiltOrInstalled =>
+            {
+                return Err(e);
+            }
+            Err(_) => {}
         }
 
         self.reset_toolchain()?;
