@@ -68,7 +68,7 @@ use std::{
     fs::{File, OpenOptions},
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError},
 };
 
 use fs4::fs_std::FileExt;
@@ -675,13 +675,17 @@ impl LmcppRecipe {
             match if_held {
                 // If the holder panicked, `run` starts over, as it does after a killed process.
                 IfHeld::Wait => m.lock().unwrap_or_else(PoisonError::into_inner),
-                IfHeld::Fail => m.try_lock().map_err(|e| {
-                    LmcppError::file_system(
-                        "tool-chain dir is already being modified by another thread",
-                        self.root_dir.as_ref(),
-                        std::io::Error::new(ErrorKind::Other, e.to_string()),
-                    )
-                })?,
+                IfHeld::Fail => match m.try_lock() {
+                    Ok(guard) => guard,
+                    Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                    Err(e) => {
+                        return Err(LmcppError::file_system(
+                            "tool-chain dir is already being modified by another thread",
+                            self.root_dir.as_ref(),
+                            std::io::Error::new(ErrorKind::Other, e.to_string()),
+                        ));
+                    }
+                },
             }
         };
 
