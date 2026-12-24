@@ -419,9 +419,13 @@ impl LmcppRecipe {
             .expect("Repo tag set in constructor");
         let repo_url = Self::LLAMA_CPP_REPO_URL;
 
-        let url = if cfg!(target_os = "linux") {
+        let url = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             format!(
                 "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-ubuntu-x64.tar.gz"
+            )
+        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            format!(
+                "{repo_url}/releases/download/{repo_tag}/llama-{repo_tag}-bin-ubuntu-arm64.tar.gz"
             )
         } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             format!(
