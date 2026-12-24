@@ -38,7 +38,7 @@ pub enum LmcppError {
     #[error("fingerprint mismatch: {reason}")]
     Fingerprint { reason: String },
 
-    #[error("{operation} failed for '{path}'")]
+    #[error("{operation} failed for '{path}': {source}")]
     FileSystem {
         operation: &'static str,
         path: std::path::PathBuf,
