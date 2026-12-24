@@ -5,7 +5,7 @@ use crate::{
     LmcppServer,
     client::types::generation_settings::MediaPrompt,
     error::{LmcppError, LmcppResult},
-    server::ipc::{ClientError, ServerClientExt},
+    server::ipc::ServerClientExt,
 };
 
 impl LmcppServer {
@@ -19,13 +19,12 @@ impl LmcppServer {
             let embds: EmbeddingsResponse = self.client.post("/embedding", req)?;
 
             let [item]: [EmbeddingResponse; 1] =
-                embds.try_into().map_err(|v: Vec<_>| ClientError::Remote {
-                    code: 500,
-                    message: format!(
-                        "Expected exactly one embedding in response, got {}",
-                        v.len()
-                    ),
-                })?;
+                embds
+                    .try_into()
+                    .map_err(|v: Vec<_>| LmcppError::InvalidConfig {
+                        field: "input",
+                        reason: format!("must be a single input, got {}", v.len()),
+                    })?;
 
             Ok(item)
         })

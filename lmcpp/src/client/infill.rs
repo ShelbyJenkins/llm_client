@@ -7,18 +7,15 @@ use crate::{
         completion::{CompletionRequest, CompletionResponse},
         generation_settings::Prompt,
     },
-    error::LmcppResult,
-    server::ipc::{ClientError, ResponseStream, ServerClientExt},
+    error::{LmcppError, LmcppResult},
+    server::ipc::{ResponseStream, ServerClientExt},
 };
 
 impl LmcppServer {
-    pub fn infill<A: InfillRequestProvider>(
-        &self,
-        request: A,
-    ) -> Result<CompletionResponse, ClientError> {
+    pub fn infill<A: InfillRequestProvider>(&self, request: A) -> LmcppResult<CompletionResponse> {
         request.with_request(|req| {
             req.require_text_prompt()?;
-            self.client.post("/infill", req)
+            Ok(self.client.post("/infill", req)?)
         })
     }
 
@@ -90,12 +87,12 @@ pub struct InfillRequest {
 
 impl InfillRequest {
     /// The server means to refuse other prompts, but answers as if there was none.
-    fn require_text_prompt(&self) -> Result<(), ClientError> {
+    fn require_text_prompt(&self) -> LmcppResult<()> {
         match self.completion.prompt {
             None | Some(Prompt::Text(_)) => Ok(()),
-            Some(Prompt::Tokens(_) | Prompt::Media(_)) => Err(ClientError::Remote {
-                code: 400,
-                message: "\"prompt\" must be a string".into(),
+            Some(Prompt::Tokens(_) | Prompt::Media(_)) => Err(LmcppError::InvalidConfig {
+                field: "prompt",
+                reason: "must be a string".into(),
             }),
         }
     }
