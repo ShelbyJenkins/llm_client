@@ -581,7 +581,11 @@ impl LmcppRecipe {
         let new_file = self.state_file.with_extension("new");
         confy::store_path(&new_file, &self.cfg)
             .map_err(|e| std::io::Error::other(e.to_string()))
-            .and_then(|()| std::fs::rename(&new_file, &self.state_file))
+            .and_then(|()| {
+                // Windows refuses to replace a file that a virus scanner has open.
+                std::fs::rename(&new_file, &self.state_file)
+                    .or_else(|_| std::fs::copy(&new_file, &self.state_file).map(|_| ()))
+            })
             .map_err(|e| LmcppError::file_system("saving toolchain state", &self.state_file, e))
     }
 
