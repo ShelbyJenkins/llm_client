@@ -110,6 +110,7 @@ impl LmcppRecipe {
         compute_cfg: &ComputeBackendConfig,
         mode: &LmcppBuildInstallMode,
         build_args: &ArgSet,
+        if_missing: IfMissing,
     ) -> LmcppResult<Self> {
         assert!(!project.is_empty(), "Project name cannot be empty");
         assert!(!repo_tag.is_empty(), "Repo tag cannot be empty");
@@ -137,9 +138,9 @@ impl LmcppRecipe {
         }
 
         let version = format!("llama_cpp_{}_{}", repo_tag, compute_backend);
-        let root_dir = Self::resolve_root(override_root.as_ref(), &project)?;
-        let working_dir = ValidDir::new(root_dir.join(&version).join("working_dir"))?;
-        let bin_dir = ValidDir::new(root_dir.join(&version).join("bin"))?;
+        let root_dir = Self::resolve_root(override_root.as_ref(), &project, if_missing)?;
+        let working_dir = if_missing.dir(root_dir.join(&version).join("working_dir"))?;
+        let bin_dir = if_missing.dir(root_dir.join(&version).join("bin"))?;
 
         // Ensure the working_dir and bin_dir exist inside root_dir, and all are on the same filesystem.
         #[cfg(debug_assertions)]
@@ -468,18 +469,22 @@ impl LmcppRecipe {
         Ok(bin_path)
     }
 
-    fn resolve_root(override_root: Option<&ValidDir>, project: &str) -> LmcppResult<ValidDir> {
+    fn resolve_root(
+        override_root: Option<&ValidDir>,
+        project: &str,
+        if_missing: IfMissing,
+    ) -> LmcppResult<ValidDir> {
         // ── 0. Environment override, but only if the variable is *actually* set ─────
         let env_path = std::env::var_os(Self::LLAMA_CPP_ENV_OVERRIDE).map(PathBuf::from); //  None if not set
 
         // 1. explicit path from the caller
         if let Some(p) = override_root {
-            return ValidDir::new(p);
+            return if_missing.dir(p);
         }
 
         // 2. environment variable (only when set)
         if let Some(p) = env_path.as_ref() {
-            return ValidDir::new(p);
+            return if_missing.dir(p);
         }
 
         // 3. platform-native data directory
@@ -494,10 +499,10 @@ impl LmcppRecipe {
                     ),
                 )
             })?;
-        let p = ValidDir::new(project_dir.data_dir())?;
+        let p = if_missing.dir(project_dir.data_dir())?;
 
         #[cfg(unix)]
-        {
+        if matches!(if_missing, IfMissing::Create) {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| LmcppError::file_system("resolve_root", p.as_ref(), e))?;
@@ -728,6 +733,22 @@ pub struct LmcppToolchainState {
     actual_build_args: ArgSet,
 }
 
+/// What to do about a folder that does not exist.
+#[derive(Clone, Copy)]
+pub enum IfMissing {
+    Create,
+    Fail,
+}
+
+impl IfMissing {
+    fn dir<P: AsRef<Path>>(self, path: P) -> LmcppResult<ValidDir> {
+        match self {
+            IfMissing::Create => ValidDir::new(path),
+            IfMissing::Fail => ValidDir::existing(path),
+        }
+    }
+}
+
 /// What to do while another thread or process holds the lock.
 enum IfHeld {
     Wait,
@@ -756,6 +777,7 @@ mod tests {
             &ComputeBackendConfig::Cpu,
             &LmcppBuildInstallMode::BuildOnly, // fingerprint expects “Built”
             &ArgSet::default(),
+            IfMissing::Create,
         )?;
 
         /* Make fingerprint consistent with a successful *build*. */
@@ -822,6 +844,7 @@ mod tests {
             &ComputeBackendConfig::Cpu, // compute_cfg
             &mode,
             &ArgSet::default(), // build_args
+            IfMissing::Create,
         )
         .expect("recipe construction must succeed")
     }
@@ -856,6 +879,7 @@ mod tests {
             &ComputeBackendConfig::Cpu,
             &LmcppBuildInstallMode::InstallOnly,
             &ArgSet::default(),
+            IfMissing::Create,
         )
         .unwrap();
 
@@ -870,6 +894,7 @@ mod tests {
             &ComputeBackendConfig::Cpu,
             &LmcppBuildInstallMode::BuildOnly,
             &ArgSet::default(),
+            IfMissing::Create,
         )
         .unwrap();
 
@@ -904,6 +929,7 @@ mod tests {
                     &ComputeBackendConfig::Cpu,
                     &LmcppBuildInstallMode::BuildOrInstall,
                     &ArgSet::default(),
+                    IfMissing::Create,
                 )
                 .unwrap()
             }
@@ -960,14 +986,14 @@ mod tests {
         }
 
         let override_valid = ValidDir::new(override_dir.path())?;
-        let dir = LmcppRecipe::resolve_root(Some(&override_valid), "root_test")?;
+        let dir = LmcppRecipe::resolve_root(Some(&override_valid), "root_test", IfMissing::Create)?;
 
         // ── Canonicalise *both* sides before comparing ──
         let expected = std::fs::canonicalize(override_dir.path()).unwrap();
         assert_eq!(dir.as_ref(), expected);
 
         /* 2️⃣  Environment variable wins when no override is given             */
-        let dir = LmcppRecipe::resolve_root(None, "root_test")?;
+        let dir = LmcppRecipe::resolve_root(None, "root_test", IfMissing::Create)?;
         let expected = std::fs::canonicalize(env_dir.path()).unwrap();
         assert_eq!(dir.as_ref(), expected);
 
@@ -975,7 +1001,7 @@ mod tests {
         unsafe {
             std::env::remove_var(env_key);
         }
-        let dir = LmcppRecipe::resolve_root(None, "root_test")?;
+        let dir = LmcppRecipe::resolve_root(None, "root_test", IfMissing::Create)?;
         let proj_dirs = directories::ProjectDirs::from("com", "root_test", "llama_cpp").unwrap();
         assert_eq!(
             dir.as_ref(),

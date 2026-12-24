@@ -90,7 +90,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{LmcppError, LmcppResult},
     server::{
-        toolchain::recipe::LmcppRecipe,
+        toolchain::recipe::{IfMissing, LmcppRecipe},
         types::file::{ValidDir, ValidFile},
     },
 };
@@ -201,6 +201,7 @@ impl LmcppToolChain {
             &self.compute_cfg,
             &self.mode,
             &self.build_args,
+            IfMissing::Create,
         )?;
         let res = recipe.run()?;
         Ok(res)
@@ -219,6 +220,7 @@ impl LmcppToolChain {
             &self.compute_cfg,
             &self.mode,
             &self.build_args,
+            IfMissing::Fail,
         )?;
         let res = recipe.validate()?;
         Ok(res)
@@ -234,6 +236,7 @@ impl LmcppToolChain {
             &self.compute_cfg,
             &self.mode,
             &self.build_args,
+            IfMissing::Create,
         )?;
         recipe.remove()
     }

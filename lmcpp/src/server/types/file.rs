@@ -47,16 +47,20 @@ impl ValidDir {
     pub fn new<P: AsRef<Path>>(p: P) -> LmcppResult<Self> {
         let path = p.as_ref();
 
-        let canonical = match path.canonicalize() {
-            Ok(abs) => abs,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                std::fs::create_dir_all(path)
-                    .map_err(|e| LmcppError::file_system("create dir", path, e))?;
-                path.canonicalize()
-                    .map_err(|e| LmcppError::file_system("canonicalise dir", path, e))?
-            }
-            Err(e) => return Err(LmcppError::file_system("canonicalise dir", path, e)),
-        };
+        if matches!(path.canonicalize(), Err(e) if e.kind() == ErrorKind::NotFound) {
+            std::fs::create_dir_all(path)
+                .map_err(|e| LmcppError::file_system("create dir", path, e))?;
+        }
+        Self::existing(path)
+    }
+
+    /// Like [`ValidDir::new`], but a missing directory is an error.
+    pub fn existing<P: AsRef<Path>>(p: P) -> LmcppResult<Self> {
+        let path = p.as_ref();
+
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| LmcppError::file_system("canonicalise dir", path, e))?;
 
         if !canonical.is_dir() {
             return Err(LmcppError::file_system(
