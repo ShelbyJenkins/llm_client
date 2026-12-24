@@ -78,10 +78,15 @@ impl ValidDir {
             std::fs::create_dir_all(&self.0)?;
             for entry in std::fs::read_dir(&self.0)?.collect::<std::io::Result<Vec<_>>>()? {
                 let path = entry.path();
-                if path.is_dir() {
-                    std::fs::remove_dir_all(path)?;
+                let removed = if path.is_dir() {
+                    std::fs::remove_dir_all(path)
                 } else {
-                    std::fs::remove_file(path)?;
+                    std::fs::remove_file(path)
+                };
+                match removed {
+                    // A server that stops removes its pid file itself.
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    removed => removed?,
                 }
             }
             Ok(())

@@ -586,12 +586,12 @@ impl LmcppRecipe {
     }
 
     fn reset_toolchain(&mut self) -> LmcppResult<()> {
-        self.working_dir.reset()?;
-        self.bin_dir.reset()?;
+        // Stored first, so that a half-emptied folder never counts as installed.
         self.cfg.fail_count = 0;
         self.cfg.status = LmcppBuildInstallStatus::NotBuiltOrInstalled;
         self.store_cfg()?;
-        Ok(())
+        self.working_dir.reset()?;
+        self.bin_dir.reset()
     }
 
     fn finalise(&self, src_binary: ValidFile) -> LmcppResult<ValidFile> {
