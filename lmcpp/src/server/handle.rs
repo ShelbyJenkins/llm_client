@@ -173,7 +173,10 @@ impl LmcppServer {
             });
         };
 
-        server_args.alias.get_or_insert_with(|| model_name.clone());
+        // The server splits the alias at commas.
+        server_args
+            .alias
+            .get_or_insert_with(|| model_name.replace(',', "_"));
 
         match Self::server_status(&client, Duration::from_millis(500), retry_delay.0) {
             ServerStatus::Loading => {
