@@ -351,11 +351,7 @@ impl LmcppServer {
                 // ── 200 OK ────────────────────────────────────────────────────────
                 Ok(_) => break,
                 Err(e) => {
-                    if let ClientError::Remote {
-                        code: 503,
-                        message: _,
-                    } = &e
-                    {
+                    if let ClientError::Remote { code: 503, .. } = &e {
                         return ServerStatus::Loading;
                     }
                     if Instant::now() >= deadline {

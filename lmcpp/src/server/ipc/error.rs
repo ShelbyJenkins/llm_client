@@ -1,4 +1,6 @@
-#[derive(serde::Serialize, Debug, thiserror::Error)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("I/O error: {0}")]
     #[serde(serialize_with = "crate::error::std_io_error_to_string")]
@@ -12,20 +14,28 @@ pub enum ClientError {
     Serde(#[from] serde_json::Error),
 
     #[error("remote error {code}: {message}")]
-    Remote { code: u16, message: String },
+    Remote {
+        code: u16,
+        kind: RemoteErrorKind,
+        message: String,
+    },
 
     #[error("client setup error: {reason}")]
     Setup { reason: String },
 }
 
 impl ClientError {
-    /// llama-server explains a failed request with `{"error": {"message": …}}`.
+    /// llama-server explains a failed request with `{"error": {"type": …, "message": …}}`.
     pub fn remote(code: u16, body: &[u8]) -> Self {
-        let message = serde_json::from_slice::<serde_json::Value>(body)
-            .ok()
-            .and_then(|reply| Some(reply["error"]["message"].as_str()?.to_owned()))
-            .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned());
-        Self::Remote { code, message }
+        let reply: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let error = &reply["error"];
+        Self::Remote {
+            code,
+            kind: RemoteErrorKind::deserialize(&error["type"]).unwrap_or(RemoteErrorKind::Unknown),
+            message: error["message"]
+                .as_str()
+                .map_or_else(|| String::from_utf8_lossy(body).into_owned(), str::to_owned),
+        }
     }
 
     /// Unix reports the time-out of a socket as `WouldBlock`, Windows as `TimedOut`.
@@ -36,6 +46,32 @@ impl ClientError {
             e => e,
         }
     }
+}
+
+/// The `type` of an error from the server.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteErrorKind {
+    #[serde(rename = "invalid_request_error")]
+    InvalidRequest,
+    #[serde(rename = "authentication_error")]
+    Authentication,
+    #[serde(rename = "server_error")]
+    Server,
+    #[serde(rename = "not_found_error")]
+    NotFound,
+    #[serde(rename = "permission_error")]
+    Permission,
+    /// The model is still loading.
+    #[serde(rename = "unavailable_error")]
+    Unavailable,
+    #[serde(rename = "not_supported_error")]
+    NotSupported,
+    /// The prompt is too long for the context.
+    #[serde(rename = "exceed_context_size_error")]
+    ExceedContextSize,
+    /// Also for replies without a type, such as code 413.
+    #[serde(other)]
+    Unknown,
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
