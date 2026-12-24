@@ -2,7 +2,7 @@
 //! ===========================================
 //!
 //! Thin, ergonomic command‑line wrapper around the `lmcpp` orchestration layer.
-//! Its job is to **locate or build** a `llama.cpp` server binary, **spawn**
+//! Its job is to **locate or install** a `llama.cpp` server binary, **spawn**
 //! the process, and then **block until the model is healthy** – all
 //! from one command.  In addition it exposes a few convenience sub‑commands for
 //! everyday operations such as listing or terminating running servers.

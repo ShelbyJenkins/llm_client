@@ -12,7 +12,7 @@
 //! ```
 //!
 //! ## Quick start
-//! Build or install the library's default tag into the default cache root:
+//! Install the library's default tag into the default cache root:
 //! ```bash
 //! cargo run --bin lmcpp-toolchain-cli -- install
 //! ```
@@ -33,7 +33,7 @@
 //! |-------------------------------------|-------------------------|-------------------------------------------------------------|
 //! | `--repo-tag <TAG>`                  | library default         | Git tag to check out.                                       |
 //! | `--backend <BACKEND>`               | `default`               | Target hardware: `cpu`, `cuda`, `cuda-if-available`, …      |
-//! | `--mode <MODE>`                     | `build-or-install`      | `build-only`, `install-only`, or `build-or-install`.        |
+//! | `--mode <MODE>`                     | `install-only`          | `install-only` or `build-only`.                             |
 //! | `--build-args <FLAG>` *(repeatable)*| _(none)_                | Extra `-D…` CMake flags forwarded verbatim.                 |
 //!
 //! ## Global flags
@@ -43,7 +43,7 @@
 //!
 //! ---
 //! ## Examples
-//! *Build a tagged CUDA build into `/tmp/campion`:*
+//! *Install the CUDA server of a tag into `/tmp/campion`:*
 //! ```bash
 //! lmcpp-toolchain-cli --root /tmp/campion install --repo-tag b13368 --backend cuda
 //! ```

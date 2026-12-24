@@ -26,8 +26,7 @@
 //! 3. **Build / install pipelines**  
 //!    * `build_from_source`: source download → CMake configure → build.  
 //!    * `install_prebuilt`: download an official archive and extract it.  
-//!    Selection is driven by [`LmcppBuildInstallMode`]; *BuildOrInstall* will try
-//!    source first, then fall back to binaries.
+//!    Selection is driven by [`LmcppBuildInstallMode`].
 //!
 //! 4. **Fingerprinting & drift detection**  
 //!    * Persists [`LmcppToolchainState`] via `confy` (one `state.toml` per
@@ -271,18 +270,6 @@ impl LmcppRecipe {
         let uncheked_result = match self.mode {
             LmcppBuildInstallMode::InstallOnly => self.install_prebuilt(&working_dir),
             LmcppBuildInstallMode::BuildOnly => self.build_from_source(&working_dir),
-            LmcppBuildInstallMode::BuildOrInstall => {
-                let res = self.build_from_source(&working_dir);
-                match res {
-                    Ok(src_binary) => Ok(src_binary),
-                    Err(_) => {
-                        let installed = self.install_prebuilt(&working_dir);
-                        // Remember the request, so the same one accepts this server next time.
-                        self.cfg.actual_build_args = self.expected_build_args.clone();
-                        installed
-                    }
-                }
-            }
         };
 
         let inner_result = match uncheked_result {
@@ -418,7 +405,9 @@ impl LmcppRecipe {
                     what: "Llama.cpp",
                     os,
                     arch,
-                    reason: format!("There is no ready-made {backend} server for this platform"),
+                    reason: format!(
+                        "There is no ready-made {backend} server for this platform, so set the mode to BuildOnly"
+                    ),
                 });
             }
         };
@@ -522,13 +511,6 @@ impl LmcppRecipe {
                 if self.cfg.status != LmcppBuildInstallStatus::Built {
                     return Err(LmcppError::Fingerprint {
                         reason: format!("expected built, found {:?}", self.cfg.status),
-                    });
-                }
-            }
-            LmcppBuildInstallMode::BuildOrInstall => {
-                if self.cfg.status == LmcppBuildInstallStatus::NotBuiltOrInstalled {
-                    return Err(LmcppError::Fingerprint {
-                        reason: format!("expected built or installed, found {:?}", self.cfg.status),
                     });
                 }
             }
@@ -920,7 +902,7 @@ mod tests {
                     &Some(root_dir),
                     "v1",
                     &ComputeBackendConfig::Cpu,
-                    &LmcppBuildInstallMode::BuildOrInstall,
+                    &LmcppBuildInstallMode::BuildOnly,
                     &ArgSet::default(),
                     IfMissing::Create,
                 )

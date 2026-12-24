@@ -14,7 +14,7 @@
 //! | [`LmcppToolChain`]          | The *fluent builder* capturing every input (repo-tag, backend, build flags, …). |
 //! | [`ComputeBackendConfig`]   | Caller’s *intent* – “CUDA if you can, CPU otherwise”. |
 //! | [`ComputeBackend`]         | The *resolved* backend chosen after runtime inspection. |
-//! | [`LmcppBuildInstallMode`]   | Strategy: always build, always install, or “try build then install”. |
+//! | [`LmcppBuildInstallMode`]   | Strategy: download a ready-made server, or build one. |
 //! | [`LmcppToolchainOutcome`]   | Rich, serialisable summary: status, duration, paths. |
 //!
 //! The configuration types derive **`Serialize`/`Deserialize`** so the
@@ -29,7 +29,6 @@
 //!     let outcome = LmcppToolChain::builder()                // defaults are sane
 //!         .repo_tag("b13368")                               // pick a ggml-org tag
 //!         .compute_backend(ComputeBackendConfig::CudaIfAvailable)
-//!         .build_or_install()                               // strategy
 //!         .build()?
 //!         .run()?;                                          // 2. Execute
 //!
@@ -59,11 +58,10 @@
 //! Override the root with `.override_root(<PATH>)` or the environment variable
 //! `LLAMA_CPP_INSTALL_DIR`.
 //!
-//! # When to favour *InstallOnly*
+//! # When to favour *BuildOnly*
 //!
-//! * CI images that lack a full C/C++ tool-chain.  
-//! * Quick prototyping on end-user laptops.  
-//! * Deterministic bit-for-bit reproducibility across machines.
+//! * Platforms without a ready-made server, like Intel Macs.  
+//! * Own CMake flags.
 //!
 //! # CLI parity
 //!
@@ -282,7 +280,7 @@ impl<S: State> LmcppToolChainBuilder<S> {
         args.into_iter().fold(self, |b, a| b.build_arg(a))
     }
 
-    /// Force a **source build**.  The pre-built installer path is skipped.
+    /// **Build from source** instead of downloading a ready-made server.
     pub fn build_only(self) -> LmcppToolChainBuilder<SetMode<S>>
     where
         S::Mode: IsUnset,
@@ -290,8 +288,8 @@ impl<S: State> LmcppToolChainBuilder<S> {
         self.mode_internal(LmcppBuildInstallMode::BuildOnly)
     }
 
-    /// Force **binary installation**.  Will error out if the current platform
-    /// has no official pre-built binaries.
+    /// **Download** a ready-made server, the default.  Will error out if the current
+    /// platform has no official pre-built binaries.
     pub fn install_only(self) -> LmcppToolChainBuilder<SetMode<S>>
     where
         S::Mode: IsUnset,
@@ -299,16 +297,7 @@ impl<S: State> LmcppToolChainBuilder<S> {
         self.mode_internal(LmcppBuildInstallMode::InstallOnly)
     }
 
-    /// Equivalent to [`Default`] – attempt **build first**, fall back to
-    /// installation on failure.
-    pub fn build_or_install(self) -> LmcppToolChainBuilder<SetMode<S>>
-    where
-        S::Mode: IsUnset,
-    {
-        self.mode_internal(LmcppBuildInstallMode::BuildOrInstall)
-    }
-
-    /// Explicitly set the build / install mode.  The three possibilities are
+    /// Explicitly set the build / install mode.  The two possibilities are
     /// documented in [`LmcppBuildInstallMode`].
     pub fn build_install_mode(
         self,
@@ -329,6 +318,17 @@ impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
             return Err(LmcppError::InvalidConfig {
                 field: "repo_tag",
                 reason: "cannot be empty".into(),
+            });
+        }
+
+        if chain.mode == LmcppBuildInstallMode::InstallOnly
+            && (!chain.build_args.is_empty() || chain.llguidance_enabled)
+        {
+            return Err(LmcppError::InvalidConfig {
+                field: "build args",
+                reason:
+                    "a ready-made server can't use them or llguidance, so set the mode to BuildOnly"
+                        .into(),
             });
         }
 
@@ -394,14 +394,11 @@ pub enum LmcppBuildInstallMode {
     /// NVIDIA's CUDA libraries (version 12, on ARM Linux 13) are not downloaded. Without
     /// them, a CUDA server silently runs on the CPU.
     InstallOnly,
-
-    /// First *try* a source build; on failure, fall back to `InstallOnly`.
-    BuildOrInstall,
 }
 
 impl Default for LmcppBuildInstallMode {
     fn default() -> Self {
-        LmcppBuildInstallMode::BuildOrInstall
+        LmcppBuildInstallMode::InstallOnly
     }
 }
 
@@ -760,17 +757,8 @@ mod tests {
             LmcppBuildInstallMode::InstallOnly
         );
         assert_eq!(
-            LmcppToolChain::builder()
-                .build_or_install()
-                .build()
-                .unwrap()
-                .mode,
-            LmcppBuildInstallMode::BuildOrInstall
-        );
-        // `Default` impl must match the most permissive helper.
-        assert_eq!(
             LmcppBuildInstallMode::default(),
-            LmcppBuildInstallMode::BuildOrInstall
+            LmcppBuildInstallMode::InstallOnly
         );
     }
 

@@ -2,7 +2,7 @@
 //! =================
 //!
 //! High‑level entry‑point that orchestrates the
-//! **compile → spawn → connect → handle** lifecycle of a `llama.cpp` server.
+//! **install → spawn → connect → handle** lifecycle of a `llama.cpp` server.
 //! For complete semantics see [`LmcppServerLauncher`].
 
 use bon::Builder;
@@ -20,7 +20,7 @@ use crate::{
 
 /// Fluent one‑shot *builder & bootstrapper* that
 ///
-/// 1. **Builds / validates** a `llama‑server` binary through [`LmcppToolChain`].  
+/// 1. **Installs / validates** a `llama‑server` binary through [`LmcppToolChain`].  
 /// 2. **Picks the Unix socket**: `host`, or a new one in the temp directory.  
 /// 3. **Spawns** the process and blocks until the model
 ///    reaches the `RunningModel` state.
@@ -70,7 +70,7 @@ impl<S> LmcppServerLauncherBuilder<S>
 where
     S: lmcpp_server_launcher_builder::IsComplete,
 {
-    /// Compile (or reuse) the binary, spawn the server,
+    /// Install (or reuse) the binary, spawn the server,
     /// and block until the model is healthy.  
     /// Returns a fully‑initialised [`LmcppServer`] handle.
     pub fn load(self) -> LmcppResult<LmcppServer> {
@@ -79,7 +79,7 @@ where
 }
 
 impl LmcppServerLauncher {
-    /// Compile (or reuse) the binary, spawn the server,
+    /// Install (or reuse) the binary, spawn the server,
     /// and block until the model is healthy.  
     /// Returns a fully‑initialised [`LmcppServer`] handle.
     pub fn load(&self) -> LmcppResult<LmcppServer> {

@@ -40,9 +40,6 @@ fn workflow_variants_windows() -> LmcppResult<()> {
         let expected_status = match mode {
             LmcppBuildInstallMode::InstallOnly => LmcppBuildInstallStatus::Installed,
             LmcppBuildInstallMode::BuildOnly => LmcppBuildInstallStatus::Built,
-            LmcppBuildInstallMode::BuildOrInstall => {
-                unimplemented!("BuildOrInstall not covered by integration tests")
-            }
         };
         assert_eq!(
             outcome.status, expected_status,
