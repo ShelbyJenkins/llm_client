@@ -33,9 +33,9 @@ use crate::error::{LmcppError, LmcppResult};
 /// 1. Absolute, canonicalised (`Path::canonicalize`) representation.  
 /// 2. `metadata().is_dir()` is `true`.  
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "PathBuf")]
 #[repr(transparent)]
-pub struct ValidDir(pub PathBuf);
+pub struct ValidDir(PathBuf);
 
 impl ValidDir {
     /// Construct a `ValidDir`, creating the directory tree if it does not yet
@@ -147,7 +147,7 @@ impl<'a> TryFrom<&'a str> for ValidDir {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "PathBuf")]
 #[repr(transparent)]
-pub struct ValidFile(pub PathBuf);
+pub struct ValidFile(PathBuf);
 
 impl ValidFile {
     pub fn new<P: AsRef<Path>>(p: P) -> LmcppResult<Self> {
