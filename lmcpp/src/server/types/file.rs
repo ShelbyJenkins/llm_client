@@ -97,11 +97,7 @@ impl ValidDir {
     /// Permanently remove the directory and *do not* recreate it.
     pub fn remove(&self) -> LmcppResult<()> {
         std::fs::remove_dir_all(self)
-            .map_err(|e| LmcppError::file_system("ValidDir remove dir", &self.0, e))?;
-
-        debug_assert!(!self.exists());
-
-        Ok(())
+            .map_err(|e| LmcppError::file_system("ValidDir remove dir", &self.0, e))
     }
 }
 
