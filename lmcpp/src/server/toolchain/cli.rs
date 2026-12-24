@@ -13,7 +13,7 @@ pub struct RecipeSpec {
     pub backend: ComputeBackendConfig,
 
     /// Build / install strategy.
-    #[arg(long, default_value = "install-only", value_enum)]
+    #[arg(long, default_value = "download", value_enum)]
     pub mode: LmcppBuildInstallMode,
 
     /// Extra CMake flags (repeatable).

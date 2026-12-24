@@ -33,7 +33,7 @@
 //! |-------------------------------------|-------------------------|-------------------------------------------------------------|
 //! | `--repo-tag <TAG>`                  | library default         | Git tag to check out.                                       |
 //! | `--backend <BACKEND>`               | `default`               | Target hardware: `cpu`, `cuda`, `cuda-if-available`, …      |
-//! | `--mode <MODE>`                     | `install-only`          | `install-only` or `build-only`.                             |
+//! | `--mode <MODE>`                     | `download`              | `download` or `build`.                                      |
 //! | `--build-args <FLAG>` *(repeatable)*| _(none)_                | Extra `-D…` CMake flags forwarded verbatim.                 |
 //!
 //! ## Global flags

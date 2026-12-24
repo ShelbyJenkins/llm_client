@@ -58,7 +58,7 @@
 //! Override the root with `.override_root(<PATH>)` or the environment variable
 //! `LLAMA_CPP_INSTALL_DIR`.
 //!
-//! # When to favour *BuildOnly*
+//! # When to build from source
 //!
 //! * Platforms without a ready-made server, like Intel Macs.  
 //! * Own CMake flags.
@@ -280,20 +280,20 @@ impl<S: State> LmcppToolChainBuilder<S> {
     }
 
     /// **Build from source** instead of downloading a ready-made server.
-    pub fn build_only(self) -> LmcppToolChainBuilder<SetMode<S>>
+    pub fn build_from_source(self) -> LmcppToolChainBuilder<SetMode<S>>
     where
         S::Mode: IsUnset,
     {
-        self.mode_internal(LmcppBuildInstallMode::BuildOnly)
+        self.mode_internal(LmcppBuildInstallMode::Build)
     }
 
     /// **Download** a ready-made server, the default.  Will error out if the current
     /// platform has no official pre-built binaries.
-    pub fn install_only(self) -> LmcppToolChainBuilder<SetMode<S>>
+    pub fn download(self) -> LmcppToolChainBuilder<SetMode<S>>
     where
         S::Mode: IsUnset,
     {
-        self.mode_internal(LmcppBuildInstallMode::InstallOnly)
+        self.mode_internal(LmcppBuildInstallMode::Download)
     }
 
     /// Explicitly set the build / install mode.  The two possibilities are
@@ -320,13 +320,13 @@ impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
             });
         }
 
-        if chain.mode == LmcppBuildInstallMode::InstallOnly
+        if chain.mode == LmcppBuildInstallMode::Download
             && (!chain.build_args.is_empty() || chain.llguidance_enabled)
         {
             return Err(LmcppError::InvalidConfig {
                 field: "build args",
                 reason:
-                    "a ready-made server can't use them or llguidance, so set the mode to BuildOnly"
+                    "a ready-made server can't use them or llguidance, so set the mode to Build"
                         .into(),
             });
         }
@@ -385,19 +385,19 @@ impl std::ops::DerefMut for ArgSet {
 #[derive(Serialize, Deserialize, PartialEq, Debug, clap::ValueEnum, Clone, Copy)]
 pub enum LmcppBuildInstallMode {
     /// Compile *from source* – fails if the host has no C/C++ tool-chain.
-    BuildOnly,
+    Build,
 
     /// Download and extract a *pre-built* archive if one exists for the current
     /// platform and backend; errors otherwise.
     ///
     /// NVIDIA's CUDA libraries (version 12, on ARM Linux 13) are not downloaded. Without
     /// them, a CUDA server silently runs on the CPU.
-    InstallOnly,
+    Download,
 }
 
 impl Default for LmcppBuildInstallMode {
     fn default() -> Self {
-        LmcppBuildInstallMode::InstallOnly
+        LmcppBuildInstallMode::Download
     }
 }
 
@@ -522,7 +522,7 @@ impl ComputeBackendConfig {
                 });
             }
             match mode {
-                LmcppBuildInstallMode::BuildOnly => {
+                LmcppBuildInstallMode::Build => {
                     let nvcc_ok = std::process::Command::new("nvcc")
                         .arg("--version")
                         .stdout(std::process::Stdio::null())
@@ -536,7 +536,7 @@ impl ComputeBackendConfig {
                             what: "CUDA",
                             os: std::env::consts::OS,
                             arch: std::env::consts::ARCH,
-                            reason: "CUDA toolkit required to build with CUDA support. Install it, or switch to LmcppBuildInstallMode::InstallOnly.".into(),
+                            reason: "CUDA toolkit required to build with CUDA support. Install it, or switch to LmcppBuildInstallMode::Download.".into(),
                         });
                     }
                 }
@@ -641,7 +641,7 @@ mod tests {
             .build_arg("-DGGML_RPC=OFF") // duplicate …
             .build_arg("-DLLAMA_OPENSSL=OFF")
             .build_arg("-DGGML_RPC=OFF") // … to be deduped
-            .build_only()
+            .build_from_source()
             .build()
             .expect("builder must succeed");
 
@@ -665,11 +665,17 @@ mod tests {
         let cases: Vec<(&str, LmcppResult<LmcppToolChain>)> = vec![
             (
                 "empty repo_tag",
-                LmcppToolChain::builder().repo_tag("").build_only().build(),
+                LmcppToolChain::builder()
+                    .repo_tag("")
+                    .build_from_source()
+                    .build(),
             ),
             (
                 "empty build-arg",
-                LmcppToolChain::builder().build_arg("").build_only().build(),
+                LmcppToolChain::builder()
+                    .build_arg("")
+                    .build_from_source()
+                    .build(),
             ),
         ];
 
@@ -692,7 +698,7 @@ mod tests {
             Scenario {
                 name: "defaults",
                 chain: LmcppToolChain::builder()
-                    .build_only()
+                    .build_from_source()
                     .build()
                     .expect("defaults"),
                 expect_llg_on: false,
@@ -701,7 +707,7 @@ mod tests {
                 name: "llguidance ON",
                 chain: LmcppToolChain::builder()
                     .llguidance_enabled()
-                    .build_only()
+                    .build_from_source()
                     .build()
                     .expect("llguidance ON"),
                 expect_llg_on: true,
@@ -734,20 +740,20 @@ mod tests {
     #[test]
     fn build_install_mode_helpers() {
         assert_eq!(
-            LmcppToolChain::builder().build_only().build().unwrap().mode,
-            LmcppBuildInstallMode::BuildOnly
-        );
-        assert_eq!(
             LmcppToolChain::builder()
-                .install_only()
+                .build_from_source()
                 .build()
                 .unwrap()
                 .mode,
-            LmcppBuildInstallMode::InstallOnly
+            LmcppBuildInstallMode::Build
+        );
+        assert_eq!(
+            LmcppToolChain::builder().download().build().unwrap().mode,
+            LmcppBuildInstallMode::Download
         );
         assert_eq!(
             LmcppBuildInstallMode::default(),
-            LmcppBuildInstallMode::InstallOnly
+            LmcppBuildInstallMode::Download
         );
     }
 

@@ -215,7 +215,7 @@ mod tests {
     fn test_lmcpp_server_infill() -> LmcppResult<()> {
         // We need an infill model to run this test.
         let client = LmcppServerLauncher::builder()
-            .toolchain(LmcppToolChain::builder().install_only().build()?)
+            .toolchain(LmcppToolChain::builder().download().build()?)
             .server_args(ServerArgs::builder().default_model()?.build())
             .load()?;
 

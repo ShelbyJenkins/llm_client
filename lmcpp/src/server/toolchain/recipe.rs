@@ -267,8 +267,8 @@ impl LmcppRecipe {
         let attempt = uuid::Uuid::new_v4().simple().to_string();
         let working_dir = ValidDir::new(self.working_dir.join(&attempt[..8]))?;
         let bin_path = match self.mode {
-            LmcppBuildInstallMode::InstallOnly => self.install_prebuilt(&working_dir),
-            LmcppBuildInstallMode::BuildOnly => self.build_from_source(&working_dir),
+            LmcppBuildInstallMode::Download => self.install_prebuilt(&working_dir),
+            LmcppBuildInstallMode::Build => self.build_from_source(&working_dir),
         }
         .and_then(|src_binary| self.finalise(src_binary))
         .inspect_err(|e| crate::error!("Failed to run recipe for {}: {e}", Self::RECIPE_NAME))?;
@@ -366,7 +366,7 @@ impl LmcppRecipe {
                     os,
                     arch,
                     reason: format!(
-                        "There is no ready-made {backend} server for this platform, so set the mode to BuildOnly"
+                        "There is no ready-made {backend} server for this platform, so set the mode to Build"
                     ),
                 });
             }
@@ -460,14 +460,14 @@ impl LmcppRecipe {
     fn fingerprint_matches(&self) -> LmcppResult<()> {
         // ── status consistency ───────────────────────────────────────────────────
         match self.mode {
-            LmcppBuildInstallMode::InstallOnly => {
+            LmcppBuildInstallMode::Download => {
                 if self.cfg.status != LmcppBuildInstallStatus::Installed {
                     return Err(LmcppError::Fingerprint {
                         reason: format!("expected installed, found {:?}", self.cfg.status),
                     });
                 }
             }
-            LmcppBuildInstallMode::BuildOnly => {
+            LmcppBuildInstallMode::Build => {
                 if self.cfg.status != LmcppBuildInstallStatus::Built {
                     return Err(LmcppError::Fingerprint {
                         reason: format!("expected built, found {:?}", self.cfg.status),
@@ -477,7 +477,7 @@ impl LmcppRecipe {
         }
 
         // ── build-argument parity (skip only for pure-install workflows) ─────────
-        if self.mode != LmcppBuildInstallMode::InstallOnly {
+        if self.mode != LmcppBuildInstallMode::Download {
             let args_match = self.expected_build_args.len() == self.cfg.actual_build_args.len()
                 && self
                     .expected_build_args
@@ -714,7 +714,7 @@ mod tests {
             &override_root,
             "v0",
             &ComputeBackendConfig::Cpu,
-            &LmcppBuildInstallMode::BuildOnly, // fingerprint expects “Built”
+            &LmcppBuildInstallMode::Build, // fingerprint expects “Built”
             &ArgSet::default(),
             IfMissing::Create,
         )?;
@@ -793,9 +793,9 @@ mod tests {
 
     #[test]
     fn detects_status_mismatch() {
-        let mut recipe = recipe_skeleton(LmcppBuildInstallMode::BuildOnly);
+        let mut recipe = recipe_skeleton(LmcppBuildInstallMode::Build);
 
-        // Pretend the binary was *installed* even though we are in BuildOnly mode.
+        // Pretend the binary was *installed* even though we are in Build mode.
         recipe.cfg.status = LmcppBuildInstallStatus::Installed;
 
         assert!(
@@ -809,12 +809,12 @@ mod tests {
         let tmp_dir = tempfile::tempdir().unwrap();
         let root_dir = ValidDir::new(&tmp_dir).unwrap();
 
-        /* ── 1. Simulate a successful *install-only* run ─────────────── */
+        /* ── 1. Simulate a successful *download* run ─────────────────── */
         let mut install_recipe = LmcppRecipe::new(
             &Some(root_dir.clone()),
             "test-tag",
             &ComputeBackendConfig::Cpu,
-            &LmcppBuildInstallMode::InstallOnly,
+            &LmcppBuildInstallMode::Download,
             &ArgSet::default(),
             IfMissing::Create,
         )
@@ -823,12 +823,12 @@ mod tests {
         install_recipe.cfg.status = LmcppBuildInstallStatus::Installed;
         install_recipe.store_cfg().unwrap(); // persist cache
 
-        /* ── 2. A new *build-only* invocation must see drift ─────────── */
+        /* ── 2. A new *build* invocation must see drift ──────────────── */
         let build_recipe = LmcppRecipe::new(
             &Some(root_dir),
             "test-tag".into(),
             &ComputeBackendConfig::Cpu,
-            &LmcppBuildInstallMode::BuildOnly,
+            &LmcppBuildInstallMode::Build,
             &ArgSet::default(),
             IfMissing::Create,
         )
@@ -836,7 +836,7 @@ mod tests {
 
         assert!(
             build_recipe.fingerprint_matches().is_err(),
-            "install-only cache must be invalid when switching to build-only mode"
+            "download cache must be invalid when switching to build mode"
         );
     }
 
@@ -862,7 +862,7 @@ mod tests {
                     &Some(root_dir),
                     "v1",
                     &ComputeBackendConfig::Cpu,
-                    &LmcppBuildInstallMode::BuildOnly,
+                    &LmcppBuildInstallMode::Build,
                     &ArgSet::default(),
                     IfMissing::Create,
                 )

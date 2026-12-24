@@ -8,7 +8,7 @@
 //!   * Windows → CPU / CUDA (when available)  
 //!   * Linux   → CPU / CUDA (when present)  
 //!   * macOS   → CPU / Metal  
-//! * **Build‑install mode** – `InstallOnly` or `BuildOnly`
+//! * **Build‑install mode** – `Download` or `Build`
 //!
 //! For every `(backend, mode)` pair we launch a server and validate it by invoking
 //! the completion, tokenize and detokenize endpoints through `common::endpoints`.
@@ -38,8 +38,8 @@ fn workflow_variants_windows() -> LmcppResult<()> {
 
         let outcome = toolchain.run().expect("tool-chain workflow failed");
         let expected_status = match mode {
-            LmcppBuildInstallMode::InstallOnly => LmcppBuildInstallStatus::Installed,
-            LmcppBuildInstallMode::BuildOnly => LmcppBuildInstallStatus::Built,
+            LmcppBuildInstallMode::Download => LmcppBuildInstallStatus::Installed,
+            LmcppBuildInstallMode::Build => LmcppBuildInstallStatus::Built,
         };
         assert_eq!(
             outcome.status, expected_status,
