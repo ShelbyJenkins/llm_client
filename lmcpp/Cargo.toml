@@ -34,7 +34,7 @@ wait-timeout="0.2.1"
 zip="4.3.0"
 
 [target.'cfg(unix)'.dependencies]
-nix={version="0.30.1", features=["fs", "process", "signal"], default-features=false}
+nix={version="0.30.1", features=["fs", "process", "signal", "term"], default-features=false}
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 nvml-wrapper={version="0.11.0"}

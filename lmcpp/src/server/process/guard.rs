@@ -9,8 +9,8 @@
 //! --------------------
 //! * **Spawn** the server with validated command‑line arguments.  
 //! * **Persist** a unique *pid‑file*.  
-//! * **Contain** the server process (`PDEATHSIG` on Linux, a job object on
-//!   Windows, nothing on macOS).  
+//! * **Contain** the server process (`PDEATHSIG` on Linux, a terminal of its
+//!   own on macOS, a job object on Windows).  
 //! * **Clean up** gracefully (`SIGTERM`/`Kill` → timeout → force kill)
 //!   and delete artefacts on [`stop`](ServerProcessGuard::stop) or on `Drop`.
 //!
@@ -38,7 +38,7 @@ use crate::server::types::start_args::ServerArgs;
 /// | OS | Containment method | Extra field |
 /// |----|--------------------|-------------|
 /// | Linux | Process‑group + `prctl(PDEATHSIG)` | `_life` |
-/// | macOS | None: `llama-server` ignores the *lifeline* pipe | `_life` |
+/// | macOS | Own terminal, which hangs up when the guard or the program is gone | `_life` |
 /// | Windows | NT Job object (*kill‑on‑close*) | `_job` |
 #[derive(Debug)]
 pub struct ServerProcessGuard {
@@ -48,7 +48,7 @@ pub struct ServerProcessGuard {
     pidfile: PathBuf,
     /// Windows‑only: RAII wrapper around the Job object.
     _job: attach::JobGuard,
-    /// macOS: write-end of the lifeline pipe. Linux: keeps the launching thread alive.
+    /// macOS: our end of the server’s terminal. Linux: keeps the launching thread alive.
     _life: attach::Lifeline,
 }
 
@@ -338,14 +338,15 @@ mod attach {
     //! * minimal helper types (`JobGuard`, `Lifeline`) whose sole purpose is
     //!   to automate resource release via `Drop`.
 
-    use std::os::{
-        fd::{AsFd, AsRawFd},
-        unix::io::OwnedFd,
-    };
+    use std::os::{fd::OwnedFd, unix::process::CommandExt};
 
     use nix::{
+        errno::Errno,
         fcntl::{FcntlArg, FdFlag, fcntl},
-        unistd::pipe,
+        libc::{TIOCSCTTY, ioctl},
+        pty::openpty,
+        sys::signal::{SigHandler, Signal, signal},
+        unistd::setsid,
     };
 
     use super::*;
@@ -359,59 +360,46 @@ mod attach {
     pub type JobGuard = (); // no job object on mac
 
     pub fn attach(mut cmd: Command, pidfile: PathBuf) -> Result<ServerProcessGuard> {
-        // ✓ 1. Open the pipe
-        let (r, w) = pipe().map_err(|e| ProcessError::CommandFailed {
-            action: "create pipe for pre_exec",
-            source: e.into(),
-        })?;
-
-        // ✓ 2. Assert they’re different; “≥ 0” is redundant for OwnedFd
-        debug_assert!(
-            r.as_raw_fd() != w.as_raw_fd(),
-            "pipe() returned duplicate FDs"
-        );
-
-        // ✓ 3. Set the descriptor flags
-
-        fcntl(r.as_fd(), FcntlArg::F_SETFD(FdFlag::empty())).map_err(|e| {
+        // The server gets a terminal of its own. However this program ends, macOS closes
+        // our end, which sends the server SIGHUP, like closing a terminal window.
+        let terminal = openpty(None, None)
+            // Rarely fails when another thread or program opens one at the same moment.
+            .or_else(|_| openpty(None, None))
+            .map_err(|e| ProcessError::CommandFailed {
+                action: "open a terminal for the server",
+                source: e.into(),
+            })?;
+        // A child that inherits our end would keep it open.
+        fcntl(&terminal.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(|e| {
             ProcessError::CommandFailed {
-                action: "set pipe read end flags",
+                action: "set terminal flags",
                 source: e.into(),
             }
         })?;
 
-        fcntl(w.as_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(|e| {
-            ProcessError::CommandFailed {
-                action: "set pipe write end flags",
-                source: e.into(),
-            }
-        })?;
+        cmd.stdin(terminal.slave);
+        unsafe {
+            cmd.pre_exec(|| {
+                // Ignored in programs started with `nohup`, and inherited from them.
+                signal(Signal::SIGHUP, SigHandler::SigDfl)?;
 
-        // ✓ 4. Pass the read end to the child
-        let lifeline_fd = r.as_raw_fd();
-        cmd.env("LIFELINE_FD", lifeline_fd.to_string());
+                // Only the leader of a new session can take over a terminal.
+                setsid()?;
+                Errno::result(ioctl(0, TIOCSCTTY.into(), 0))?;
 
-        // ✓ 5. Spawn, then drop the read end in the parent
-        let child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                drop(r); // close read end in case of error
-                drop(w);
-                return Err(ProcessError::CommandFailed {
-                    action: "spawn",
-                    source: Box::new(e),
-                });
-            }
+                Ok(())
+            })
         };
-        drop(r); // parent no longer needs it
+        let child = cmd.spawn().map_err(|e| ProcessError::CommandFailed {
+            action: "spawn",
+            source: Box::new(e),
+        })?;
 
-        // ✓ 6. Keep the write end alive as Lifeline
-        let owned_w = w; // already an OwnedFd; no unsafe
         Ok(ServerProcessGuard {
             child: Some(child).into(),
             pidfile,
             _job: (),
-            _life: Lifeline(Some(owned_w)),
+            _life: Lifeline(Some(terminal.master)),
         })
     }
 }
