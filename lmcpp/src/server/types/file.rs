@@ -23,6 +23,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cmdstruct::Arg;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{LmcppError, LmcppResult};
@@ -144,7 +145,7 @@ impl<'a> TryFrom<&'a str> for ValidDir {
 ///    remains a symlink if that is what was supplied.
 /// 2. The referenced filesystem entry is a *regular* file.  
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "PathBuf")]
 #[repr(transparent)]
 pub struct ValidFile(pub PathBuf);
 
@@ -285,6 +286,45 @@ impl<'a> TryFrom<&'a str> for ValidFile {
     type Error = LmcppError;
     fn try_from(value: &'a str) -> LmcppResult<Self> {
         Self::new(value)
+    }
+}
+
+impl std::fmt::Display for ValidFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.display().fmt(f)
+    }
+}
+
+impl Arg for ValidFile {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        command.arg(&self.0);
+    }
+}
+
+/// An *absolute* path of a file or directory that need not exist.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "PathBuf")]
+pub struct AbsolutePath(PathBuf);
+
+impl AbsolutePath {
+    pub fn new<P: AsRef<Path>>(p: P) -> LmcppResult<Self> {
+        let path = p.as_ref();
+        std::path::absolute(path)
+            .map(Self)
+            .map_err(|e| LmcppError::file_system("make path absolute", path, e))
+    }
+}
+
+impl TryFrom<PathBuf> for AbsolutePath {
+    type Error = LmcppError;
+    fn try_from(value: PathBuf) -> LmcppResult<Self> {
+        Self::new(value)
+    }
+}
+
+impl Arg for AbsolutePath {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        command.arg(&self.0);
     }
 }
 

@@ -28,13 +28,14 @@ use std::{
     fmt::{self, Display},
     num::NonZeroU64,
     ops::Not,
+    path::{Path, PathBuf},
 };
 
 use bon::Builder;
 use cmdstruct::{Arg, Command};
 use serde::{Deserialize, Serialize};
 
-use super::model::*;
+use super::{file::*, model::*};
 use crate::{
     client::types::generation_settings::{Pooling, Sampler},
     error::{LmcppError, LmcppResult},
@@ -53,8 +54,11 @@ pub struct ServerArgs {
 
     /// Other files of a split model, if they are not next to `model`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |files: impl IntoIterator<Item = impl AsRef<Path>>| -> LmcppResult<_> {
+        files.into_iter().map(ValidFile::new).collect()
+    })]
     #[arg(option = "--shard")]
-    pub shards: Option<CsvValues>,
+    pub shards: Option<CsvValues<ValidFile>>,
 
     // ────────────────── Server identity / binding ───────────────────
     /// Custom alias to identify the model instance. This name may appear in the
@@ -117,8 +121,9 @@ pub struct ServerArgs {
     /// saved. If specified, the server can persist and restore session states from
     /// this location (default is not to save slots).  
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { AbsolutePath::new(path) })]
     #[arg(option = "--slot-save-path")]
-    pub slot_save_path: Option<String>,
+    pub slot_save_path: Option<AbsolutePath>,
 
     // ───────────────────── Logging & verbosity ─────────────────────
     /// Completely disable logging. No log output will be produced (either to console
@@ -131,8 +136,9 @@ pub struct ServerArgs {
     /// Path to a log file. If set, log messages will be written to this file. (If not
     /// set, logs are output to standard error or as configured).  
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { AbsolutePath::new(path) })]
     #[arg(option = "--log-file")]
-    pub log_file: Option<String>,
+    pub log_file: Option<AbsolutePath>,
 
     /// Colored log output. This will use ANSI color codes in log messages for
     /// easier reading (default `Auto`: only when the output is a terminal).  
@@ -175,8 +181,9 @@ pub struct ServerArgs {
 
     /// Save every prompt to this directory, for debugging.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { AbsolutePath::new(path) })]
     #[arg(option = "--log-prompts-dir")]
-    pub log_prompts_dir: Option<String>,
+    pub log_prompts_dir: Option<AbsolutePath>,
 
     /// Number of threads to use for model inference (text generation). Setting this
     /// can optimize performance: e.g., use more threads for better throughput.
@@ -587,25 +594,39 @@ pub struct ServerArgs {
     /// Paths of LoRA adapter files to load. LoRA adapters apply learned weight
     /// deltas to the model to fine-tune it.  
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |files: impl IntoIterator<Item = impl AsRef<Path>>| -> LmcppResult<_> {
+        files.into_iter().map(ValidFile::new).collect()
+    })]
     #[arg(option = "--lora")]
-    pub lora: Option<CsvValues>,
+    pub lora: Option<CsvValues<ValidFile>>,
 
-    /// LoRA adapters with a scale, each as `FILE:SCALE`.
+    /// LoRA adapters, each with a scale. Their paths can't contain a colon, so this can't
+    /// be used on Windows.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |files: impl IntoIterator<Item = (impl AsRef<Path>, f32)>| -> LmcppResult<_> {
+        files.into_iter().map(ScaledFile::try_from).collect()
+    })]
     #[arg(option = "--lora-scaled")]
-    pub lora_scaled: Option<CsvValues>,
+    pub lora_scaled: Option<CsvValues<ScaledFile>>,
 
     /// Path to a control vector file to add to the model. Control vectors are like
     /// trainable prompts or biases that can steer model behavior (for example, style
     /// or content filtering cues). Multiple control vectors can be added.  
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |files: impl IntoIterator<Item = impl AsRef<Path>>| -> LmcppResult<_> {
+        files.into_iter().map(ValidFile::new).collect()
+    })]
     #[arg(option = "--control-vector")]
-    pub control_vector: Option<CsvValues>,
+    pub control_vector: Option<CsvValues<ValidFile>>,
 
-    /// Control vectors with a scale, each as `FILE:SCALE`.
+    /// Control vectors, each with a scale. Their paths can't contain a colon, so this can't
+    /// be used on Windows.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |files: impl IntoIterator<Item = (impl AsRef<Path>, f32)>| -> LmcppResult<_> {
+        files.into_iter().map(ScaledFile::try_from).collect()
+    })]
     #[arg(option = "--control-vector-scaled")]
-    pub control_vector_scaled: Option<CsvValues>,
+    pub control_vector_scaled: Option<CsvValues<ScaledFile>>,
 
     /// Layers to apply the control vectors to.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -782,16 +803,18 @@ pub struct ServerArgs {
     pub grammar: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |file: impl AsRef<Path>| -> LmcppResult<_> { ValidFile::new(file) })]
     #[arg(option = "--grammar-file")]
-    pub grammar_file: Option<String>,
+    pub grammar_file: Option<ValidFile>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--json-schema")]
     pub json_schema: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |file: impl AsRef<Path>| -> LmcppResult<_> { ValidFile::new(file) })]
     #[arg(option = "--json-schema-file")]
-    pub json_schema_file: Option<String>,
+    pub json_schema_file: Option<ValidFile>,
 
     /// Default for `stop`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -803,8 +826,9 @@ pub struct ServerArgs {
     /// vision or audio input. This is required for multimodal models that accept
     /// images or audio.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |file: impl AsRef<Path>| -> LmcppResult<_> { ValidFile::new(file) })]
     #[arg(option = "--mmproj")]
-    pub mmproj: Option<String>,
+    pub mmproj: Option<ValidFile>,
 
     /// Has no effect with local model files: it only stops llama.cpp from downloading
     /// a projector. A given `mmproj` is still loaded.
@@ -855,13 +879,15 @@ pub struct ServerArgs {
 
     /// Directory with `ffmpeg` and `ffprobe` (default: search `PATH`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { AbsolutePath::new(path) })]
     #[arg(option = "--video-ffmpeg-dir")]
-    pub video_ffmpeg_dir: Option<String>,
+    pub video_ffmpeg_dir: Option<AbsolutePath>,
 
     /// Directory that requests may load files from with `file://` URLs (default: none).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { AbsolutePath::new(path) })]
     #[arg(option = "--media-path")]
-    pub media_path: Option<String>,
+    pub media_path: Option<AbsolutePath>,
 
     /// Let requests load media from local and private network addresses.
     #[serde(default, skip_serializing_if = "<&bool>::not")]
@@ -945,8 +971,9 @@ pub struct ServerArgs {
     /// file's content will be used to structure chat prompts. This
     /// overrides any built-in template from the model metadata.  
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |file: impl AsRef<Path>| -> LmcppResult<_> { ValidFile::new(file) })]
     #[arg(option = "--chat-template-file")]
-    pub chat_template_file: Option<String>,
+    pub chat_template_file: Option<ValidFile>,
 
     /// Do not automatically prefill an assistant response. Normally, if the last turn
     /// in a conversation is by the assistant and is incomplete, the server might
@@ -1055,8 +1082,9 @@ pub struct ServerArgs {
     /// draft model should be a smaller, faster model related to the main model (e.g.,
     /// distilled version) used to generate candidate tokens ahead of the main model.  
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |file: impl AsRef<Path>| -> LmcppResult<_> { ValidFile::new(file) })]
     #[arg(option = "-md")]
-    pub model_draft: Option<String>,
+    pub model_draft: Option<ValidFile>,
 
     /// Data type for the **key** cache of the draft model. Similar to `cache_type_k`
     /// but applies to the draft model's KV cache. Adjusting this can save memory for
@@ -1188,13 +1216,15 @@ pub struct ServerArgs {
 
     /// `NgramCache`: file to look tokens up in, never changed.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |file: impl AsRef<Path>| -> LmcppResult<_> { ValidFile::new(file) })]
     #[arg(option = "--lookup-cache-static")]
-    pub lookup_cache_static: Option<String>,
+    pub lookup_cache_static: Option<ValidFile>,
 
     /// `NgramCache`: file to look tokens up in, updated when the server unloads the model.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { AbsolutePath::new(path) })]
     #[arg(option = "--lookup-cache-dynamic")]
-    pub lookup_cache_dynamic: Option<String>,
+    pub lookup_cache_dynamic: Option<AbsolutePath>,
 
     /// Only for benchmarks: pretend that this many tokens are accepted at a time on
     /// average.
@@ -1446,7 +1476,7 @@ impl Arg for LayerRange {
 /// Values of an option that the server splits at commas. Each is quoted, so it can contain them.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(transparent)]
-pub struct CsvValues(pub Vec<String>);
+pub struct CsvValues<T = String>(pub Vec<T>);
 
 impl From<Vec<String>> for CsvValues {
     fn from(values: Vec<String>) -> Self {
@@ -1454,12 +1484,18 @@ impl From<Vec<String>> for CsvValues {
     }
 }
 
-impl Arg for CsvValues {
+impl<T> FromIterator<T> for CsvValues<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(values: I) -> Self {
+        Self(values.into_iter().collect())
+    }
+}
+
+impl<T: Display> Arg for CsvValues<T> {
     fn append_arg(&self, command: &mut std::process::Command) {
         let quoted: Vec<_> = self
             .0
             .iter()
-            .map(|value| format!("\"{}\"", value.replace('"', "\"\"")))
+            .map(|value| format!("\"{}\"", value.to_string().replace('"', "\"\"")))
             .collect();
         command.arg(quoted.join(","));
     }
@@ -1468,6 +1504,33 @@ impl Arg for CsvValues {
         if !self.0.is_empty() {
             self.append_arg(command.arg(name));
         }
+    }
+}
+
+/// A file and how strongly to apply it, from a pair like `("style.gguf", 0.5)`.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(try_from = "(PathBuf, f32)")]
+pub struct ScaledFile(ValidFile, f32);
+
+impl<P: AsRef<Path>> TryFrom<(P, f32)> for ScaledFile {
+    type Error = LmcppError;
+
+    fn try_from((file, scale): (P, f32)) -> LmcppResult<Self> {
+        let file = ValidFile::new(file)?;
+        // The server splits `FILE:SCALE` at every colon.
+        if file.to_string().contains(':') {
+            return Err(LmcppError::InvalidConfig {
+                field: "scaled file",
+                reason: format!("The path `{file}` contains a colon"),
+            });
+        }
+        Ok(Self(file, scale))
+    }
+}
+
+impl Display for ScaledFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.0, self.1)
     }
 }
 
