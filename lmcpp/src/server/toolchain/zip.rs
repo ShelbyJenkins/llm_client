@@ -158,7 +158,12 @@ fn fetch_with_ureq(url: &str, dest: &Path, tries: u8) -> LmcppResult<()> {
 
     let mut failures = Vec::new();
     for attempt in 1..=tries {
-        match ureq::get(url).call() {
+        // Without a limit, a dead connection would block this install and all that wait for it.
+        let request = ureq::get(url)
+            .config()
+            .timeout_per_read(Some(std::time::Duration::from_secs(60)))
+            .build();
+        match request.call() {
             Ok(resp) if resp.status() == 200 => {
                 let mut reader = resp.into_body().into_reader();
                 let mut file = std::fs::File::create(dest).map_err(|e| {

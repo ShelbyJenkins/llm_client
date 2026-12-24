@@ -28,7 +28,7 @@ socket2="0.6.0"
 sysinfo={version="0.36.0", default-features=false, features=["system"]}
 thiserror.workspace=true
 tracing.workspace=true
-ureq={version="3.0.12", default-features=false, features=["json", "rustls"]}
+ureq={version="3.5.0", default-features=false, features=["json", "rustls"]}
 uuid={version="1.17.0", features=["v4"]}
 wait-timeout="0.2.1"
 zip="4.3.0"
