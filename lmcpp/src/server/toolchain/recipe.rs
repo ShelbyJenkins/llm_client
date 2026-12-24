@@ -564,7 +564,10 @@ impl LmcppRecipe {
 
     fn load_cfg(state_file: &Path) -> LmcppResult<LmcppToolchainState> {
         // `confy` would create the file, but only the holder of the lock may write it.
-        if !state_file.exists() {
+        let exists = state_file
+            .try_exists()
+            .map_err(|e| LmcppError::file_system("loading toolchain state", state_file, e))?;
+        if !exists {
             return Ok(LmcppToolchainState::default());
         }
         confy::load_path(state_file).map_err(|e| {
