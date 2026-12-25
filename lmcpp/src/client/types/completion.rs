@@ -190,7 +190,9 @@ impl CompletionRequest {
     }
 }
 
-/// All fields are required, because the server ignores an incomplete limit.
+/// All fields are required, because the server ignores an incomplete limit. It only counts after
+/// a start tag that the model writes itself, so it has no effect if the prompt already ends with
+/// one, as with the chat template of Qwen3.5.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ReasoningLimit {
     #[serde(rename = "reasoning_budget_tokens")]
