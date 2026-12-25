@@ -16,7 +16,7 @@
 //! Dropping [`LmcppServer`] stops the external process automatically.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -153,7 +153,8 @@ impl LmcppServer {
             "PID ID must not exceed 240 characters"
         );
         debug_assert!(sanitize_filename::is_sanitized(&pidfile));
-        let pidfile_path = bin_dir.join(pidfile);
+        // Next to the socket, because the folder of the server can be read-only.
+        let pidfile_path = Path::new(&client.host()).with_file_name(pidfile);
         let executable_name = bin_path
             .file_name()
             .and_then(|s| s.to_str())

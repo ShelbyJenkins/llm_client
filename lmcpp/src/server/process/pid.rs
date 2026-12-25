@@ -102,14 +102,14 @@ pub fn pid_from_pidfile(pidfile_path: &Path) -> Result<u32> {
         })
 }
 
-pub fn discover_pidfiles(bin_dir: &Path, executable_name: &str) -> Vec<(String, u32, PathBuf)> {
+pub fn discover_pidfiles(dir: &Path, executable_name: &str) -> Vec<(String, u32, PathBuf)> {
     let prefix = format!("{executable_name}_");
     let suffix = ".pid";
 
     let mut out = Vec::new();
 
     // `read_dir` may fail – return an empty vec in that case
-    let entries = match std::fs::read_dir(bin_dir) {
+    let entries = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(_) => return out,
     };
