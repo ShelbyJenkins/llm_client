@@ -186,7 +186,8 @@ impl LmcppServer {
             .alias
             .get_or_insert_with(|| model_name.replace(',', "_"));
 
-        match Self::server_status(&client, Duration::from_millis(500), retry_delay.0) {
+        // A single try, because normally nobody answers yet.
+        match Self::server_status(&client, Duration::ZERO, retry_delay.0) {
             ServerStatus::Loading => {
                 crate::error!(
                     "The client at that address is already loading a model. This shouldn't happen. Attempting to kill it before starting LmcppServer with correct model."
@@ -250,7 +251,8 @@ impl LmcppServer {
         let retry_delay = retry_delay.0;
         let deadline = Instant::now() + overall_budget;
         loop {
-            match Self::server_status(&client, Duration::from_secs(3), retry_delay) {
+            // A single try, because this loop repeats it.
+            match Self::server_status(&client, Duration::ZERO, retry_delay) {
                 ServerStatus::RunningModel(_) if !pid_alive(guard.pid())? => {
                     guard.stop()?;
                     return Err(LmcppError::ServerLaunch(format!(
