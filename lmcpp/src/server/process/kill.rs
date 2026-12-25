@@ -289,28 +289,17 @@ pub fn kill_pid(pid: u32) -> Result<()> {
         System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE},
     };
 
+    // SAFETY: OpenProcess gives us a handle with termination rights. We close it
+    // exactly once after TerminateProcess, including on failure.
     unsafe {
-        // Open the process with termination rights
-        let handle = OpenProcess(PROCESS_TERMINATE, false, pid).map_err(|e| {
-            ProcessError::CommandFailed {
-                action: "OpenProcess",
-                source: Box::new(e),
-            }
-        })?;
+        let handle = match OpenProcess(PROCESS_TERMINATE, false, pid) {
+            Ok(handle) => handle,
+            Err(e) => return check_termination_failure(pid, "OpenProcess", e),
+        };
 
-        if handle.is_invalid() {
-            // Process already gone
-            return Ok(());
-        }
-
-        // Terminate the process (this is already "forceful" on Windows)
         let result = TerminateProcess(handle, 1);
         let _ = CloseHandle(handle);
-
-        result.map_err(|e| ProcessError::CommandFailed {
-            action: "TerminateProcess",
-            source: Box::new(e),
-        })
+        result.or_else(|e| check_termination_failure(pid, "TerminateProcess", e))
     }
 }
 
@@ -320,46 +309,39 @@ pub fn force_kill_pid(pid: u32) -> Result<()> {
         Foundation::CloseHandle,
         System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE},
     };
-    fn win32_error(action: &'static str) -> ProcessError {
-        // windows::core::Error already wraps GetLastError + FormatMessageW.
-        let err = windows::core::Error::from_win32();
-        match err.code().0 {
-            5 => ProcessError::PermissionDenied {
-                /* ERROR_ACCESS_DENIED */
-                action,
-                source: Box::new(err),
-            },
-            _ => ProcessError::CommandFailed {
-                action,
-                source: Box::new(err),
-            },
-        }
-    }
 
+    // SAFETY: OpenProcess gives us a handle with termination rights. We close it
+    // exactly once after TerminateProcess, including on failure.
     unsafe {
-        let h = OpenProcess(PROCESS_TERMINATE, false, pid).map_err(|e| {
-            ProcessError::CommandFailed {
-                action: "force-kill (OpenProcess)",
-                source: e.into(),
-            }
-        })?;
-        if h.is_invalid() {
-            let err = windows::core::Error::from_win32();
-            return match err.code().0 {
-                87 => Ok(()), // already gone
-                _ => Err(win32_error("force-kill (OpenProcess)")),
-            };
-        }
-        match TerminateProcess(h, 1) {
-            Ok(_) => CloseHandle(h).map_err(|e| ProcessError::CommandFailed {
+        let handle = match OpenProcess(PROCESS_TERMINATE, false, pid) {
+            Ok(handle) => handle,
+            Err(e) => return check_termination_failure(pid, "force-kill (OpenProcess)", e),
+        };
+
+        let result = TerminateProcess(handle, 1);
+        let closed = CloseHandle(handle);
+        match result {
+            Ok(()) => closed.map_err(|e| ProcessError::CommandFailed {
                 action: "force-kill (CloseHandle)",
                 source: e.into(),
             }),
-            Err(_) => {
-                let _ = CloseHandle(h);
-                Err(win32_error("force-kill (TerminateProcess)"))
-            }
+            Err(e) => check_termination_failure(pid, "force-kill (TerminateProcess)", e),
         }
+    }
+}
+
+#[cfg(windows)]
+fn check_termination_failure(
+    pid: u32,
+    action: &'static str,
+    source: windows::core::Error,
+) -> Result<()> {
+    match pid_alive(pid) {
+        Ok(false) => Ok(()),
+        _ => Err(ProcessError::CommandFailed {
+            action,
+            source: source.into(),
+        }),
     }
 }
 
