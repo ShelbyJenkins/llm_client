@@ -2,7 +2,11 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{LmcppError, LmcppResult};
 
-pub fn download_and_extract_zip(url: &str, working_dir: &Path, zip_file_name: &str) -> LmcppResult<()> {
+pub fn download_and_extract_zip(
+    url: &str,
+    working_dir: &Path,
+    zip_file_name: &str,
+) -> LmcppResult<()> {
     std::fs::create_dir_all(working_dir).map_err(|e| {
         LmcppError::file_system("create working directory", working_dir.to_path_buf(), e)
     })?;
@@ -21,6 +25,7 @@ pub fn download_and_extract_tar(
     url: &str,
     working_dir: &Path,
     tar_file_name: &str,
+    strip_components: usize,
 ) -> LmcppResult<()> {
     std::fs::create_dir_all(working_dir).map_err(|e| {
         LmcppError::file_system("create working directory", working_dir.to_path_buf(), e)
@@ -30,7 +35,11 @@ pub fn download_and_extract_tar(
     let tar_path = working_dir.join(&tar_file);
     fetch_with_ureq(url, &tar_path, /*tries=*/ 3)?;
 
-    let output = std::process::Command::new("tar")
+    let mut tar = std::process::Command::new("tar");
+    if strip_components > 0 {
+        tar.arg(format!("--strip-components={strip_components}"));
+    }
+    let output = tar
         .current_dir(working_dir)
         .args(["-xzof", &tar_file]) // `o`: the files belong to the current user, even for root
         .output()
@@ -210,7 +219,7 @@ mod tests {
     };
 
     use tempfile::tempdir;
-    use zip::{write::FileOptions, ZipWriter};
+    use zip::{ZipWriter, write::FileOptions};
 
     use super::*;
 

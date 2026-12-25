@@ -1,3 +1,4 @@
+mod backend;
 pub mod builder;
 pub mod cli;
 mod cmake;

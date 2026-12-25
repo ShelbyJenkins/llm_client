@@ -85,6 +85,7 @@ use std::{path::Path, time::Duration};
 use bon::Builder;
 use serde::{Deserialize, Serialize};
 
+use super::backend::ServerBackend;
 use crate::{
     error::{LmcppError, LmcppResult},
     server::{
@@ -143,6 +144,11 @@ pub struct LmcppToolChain {
     #[builder(default, name = compute_backend)]
     pub compute_cfg: ComputeBackendConfig,
 
+    /// Selects a ready-made CUDA server. Defaults to 12, or 13 for RTX 50 on Windows.
+    /// Missing runtime libraries come from the same release. Source builds use the installed nvcc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cuda_version: Option<CudaVersion>,
+
     /// Build / install strategy.  See [`LmcppBuildInstallMode`].
     #[builder(default, setters(vis = "", name = mode_internal))]
     pub mode: LmcppBuildInstallMode,
@@ -184,18 +190,13 @@ impl LmcppToolChain {
     /// version, and fails if that used other settings.
     pub fn run(&self) -> LmcppResult<LmcppToolchainOutcome> {
         if let Some(custom_bin_path) = &self.custom_bin_path {
-            return self.validate_custom_bin_path(custom_bin_path);
+            let outcome = self.validate_custom_bin_path(custom_bin_path)?;
+            if outcome.compute_backend == ComputeBackend::Cuda {
+                ServerBackend::check_cuda(outcome.bin_path())?;
+            }
+            return Ok(outcome);
         }
-        let mut recipe = LmcppRecipe::new(
-            &self.override_root,
-            &self.repo_tag,
-            &self.compute_cfg,
-            &self.mode,
-            &self.build_args,
-            IfMissing::Create,
-        )?;
-        let res = recipe.run()?;
-        Ok(res)
+        self.recipe(IfMissing::Create)?.run()
     }
 
     /// Validate that a cached build exists *and* its fingerprint matches the
@@ -204,30 +205,25 @@ impl LmcppToolChain {
         if let Some(custom_bin_path) = &self.custom_bin_path {
             return self.validate_custom_bin_path(custom_bin_path);
         }
-        let mut recipe = LmcppRecipe::new(
-            &self.override_root,
-            &self.repo_tag,
-            &self.compute_cfg,
-            &self.mode,
-            &self.build_args,
-            IfMissing::Fail,
-        )?;
-        let res = recipe.validate()?;
-        Ok(res)
+        self.recipe(IfMissing::Fail)?.validate()
     }
 
     /// Remove all cached artefacts for the selected `repo_tag` × backend
     /// combination.  Fails while another process or thread holds its lock.
     pub fn remove(self) -> LmcppResult<()> {
-        let mut recipe = LmcppRecipe::new(
+        self.recipe(IfMissing::Create)?.remove()
+    }
+
+    fn recipe(&self, if_missing: IfMissing) -> LmcppResult<LmcppRecipe> {
+        let backend = ServerBackend::resolve(self.compute_cfg, Some(self.mode), self.cuda_version)?;
+        LmcppRecipe::new(
             &self.override_root,
             &self.repo_tag,
-            &self.compute_cfg,
+            backend,
             &self.mode,
             &self.build_args,
-            IfMissing::Create,
-        )?;
-        recipe.remove()
+            if_missing,
+        )
     }
 
     fn validate_custom_bin_path(
@@ -247,7 +243,8 @@ impl LmcppToolChain {
             })?
             .to_string();
 
-        let compute_backend: ComputeBackend = self.compute_cfg.to_backend(&self.mode)?;
+        let compute_backend =
+            ServerBackend::resolve(self.compute_cfg, None, None)?.compute_backend();
 
         Ok(LmcppToolchainOutcome {
             duration: t0.elapsed(),
@@ -358,6 +355,9 @@ impl std::fmt::Display for LmcppToolChain {
         let mut indented = indenter::indented(f).with_str("   ");
         writeln!(indented, "Repo tag: {}", self.repo_tag)?;
         writeln!(indented, "Compute backend: {:?}", self.compute_cfg)?;
+        if let Some(cuda) = self.cuda_version {
+            writeln!(indented, "CUDA download version: {cuda}")?;
+        }
         writeln!(indented, "Mode: {:?}", self.mode)?;
         writeln!(indented, "Build args: {:?}", self.build_args)?;
         Ok(())
@@ -392,6 +392,7 @@ pub enum LmcppBuildInstallMode {
     ///
     /// NVIDIA's CUDA libraries (version 12) are not downloaded. Without
     /// them, a CUDA server silently runs on the CPU.
+    #[value(help = "Download the server and any missing libraries for the selected backend")]
     Download,
 }
 
@@ -468,6 +469,26 @@ impl std::fmt::Display for LmcppToolchainOutcome {
     }
 }
 
+/// Major version of the CUDA runtime used by a downloaded server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum CudaVersion {
+    #[serde(rename = "12")]
+    #[value(name = "12")]
+    V12,
+    #[serde(rename = "13")]
+    #[value(name = "13")]
+    V13,
+}
+
+impl std::fmt::Display for CudaVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::V12 => "12",
+            Self::V13 => "13",
+        })
+    }
+}
+
 /// Desired compute backend as expressed by the *caller*.
 ///
 /// The enum distinguishes between *hard requirements* (`Cuda`, `Metal`) and
@@ -477,12 +498,17 @@ impl std::fmt::Display for LmcppToolchainOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum ComputeBackendConfig {
     /// Use the fastest backend detected on this platform.
+    #[cfg_attr(
+        any(windows, target_os = "linux"),
+        value(help = "Use CUDA when an NVIDIA GPU is present. Report driver problems")
+    )]
     Default,
     /// Force a pure CPU build (on macOS only from source).
     Cpu,
     /// Require CUDA – error out if no NVIDIA GPU is found.
     Cuda,
     /// Prefer CUDA but silently fall back to CPU when unavailable.
+    #[value(help = "Use CUDA if an NVIDIA GPU is present. Use CPU only when none is detected")]
     CudaIfAvailable,
     /// Require Apple Metal (macOS only).
     Metal,
@@ -491,60 +517,8 @@ pub enum ComputeBackendConfig {
 }
 
 impl ComputeBackendConfig {
-    #[cfg(target_os = "macos")]
-    pub fn validate_cuda(_: &LmcppBuildInstallMode) -> LmcppResult<ComputeBackend> {
-        return Err(LmcppError::BackendUnavailable {
-            what: "CUDA",
-            os: std::env::consts::OS,
-            arch: std::env::consts::ARCH,
-            reason: "Not Linux or Windows".into(),
-        });
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub fn validate_cuda(mode: &LmcppBuildInstallMode) -> LmcppResult<ComputeBackend> {
-        {
-            use nvml_wrapper::Nvml;
-
-            let nvml = Nvml::init().map_err(|e| LmcppError::BackendUnavailable {
-                what: "CUDA",
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-                reason: format!("NVML initialisation failed: {e}"),
-            })?;
-
-            if nvml.device_count().unwrap_or(0) == 0 {
-                return Err(LmcppError::BackendUnavailable {
-                    what: "CUDA",
-                    os: std::env::consts::OS,
-                    arch: std::env::consts::ARCH,
-                    reason: "no CUDA-capable GPU detected".into(),
-                });
-            }
-            match mode {
-                LmcppBuildInstallMode::Build => {
-                    let nvcc_ok = std::process::Command::new("nvcc")
-                        .arg("--version")
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-
-                    if !nvcc_ok {
-                        return Err(LmcppError::BackendUnavailable {
-                            what: "CUDA",
-                            os: std::env::consts::OS,
-                            arch: std::env::consts::ARCH,
-                            reason: "CUDA toolkit required to build with CUDA support. Install it, or switch to LmcppBuildInstallMode::Download.".into(),
-                        });
-                    }
-                }
-                _ => {}
-            }
-
-            Ok(ComputeBackend::Cuda)
-        }
+        Self::Cuda.to_backend(mode)
     }
 
     pub fn validate_metal() -> LmcppResult<ComputeBackend> {
@@ -566,39 +540,7 @@ impl ComputeBackendConfig {
     }
 
     pub fn to_backend(self, mode: &LmcppBuildInstallMode) -> LmcppResult<ComputeBackend> {
-        match self {
-            ComputeBackendConfig::Default => Self::default_backend(mode),
-            ComputeBackendConfig::Cpu => Ok(ComputeBackend::Cpu),
-            ComputeBackendConfig::Cuda => Self::validate_cuda(mode),
-            ComputeBackendConfig::CudaIfAvailable => Self::cuda_if_available(mode),
-            ComputeBackendConfig::Metal => Self::validate_metal(),
-            ComputeBackendConfig::MetalIfAvailable => Self::metal_if_available(),
-        }
-    }
-
-    fn default_backend(mode: &LmcppBuildInstallMode) -> LmcppResult<ComputeBackend> {
-        if cfg!(target_os = "macos") {
-            Self::metal_if_available()
-        } else if cfg!(any(target_os = "linux", target_os = "windows")) {
-            Self::validate_cuda(mode)
-                .or_else(|_| Ok(ComputeBackend::Cpu))
-        } else {
-            Ok(ComputeBackend::Cpu)
-        }
-    }
-
-    fn cuda_if_available(mode: &LmcppBuildInstallMode) -> LmcppResult<ComputeBackend> {
-        match Self::validate_cuda(mode) {
-            Ok(backend) => Ok(backend),
-            Err(_) => Ok(ComputeBackend::Cpu), // Fallback to CPU if CUDA is not available
-        }
-    }
-
-    fn metal_if_available() -> LmcppResult<ComputeBackend> {
-        match Self::validate_metal() {
-            Ok(_) => Ok(ComputeBackend::Metal),
-            Err(_) => Ok(ComputeBackend::Cpu), // Fallback to CPU if Metal is not available
-        }
+        ServerBackend::resolve(self, Some(*mode), None).map(ServerBackend::compute_backend)
     }
 }
 
