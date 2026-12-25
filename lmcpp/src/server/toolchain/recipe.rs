@@ -216,27 +216,17 @@ impl LmcppRecipe {
     pub fn run(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
         let t0 = std::time::Instant::now();
 
-        // A cached CUDA server may need its runtime restored under the install lock.
-        if self.backend.compute_backend() != ComputeBackend::Cuda
-            && let Ok(outcome) = self.validate()
+        // Only installing something needs the lock.
+        if let Ok(mut outcome) = self.validate()
+            && self.missing_cuda_runtime(&outcome)?.is_none()
         {
+            outcome.duration = t0.elapsed();
             return Ok(outcome);
         }
 
         let _lock = self.lock_file(IfHeld::Wait)?;
         let mut outcome = self.run_locked()?;
-        if self.backend.compute_backend() == ComputeBackend::Cuda
-            && let Err(e) = ServerBackend::check_cuda(outcome.bin_path())
-        {
-            // The server says "failed to initialize" only if it found the libraries.
-            let may_lack_libraries = matches!(
-                &e,
-                LmcppError::BackendUnavailable { reason, .. }
-                    if !reason.contains("failed to initialize CUDA")
-            );
-            if !may_lack_libraries || !self.backend.needs_cuda_runtime(outcome.bin_dir())? {
-                return Err(e);
-            }
+        if let Some(e) = self.missing_cuda_runtime(&outcome)? {
             self.install_cuda_runtime(&outcome).map_err(|cause| {
                 LmcppError::ServerLaunch(format!(
                     "{e}\nCould not install the CUDA runtime: {cause}"
@@ -363,6 +353,31 @@ impl LmcppRecipe {
         self.cfg.status = LmcppBuildInstallStatus::Installed;
         self.cfg.actual_build_args = ArgSet::default();
         Ok(bin_path)
+    }
+
+    /// Why NVIDIA's CUDA libraries have to be downloaded, or `None` if the server works.
+    fn missing_cuda_runtime(
+        &self,
+        outcome: &LmcppToolchainOutcome,
+    ) -> LmcppResult<Option<LmcppError>> {
+        if self.backend.compute_backend() != ComputeBackend::Cuda {
+            return Ok(None);
+        }
+        // Looked up before the check: without the lock, somebody may be adding them right now.
+        let incomplete = self.backend.needs_cuda_runtime(outcome.bin_dir())?;
+        let Err(e) = ServerBackend::check_cuda(outcome.bin_path()) else {
+            return Ok(None);
+        };
+        // The server says "failed to initialize" only if it found the libraries.
+        let may_lack_libraries = matches!(
+            &e,
+            LmcppError::BackendUnavailable { reason, .. }
+                if !reason.contains("failed to initialize CUDA")
+        );
+        if incomplete && may_lack_libraries {
+            return Ok(Some(e));
+        }
+        Err(e)
     }
 
     /// Puts NVIDIA's CUDA libraries next to the server.
