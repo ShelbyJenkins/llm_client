@@ -289,7 +289,12 @@ impl ServerBackend {
         {
             return Ok(Some(entry?.path().display().to_string()));
         }
-        for device in fs::read_dir("/sys/bus/pci/devices")? {
+        let devices = match fs::read_dir("/sys/bus/pci/devices") {
+            // Some sandboxes and small VMs have no PCI bus.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            devices => devices?,
+        };
+        for device in devices {
             let path = device?.path();
             if fs::read_to_string(path.join("vendor"))?.trim() == "0x10de"
                 && fs::read_to_string(path.join("class"))?.starts_with("0x03")
