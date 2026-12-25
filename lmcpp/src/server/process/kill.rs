@@ -23,8 +23,9 @@
 //!
 //! The helper returns **as soon as every targeted PID is gone** or the
 //! force-kill timeout elapses, whichever happens first.  Any stubborn PIDs are
-//! propagated back in a [`ProcessError::TerminationTimeout`] so that higher
-//! layers can decide whether to retry, log, or treat it as fatal.
+//! propagated back in a [`ProcessError::TerminationTimeout`], or as the system's
+//! error if it refused to stop one, so that higher layers can decide whether to
+//! retry, log, or treat it as fatal.
 //!
 //! ## Error semantics
 //!
@@ -104,6 +105,7 @@ pub fn kill_by_client(executable_name: &str, pidfile_path: &Path, host: &str) ->
             }
             Err(e) => {
                 crate::warn!("Failed to kill server at {host} (PID {pid}): {e}");
+                return Err(e);
             }
         }
     }
@@ -190,9 +192,11 @@ fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
     }
 
     // phase 3 ▪ KILL / TerminateProcess
+    let mut reason = None;
     for &pid in pids {
         if let Err(e) = force_kill_pid(pid) {
             crate::error!("Failed to force-kill PID {pid}: {e}");
+            reason = Some(e);
         }
     }
 
@@ -226,11 +230,11 @@ fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
     if leftovers.is_empty() {
         Ok(())
     } else {
-        Err(ProcessError::TerminationTimeout {
+        Err(reason.unwrap_or(ProcessError::TerminationTimeout {
             operation: "kill_pids",
             elapsed,
             leftovers,
-        })
+        }))
     }
 }
 
