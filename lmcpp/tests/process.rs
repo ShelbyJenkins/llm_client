@@ -144,8 +144,11 @@ fn pid_alive_and_relaunch_flow() -> lmcpp::LmcppResult<()> {
         "pid_alive false for fresh server"
     );
     let _ = server::process::kill::kill_pid(pid); // SIGTERM / TerminateProcess
-    // A server that has just started may need a second.
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // A server that has just started may need a second, and longer on a busy machine.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while server::process::pid::pid_alive(pid).unwrap() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert!(
         !server::process::pid::pid_alive(pid).unwrap(),
         "pid still alive after explicit kill"

@@ -16,7 +16,8 @@ pub fn exercise_all(server: &lmcpp::LmcppServer) -> lmcpp::error::LmcppResult<()
     let completion = server.completion(
         CompletionRequest::builder()
             .prompt("Hello from integration-tests!")
-            .n_predict(16),
+            .n_predict(16)
+            .ignore_eos(true), // some models end at once
     )?;
     assert!(
         completion.content.is_some(),

@@ -533,7 +533,8 @@ mod tests {
                     let mut c = std::process::Command::new("cmd");
                     c.args(["/C", "timeout", "/T", "30", "/NOBREAK"]);
                     if argv_scan {
-                        c.arg("--host").arg(host);
+                        // in a comment, because `timeout` refuses them
+                        c.args(["&REM", "--host", host]);
                     }
                     Some(c.spawn().unwrap())
                 }
