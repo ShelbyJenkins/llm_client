@@ -328,7 +328,8 @@ impl UdsClient {
         debug_assert!(!executable_name.is_empty());
         debug_assert!(max_attempts > 0);
 
-        let base_dir = std::env::temp_dir();
+        // absolute, because the server runs in a different directory
+        let base_dir = std::path::absolute(std::env::temp_dir())?;
 
         for _ in 0..max_attempts {
             let uid = uuid::Uuid::new_v4().hyphenated().to_string();
@@ -347,7 +348,6 @@ impl UdsClient {
                 });
             }
             let path = match host {
-                // absolute, because the server runs in a different directory
                 Some(host) => std::path::absolute(host)?,
                 None => {
                     base_dir.join(format!("{executable_name}-{endsplit}.sock").to_ascii_lowercase())
