@@ -492,8 +492,8 @@ impl std::fmt::Display for CudaVersion {
 ///
 /// There is only something to choose on Windows and Linux: a Mac always uses Metal.
 ///
-/// An NVIDIA GPU that is present but can't be used is an error for `Default`,
-/// `Cuda` and `CudaIfAvailable`, never a reason to use the CPU.
+/// An NVIDIA GPU that is present but can't be used is an error for `Default`
+/// and `Cuda`, never a reason to use the CPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum ComputeBackendConfig {
     /// Use Metal on macOS, CUDA with an NVIDIA GPU, otherwise the CPU.
@@ -504,9 +504,6 @@ pub enum ComputeBackendConfig {
     /// Require CUDA – error out if no NVIDIA GPU is found.
     #[cfg(any(windows, target_os = "linux"))]
     Cuda,
-    /// Use CUDA with an NVIDIA GPU, otherwise the CPU.
-    #[cfg(any(windows, target_os = "linux"))]
-    CudaIfAvailable,
 }
 
 impl ComputeBackendConfig {

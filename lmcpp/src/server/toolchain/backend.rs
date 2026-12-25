@@ -52,7 +52,7 @@ impl ServerBackend {
         use ComputeBackendConfig::*;
         match config {
             Cpu => Ok(Self::Cpu),
-            Default | Cuda | CudaIfAvailable => Self::cuda(config, mode, requested),
+            Default | Cuda => Self::cuda(config, mode, requested),
         }
     }
 
