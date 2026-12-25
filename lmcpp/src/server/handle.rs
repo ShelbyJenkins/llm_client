@@ -187,7 +187,12 @@ impl LmcppServer {
             .get_or_insert_with(|| model_name.replace(',', "_"));
 
         // A single try, because normally nobody answers yet.
-        match Self::server_status(&client, Duration::ZERO, retry_delay.0) {
+        match Self::server_status(
+            &client,
+            Duration::ZERO,
+            Duration::from_millis(500),
+            retry_delay.0,
+        ) {
             ServerStatus::Loading => {
                 crate::error!(
                     "The client at that address is already loading a model. This shouldn't happen. Attempting to kill it before starting LmcppServer with correct model."
@@ -252,7 +257,8 @@ impl LmcppServer {
         let deadline = Instant::now() + overall_budget;
         loop {
             // A single try, because this loop repeats it.
-            match Self::server_status(&client, Duration::ZERO, retry_delay) {
+            match Self::server_status(&client, Duration::ZERO, Duration::from_secs(3), retry_delay)
+            {
                 ServerStatus::RunningModel(_) if !pid_alive(guard.pid())? => {
                     guard.stop()?;
                     return Err(LmcppError::ServerLaunch(format!(
@@ -337,16 +343,18 @@ impl LmcppServer {
             &self.client,
             Duration::from_millis(1000),
             Duration::from_millis(100),
+            Duration::from_millis(100),
         )
     }
 
     /// Probe `/health` and `/props` with retries until `total_budget`
-    /// is exhausted.
+    /// is exhausted. An answer always gets at least `answer_time`.
     ///
     /// Returns a [`ServerStatus`] snapshot.
     pub fn server_status(
         client: &Box<dyn ServerClient>,
         total_budget: Duration,
+        answer_time: Duration,
         retry_delay: Duration,
     ) -> ServerStatus {
         /// Nothing else, so that a setting lmcpp can't read doesn't stop the launch.
@@ -361,11 +369,10 @@ impl LmcppServer {
         );
         let retry_delay = retry_delay.min(total_budget);
         let deadline = Instant::now() + total_budget;
-        // The minimum lets the last attempt succeed.
         let time_left = || {
             deadline
                 .saturating_duration_since(Instant::now())
-                .max(Duration::from_millis(100))
+                .max(answer_time)
         };
         loop {
             match client.get_raw_within("/health", time_left()) {
