@@ -177,26 +177,8 @@ pub fn get_server_pid_by_cmd_args<'a>(
     patterns: &[&[&'a str]],
 ) -> Option<u32> {
     fn argv_contains_sequence(cmd: &[OsString], seq: &[&str]) -> bool {
-        // ── flatten argv ────────────────────────────────────────────────────
-        let flat: Vec<String> = cmd
-            .iter()
-            .flat_map(|arg| {
-                arg.to_string_lossy()
-                    .split_whitespace() // ⇒ "/NOBREAK", "&REM", "--test-flag=value"
-                    .flat_map(|tok| {
-                        if let Some((flag, val)) = tok.split_once('=') {
-                            vec![flag.to_owned(), val.to_owned()] // "--test-flag", "value"
-                        } else {
-                            vec![tok.to_owned()] // unchanged token
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-
-        // ── sliding‑window search ───────────────────────────────────────────
-        flat.windows(seq.len())
-            .any(|w| seq.iter().zip(w).all(|(pat, tok)| pat == tok))
+        cmd.windows(seq.len())
+            .any(|args| seq.iter().zip(args).all(|(pat, arg)| arg == pat))
     }
 
     // ── gather process list ────────────────────────────────────────────────
@@ -205,7 +187,8 @@ pub fn get_server_pid_by_cmd_args<'a>(
         RefreshKind::nothing().with_processes(
             ProcessRefreshKind::nothing()
                 .with_cmd(UpdateKind::Always)
-                .with_exe(UpdateKind::Always),
+                .with_exe(UpdateKind::Always)
+                .without_tasks(), // as in get_all_server_pids
         ),
     );
 
@@ -399,7 +382,7 @@ mod tests {
         };
         #[cfg(windows)]
         let child1 = std::process::Command::new("cmd")
-            .args(["/C", "timeout /T 5 /NOBREAK &REM --foo bar"])
+            .args("/C timeout /T 5 /NOBREAK &REM --foo bar".split(' '))
             .spawn();
         let mut child1 = child1.expect("spawn child1");
         let pid1 = child1.id();
@@ -455,7 +438,7 @@ mod tests {
         #[cfg(windows)]
         let child2 = {
             let mut c = std::process::Command::new("cmd");
-            c.args(["/C", "timeout /T 5 /NOBREAK &REM --test-flag=value"])
+            c.args("/C timeout /T 5 /NOBREAK &REM --test-flag=value".split(' '))
                 .spawn()
         };
         let mut child2 = child2.expect("spawn child2");
