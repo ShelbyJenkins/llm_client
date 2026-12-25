@@ -228,8 +228,8 @@ impl LmcppRecipe {
         if self.backend.compute_backend() == ComputeBackend::Cuda
             && let Err(e) = ServerBackend::check_cuda(outcome.bin_path())
         {
-            if !matches!(self.backend, ServerBackend::DownloadCuda(_))
-                || !matches!(e, LmcppError::BackendUnavailable { .. })
+            if !matches!(e, LmcppError::BackendUnavailable { .. })
+                || !self.backend.needs_cuda_runtime(outcome.bin_dir())?
             {
                 return Err(e);
             }

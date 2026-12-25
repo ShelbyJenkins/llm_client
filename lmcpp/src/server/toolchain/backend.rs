@@ -4,7 +4,11 @@
 //! Resolve the caller's policy before touching the cache. Only downloaded
 //! CUDA servers have a release version and can receive runtime libraries.
 
-use std::{path::Path, process::Command};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -12,8 +16,13 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
+use wait_timeout::ChildExt;
+
 use super::builder::{ComputeBackend, ComputeBackendConfig, CudaVersion, LmcppBuildInstallMode};
-use crate::error::{LmcppError, LmcppResult};
+use crate::{
+    error::{LmcppError, LmcppResult},
+    server::process::output::OutputTail,
+};
 
 #[derive(Clone, Copy)]
 pub enum ServerBackend {
@@ -300,20 +309,75 @@ impl ServerBackend {
         }
     }
 
+    pub fn needs_cuda_runtime(self, bin_dir: &Path) -> LmcppResult<bool> {
+        let Self::DownloadCuda(version) = self else {
+            return Ok(false);
+        };
+        for library in ["cudart", "cublas", "cublasLt"] {
+            let file = if cfg!(windows) {
+                format!("{library}64_{version}.dll")
+            } else {
+                format!("lib{library}.so.{version}")
+            };
+            let path = bin_dir.join(file);
+            match path.metadata() {
+                Ok(info) if info.is_file() && info.len() > 0 => {}
+                Ok(_) => return Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+                Err(e) => return Err(LmcppError::file_system("inspect CUDA runtime", path, e)),
+            }
+        }
+        Ok(false)
+    }
+
     pub fn check_cuda(server: &Path) -> LmcppResult<()> {
+        const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+        let spawn_err = |e| LmcppError::file_system("run llama-server --list-devices", server, e);
+        let (reader, writer) = std::io::pipe().map_err(spawn_err)?;
         let mut command = Command::new(server);
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW.0);
-        let output = command
+        command
             .current_dir(server.parent().expect("a server file has a parent"))
             .arg("--list-devices")
-            .output()
-            .map_err(|e| LmcppError::file_system("run llama-server --list-devices", server, e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let mut devices = [&stdout, &stderr]
+            .stdin(Stdio::null())
+            .stdout(writer.try_clone().map_err(spawn_err)?)
+            .stderr(writer);
+        let output = OutputTail::capture(reader);
+        let mut child = command.spawn().map_err(spawn_err)?;
+        drop(command); // Close our copies of the pipe writers.
+
+        let wait = child.wait_timeout(PROBE_TIMEOUT);
+        let Ok(Some(status)) = wait else {
+            let reason = match wait.err() {
+                Some(e) => format!("could not wait for the probe: {e}"),
+                None => format!("timed out after {PROBE_TIMEOUT:?}"),
+            };
+            let cleanup = match child
+                .kill()
+                .and_then(|()| child.wait_timeout(Duration::from_secs(1)))
+            {
+                Ok(Some(_)) => String::new(),
+                Ok(None) => format!(" Probe PID {} did not exit.", child.id()),
+                Err(e) => format!(" Could not stop probe PID {}: {e}.", child.id()),
+            };
+            return Err(LmcppError::ServerLaunch(format!(
+                "{} --list-devices {reason}.{cleanup} Check nvidia-smi and restart the NVIDIA driver if needed.\n{}",
+                server.display(),
+                output.last_lines()
+            )));
+        };
+        let output = output.last_lines();
+        if !status.success() {
+            return Err(LmcppError::ServerLaunch(format!(
+                "{} --list-devices failed ({status}).\n{output}",
+                server.display()
+            )));
+        }
+        let mut devices = output
+            .split_once("Available devices:")
             .into_iter()
-            .filter_map(|text| text.split_once("Available devices:"))
             .flat_map(|(_, list)| list.lines());
         let has_cuda = devices.any(|line| {
             let Some((index, name)) = line
@@ -327,15 +391,12 @@ impl ServerBackend {
                 && index.bytes().all(|b| b.is_ascii_digit())
                 && !name.trim().is_empty()
         });
-        if output.status.success() && has_cuda {
+        if has_cuda {
             return Ok(());
         }
         Err(Self::unavailable(format!(
-            "{} --list-devices did not confirm a CUDA device ({}). Check the NVIDIA driver, CUDA runtime libraries and CUDA_VISIBLE_DEVICES.\n{}\n{}",
-            server.display(),
-            output.status,
-            stdout.trim_end(),
-            stderr.trim_end()
+            "{} --list-devices did not confirm a CUDA device ({status}). Check the NVIDIA driver, CUDA runtime libraries and CUDA_VISIBLE_DEVICES.\n{output}",
+            server.display()
         )))
     }
 }
