@@ -390,7 +390,7 @@ pub enum LmcppBuildInstallMode {
     /// Download and extract a *pre-built* archive if one exists for the current
     /// platform and backend; errors otherwise.
     ///
-    /// NVIDIA's CUDA libraries (version 12, on ARM Linux 13) are not downloaded. Without
+    /// NVIDIA's CUDA libraries (version 12) are not downloaded. Without
     /// them, a CUDA server silently runs on the CPU.
     Download,
 }

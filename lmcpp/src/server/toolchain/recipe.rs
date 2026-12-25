@@ -355,8 +355,6 @@ impl LmcppRecipe {
         let file = match (os, arch, backend) {
             ("linux", "x86_64", ComputeBackend::Cpu) => "ubuntu-x64.tar.gz",
             ("linux", "x86_64", ComputeBackend::Cuda) => "ubuntu-cuda-12.8-x64.tar.gz",
-            ("linux", "aarch64", ComputeBackend::Cpu) => "ubuntu-arm64.tar.gz",
-            ("linux", "aarch64", ComputeBackend::Cuda) => "ubuntu-cuda-13.5-arm64.tar.gz",
             ("macos", "aarch64", ComputeBackend::Metal) => "macos-arm64.tar.gz",
             ("windows", _, ComputeBackend::Cpu) => "win-cpu-x64.zip",
             ("windows", _, ComputeBackend::Cuda) => "win-cuda-12.4-x64.zip",
