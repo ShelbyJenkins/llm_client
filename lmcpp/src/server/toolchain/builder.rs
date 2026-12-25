@@ -12,7 +12,7 @@
 //! | Type | Purpose |
 //! |------|---------|
 //! | [`LmcppToolChain`]          | The *fluent builder* capturing every input (repo-tag, backend, build flags, …). |
-//! | [`ComputeBackendConfig`]   | Caller’s *intent* – “CUDA if you can, CPU otherwise”. |
+//! | [`ComputeBackendConfig`]   | Caller’s *intent* – “CUDA with an NVIDIA GPU, CPU otherwise”. |
 //! | [`ComputeBackend`]         | The *resolved* backend chosen after runtime inspection. |
 //! | [`LmcppBuildInstallMode`]   | Strategy: download a ready-made server, or build one. |
 //! | [`LmcppToolchainOutcome`]   | Rich, serialisable summary: status, duration, paths. |
@@ -49,7 +49,7 @@
 //!
 //! ```text
 //! <cache-root>/                          # e.g. ~/.local/share/llama_cpp on Linux
-//! └── llama_cpp_<tag>_<backend>/
+//! └── llama_cpp_<tag>_<backend>/          # a downloaded CUDA server adds _12 or _13
 //!     ├── working_dir/   # scratch space (ephemeral)
 //!     └── bin/           # published artifacts
 //!         └── llama-server[.exe]
@@ -139,8 +139,8 @@ pub struct LmcppToolChain {
 
     /// Desired compute-backend *policy*.  See [`ComputeBackendConfig`] for
     /// platform-specific semantics and fall-back rules.
-    /// *Note:* policies ending in `…IfAvailable` will gracefully fall back to
-    /// CPU when the preferred accelerator is missing.
+    /// *Note:* policies ending in `…IfAvailable` use the CPU if there is no such
+    /// GPU.  An NVIDIA GPU that doesn't work is an error.
     #[builder(default, name = compute_backend)]
     pub compute_cfg: ComputeBackendConfig,
 
@@ -387,12 +387,11 @@ pub enum LmcppBuildInstallMode {
     /// Compile *from source* – fails if the host has no C/C++ tool-chain.
     Build,
 
-    /// Download and extract a *pre-built* archive if one exists for the current
-    /// platform and backend; errors otherwise.
+    /// Download the server and any missing libraries for the selected backend.
     ///
-    /// NVIDIA's CUDA libraries (version 12) are not downloaded. Without
-    /// them, a CUDA server silently runs on the CPU.
-    #[value(help = "Download the server and any missing libraries for the selected backend")]
+    /// Fails if there is no *pre-built* server for the current platform and
+    /// backend. The libraries are NVIDIA's, for a CUDA server on a machine
+    /// without CUDA.
     Download,
 }
 
@@ -495,20 +494,18 @@ impl std::fmt::Display for CudaVersion {
 /// *preferences* (`CudaIfAvailable`, `MetalIfAvailable`).  The `Default` variant
 /// resolves to whichever accelerator is most performant on the current host,
 /// falling back to `Cpu` if none are present.
+///
+/// An NVIDIA GPU that is present but can't be used is an error for `Default`,
+/// `Cuda` and `CudaIfAvailable`, never a reason to use the CPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum ComputeBackendConfig {
-    /// Use the fastest backend detected on this platform.
-    #[cfg_attr(
-        any(windows, target_os = "linux"),
-        value(help = "Use CUDA when an NVIDIA GPU is present. Report driver problems")
-    )]
+    /// Use Metal on macOS, CUDA with an NVIDIA GPU, otherwise the CPU.
     Default,
     /// Force a pure CPU build (on macOS only from source).
     Cpu,
     /// Require CUDA – error out if no NVIDIA GPU is found.
     Cuda,
-    /// Prefer CUDA but silently fall back to CPU when unavailable.
-    #[value(help = "Use CUDA if an NVIDIA GPU is present. Use CPU only when none is detected")]
+    /// Use CUDA with an NVIDIA GPU, otherwise the CPU.
     CudaIfAvailable,
     /// Require Apple Metal (macOS only).
     Metal,
