@@ -228,9 +228,13 @@ impl LmcppRecipe {
         if self.backend.compute_backend() == ComputeBackend::Cuda
             && let Err(e) = ServerBackend::check_cuda(outcome.bin_path())
         {
-            if !matches!(e, LmcppError::BackendUnavailable { .. })
-                || !self.backend.needs_cuda_runtime(outcome.bin_dir())?
-            {
+            // The server says "failed to initialize" only if it found the libraries.
+            let may_lack_libraries = matches!(
+                &e,
+                LmcppError::BackendUnavailable { reason, .. }
+                    if !reason.contains("failed to initialize CUDA")
+            );
+            if !may_lack_libraries || !self.backend.needs_cuda_runtime(outcome.bin_dir())? {
                 return Err(e);
             }
             self.install_cuda_runtime(&outcome).map_err(|cause| {
