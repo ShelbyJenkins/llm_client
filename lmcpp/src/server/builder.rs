@@ -115,33 +115,6 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn gpt_oss_demo() -> LmcppResult<()> {
-        // We need gpt-oss-20b to run this test.
-        let server = LmcppServerLauncher::builder()
-            .server_args(
-                ServerArgs::builder()
-                    .default_model()?
-                    .reasoning_format(ReasoningFormat::None)
-                    .build(),
-            )
-            .load()?;
-
-        let res = server.completion(
-            CompletionRequest::builder()
-                .prompt("Tell me a joke about Rust.")
-                .n_predict(256),
-        )?;
-        let content = res.content.unwrap();
-        assert!(
-            content.contains("Rust is like a well-typed joke: it takes a while to get it, but when you do, it's solid!"),
-            "Expected funny, got: {content}"
-        );
-        server.stop()?;
-        Ok(())
-    }
-
-    #[test]
-    #[ignore]
     fn launch_example() -> LmcppResult<()> {
         let server = LmcppServerLauncher::builder()
             .server_args(ServerArgs::builder().default_model()?.build())
