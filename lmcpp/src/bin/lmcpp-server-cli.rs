@@ -91,6 +91,7 @@ fn main() -> LmcppResult<()> {
 
     let toolchain = LmcppToolChain::builder()
         .compute_backend(cli.recipe.backend)
+        .maybe_cuda_version(cli.recipe.cuda_version)
         .maybe_repo_tag(cli.recipe.repo_tag)
         .build_install_mode(cli.recipe.mode)
         .build_args(cli.recipe.build_args)

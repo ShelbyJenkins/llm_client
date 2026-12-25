@@ -72,12 +72,13 @@ use std::{
 use fs4::fs_std::FileExt;
 use serde::{Deserialize, Serialize};
 
+use super::backend::ServerBackend;
 use crate::{
     error::{LmcppError, LmcppResult},
     server::{
         toolchain::builder::{
-            ArgSet, ComputeBackend, ComputeBackendConfig, LMCPP_SERVER_EXECUTABLE,
-            LmcppBuildInstallMode, LmcppBuildInstallStatus, LmcppToolChain, LmcppToolchainOutcome,
+            ArgSet, ComputeBackend, LMCPP_SERVER_EXECUTABLE, LmcppBuildInstallMode,
+            LmcppBuildInstallStatus, LmcppToolChain, LmcppToolchainOutcome,
         },
         types::file::{ValidDir, ValidFile},
     },
@@ -86,6 +87,7 @@ use crate::{
 static IN_PROC_LOCKS: OnceLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> = OnceLock::new();
 
 pub struct LmcppRecipe {
+    backend: ServerBackend,
     pub cfg: LmcppToolchainState,
     pub mode: LmcppBuildInstallMode,
     pub expected_build_args: ArgSet,
@@ -105,7 +107,7 @@ impl LmcppRecipe {
     pub fn new(
         override_root: &Option<ValidDir>,
         repo_tag: &str,
-        compute_cfg: &ComputeBackendConfig,
+        backend: ServerBackend,
         mode: &LmcppBuildInstallMode,
         build_args: &ArgSet,
         if_missing: IfMissing,
@@ -117,7 +119,7 @@ impl LmcppRecipe {
         );
         let mut build_args = build_args.clone();
 
-        let compute_backend: ComputeBackend = compute_cfg.to_backend(mode)?;
+        let compute_backend = backend.compute_backend();
         #[cfg(any(target_os = "linux", windows))]
         {
             if matches!(compute_backend, ComputeBackend::Cuda) {
@@ -135,6 +137,10 @@ impl LmcppRecipe {
         }
 
         let version = format!("llama_cpp_{}_{}", repo_tag, compute_backend);
+        let version = match backend {
+            ServerBackend::DownloadCuda(cuda) => format!("{version}_{cuda}"),
+            _ => version,
+        };
         let root_dir = Self::resolve_root(override_root.as_ref(), if_missing)?;
         let working_dir = if_missing.dir(root_dir.join(&version).join("working_dir"))?;
         let bin_dir = if_missing.dir(root_dir.join(&version).join("bin"))?;
@@ -195,6 +201,7 @@ impl LmcppRecipe {
         }
 
         Ok(Self {
+            backend,
             cfg,
             mode: mode.clone(),
             root_dir,
@@ -209,37 +216,46 @@ impl LmcppRecipe {
     pub fn run(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
         let t0 = std::time::Instant::now();
 
-        let exec: std::result::Result<ValidFile, _> =
-            ValidFile::find_specific_file(&self.bin_dir, LMCPP_SERVER_EXECUTABLE);
-
-        if let Ok(bin_path) = exec {
-            if self.fingerprint_matches().is_ok() {
-                // Fast-path: nothing to do.
-                return Ok(LmcppToolchainOutcome {
-                    duration: t0.elapsed(),
-                    bin_path,
-                    status: self.cfg.status.clone(),
-                    repo_tag: self
-                        .cfg
-                        .repo_tag
-                        .as_ref()
-                        .expect("Repo tag set in constructor")
-                        .clone(),
-                    compute_backend: self
-                        .cfg
-                        .compute_backend
-                        .as_ref()
-                        .expect("Compute backend set in constructor")
-                        .clone(),
-                    executable_name: LMCPP_SERVER_EXECUTABLE.to_string(),
-                });
-            }
+        // A cached CUDA server may need its runtime restored under the install lock.
+        if self.backend.compute_backend() != ComputeBackend::Cuda
+            && let Ok(outcome) = self.validate()
+        {
+            return Ok(outcome);
         }
 
-        // Either the binary is missing, or its fingerprint is stale.
-        // From here on we need exclusive access.
         let _lock = self.lock_file(IfHeld::Wait)?;
+        let mut outcome = self.run_locked()?;
+        if self.backend.compute_backend() == ComputeBackend::Cuda
+            && let Err(e) = ServerBackend::check_cuda(outcome.bin_path())
+        {
+            if !matches!(e, LmcppError::BackendUnavailable { .. })
+                || !self.backend.needs_cuda_runtime(outcome.bin_dir())?
+            {
+                return Err(e);
+            }
+            let tag = &outcome.repo_tag;
+            let release = format!("{}/releases/download/{tag}", Self::LLAMA_CPP_REPO_URL);
+            let archive = self.backend.archive()?;
+            let repair = if cfg!(windows) {
+                let url = format!("{release}/cudart-llama-bin-{archive}");
+                super::zip::download_and_extract_zip(&url, outcome.bin_dir(), "cudart")
+            } else {
+                let url = format!("{release}/cudart-llama-{tag}-bin-{archive}");
+                super::zip::download_and_extract_tar(&url, outcome.bin_dir(), "cudart", 1)
+            };
+            repair.map_err(|cause| {
+                LmcppError::ServerLaunch(format!(
+                    "{e}\nCould not install the CUDA runtime: {cause}"
+                ))
+            })?;
+            ServerBackend::check_cuda(outcome.bin_path())?;
+        }
+        outcome.duration = t0.elapsed();
+        Ok(outcome)
+    }
 
+    fn run_locked(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
+        let t0 = std::time::Instant::now();
         // Whoever held the lock may have installed what we need.
         let stored = Self::load_cfg(&self.state_file)?;
         let changed = stored.status != self.cfg.status
@@ -247,12 +263,7 @@ impl LmcppRecipe {
         self.cfg.status = stored.status;
         self.cfg.actual_build_args = stored.actual_build_args;
         match self.validate() {
-            Ok(outcome) => {
-                return Ok(LmcppToolchainOutcome {
-                    duration: t0.elapsed(),
-                    ..outcome
-                });
-            }
+            Ok(outcome) => return Ok(outcome),
             // It was installed just now with other settings, so somebody is about to use it.
             Err(e @ LmcppError::Fingerprint { .. })
                 if changed && self.cfg.status != LmcppBuildInstallStatus::NotBuiltOrInstalled =>
@@ -345,30 +356,7 @@ impl LmcppRecipe {
             .repo_tag
             .as_ref()
             .expect("Repo tag set in constructor");
-        let backend = self
-            .cfg
-            .compute_backend
-            .expect("Compute backend set in constructor");
-        let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-
-        // The CUDA versions in these names change from release to release.
-        let file = match (os, arch, backend) {
-            ("linux", "x86_64", ComputeBackend::Cpu) => "ubuntu-x64.tar.gz",
-            ("linux", "x86_64", ComputeBackend::Cuda) => "ubuntu-cuda-12.8-x64.tar.gz",
-            ("macos", "aarch64", ComputeBackend::Metal) => "macos-arm64.tar.gz",
-            ("windows", _, ComputeBackend::Cpu) => "win-cpu-x64.zip",
-            ("windows", _, ComputeBackend::Cuda) => "win-cuda-12.4-x64.zip",
-            _ => {
-                return Err(LmcppError::BackendUnavailable {
-                    what: "Llama.cpp",
-                    os,
-                    arch,
-                    reason: format!(
-                        "There is no ready-made {backend} server for this platform, so set the mode to Build"
-                    ),
-                });
-            }
-        };
+        let file = self.backend.archive()?;
         let url = format!(
             "{}/releases/download/{repo_tag}/llama-{repo_tag}-bin-{file}",
             Self::LLAMA_CPP_REPO_URL
@@ -377,7 +365,7 @@ impl LmcppRecipe {
         if cfg!(windows) {
             super::zip::download_and_extract_zip(&url, working_dir, "llama_cpp_binary")?;
         } else {
-            super::zip::download_and_extract_tar(&url, working_dir, "llama_cpp_binary")?;
+            super::zip::download_and_extract_tar(&url, working_dir, "llama_cpp_binary", 0)?;
         }
         let bin_path = ValidFile::find_specific_file(working_dir, LMCPP_SERVER_EXECUTABLE)?;
         self.cfg.status = LmcppBuildInstallStatus::Installed;
@@ -711,7 +699,7 @@ mod tests {
         let mut recipe = LmcppRecipe::new(
             &override_root,
             "v0",
-            &ComputeBackendConfig::Cpu,
+            ServerBackend::Cpu,
             &LmcppBuildInstallMode::Build, // fingerprint expects “Built”
             &ArgSet::default(),
             IfMissing::Create,
@@ -775,9 +763,9 @@ mod tests {
         let override_root = Some(ValidDir::new(&tmp_dir).unwrap());
 
         LmcppRecipe::new(
-            &override_root,             // override_root
-            "test-tag",                 // repo_tag
-            &ComputeBackendConfig::Cpu, // compute_cfg
+            &override_root, // override_root
+            "test-tag",     // repo_tag
+            ServerBackend::Cpu,
             &mode,
             &ArgSet::default(), // build_args
             IfMissing::Create,
@@ -811,7 +799,7 @@ mod tests {
         let mut install_recipe = LmcppRecipe::new(
             &Some(root_dir.clone()),
             "test-tag",
-            &ComputeBackendConfig::Cpu,
+            ServerBackend::Cpu,
             &LmcppBuildInstallMode::Download,
             &ArgSet::default(),
             IfMissing::Create,
@@ -825,7 +813,7 @@ mod tests {
         let build_recipe = LmcppRecipe::new(
             &Some(root_dir),
             "test-tag".into(),
-            &ComputeBackendConfig::Cpu,
+            ServerBackend::Cpu,
             &LmcppBuildInstallMode::Build,
             &ArgSet::default(),
             IfMissing::Create,
@@ -859,7 +847,7 @@ mod tests {
                 LmcppRecipe::new(
                     &Some(root_dir),
                     "v1",
-                    &ComputeBackendConfig::Cpu,
+                    ServerBackend::Cpu,
                     &LmcppBuildInstallMode::Build,
                     &ArgSet::default(),
                     IfMissing::Create,

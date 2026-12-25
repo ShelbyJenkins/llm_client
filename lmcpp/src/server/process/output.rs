@@ -20,15 +20,23 @@ pub struct OutputTail {
 impl OutputTail {
     const MAX_BYTES: usize = 8 * 1024;
 
-    pub fn follow(mut output: impl Read + Send + 'static) -> Self {
-        let tail = Arc::new(Mutex::new(Vec::new()));
-        let kept = tail.clone();
+    pub fn follow(output: impl Read + Send + 'static) -> Self {
         // Not `Stderr`, because the caller may hold its lock while waiting for the program.
         #[cfg(unix)]
         let stderr = std::io::stderr().as_fd().try_clone_to_owned();
         #[cfg(windows)]
         let stderr = std::io::stderr().as_handle().try_clone_to_owned();
-        let mut stderr = stderr.map(File::from);
+        Self::read(output, stderr.ok().map(File::from))
+    }
+
+    /// Drain a probe's output without printing it on successful launches.
+    pub fn capture(output: impl Read + Send + 'static) -> Self {
+        Self::read(output, None)
+    }
+
+    fn read(mut output: impl Read + Send + 'static, mut stderr: Option<File>) -> Self {
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let kept = tail.clone();
         let reader = std::thread::spawn(move || {
             let mut buffer = [0; 4096];
             loop {
@@ -39,7 +47,9 @@ impl OutputTail {
                     Err(_) => break,
                 };
                 // Go on reading if this fails, or the program would block.
-                let _ = stderr.as_mut().map(|stderr| stderr.write_all(chunk));
+                if let Some(stderr) = &mut stderr {
+                    let _ = stderr.write_all(chunk);
+                }
                 let mut tail = kept.lock().unwrap();
                 tail.extend_from_slice(chunk);
                 let excess = tail.len().saturating_sub(Self::MAX_BYTES);

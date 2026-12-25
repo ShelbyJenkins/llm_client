@@ -134,6 +134,7 @@ fn main() -> LmcppResult<()> {
 fn build_recipe(spec: &RecipeSpec, cli: &Cli) -> LmcppResult<LmcppToolChain> {
     LmcppToolChain::builder()
         .compute_backend(spec.backend)
+        .maybe_cuda_version(spec.cuda_version)
         .build_install_mode(spec.mode.clone())
         .maybe_repo_tag(spec.repo_tag.clone())
         .maybe_override_root(cli.root.clone())?

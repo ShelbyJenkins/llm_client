@@ -1,4 +1,4 @@
-use crate::server::toolchain::builder::{ComputeBackendConfig, LmcppBuildInstallMode};
+use crate::server::toolchain::builder::{ComputeBackendConfig, CudaVersion, LmcppBuildInstallMode};
 
 // Options that uniquely identify *one* variant of the tool‑chain.
 // Re‑used (`flatten`ed) by every sub‑command so there is no duplication.
@@ -11,6 +11,10 @@ pub struct RecipeSpec {
     /// CPU, CUDA, Metal, …
     #[arg(long, default_value = "default", value_enum)]
     pub backend: ComputeBackendConfig,
+
+    /// CUDA server to download. Defaults to 12, or 13 for RTX 50 on Windows.
+    #[arg(long, value_enum)]
+    pub cuda_version: Option<CudaVersion>,
 
     /// Build / install strategy.
     #[arg(long, default_value = "download", value_enum)]
