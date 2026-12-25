@@ -1,6 +1,6 @@
 # CUDA on Windows and Linux
 
-Handoff notes for running `lmcpp` on NVIDIA cards. It is built, and it was tested on Windows with an RTX 4080. Nobody has run it on Linux yet. Delete this file when Linux is tested and merged.
+Handoff notes for running `lmcpp` on NVIDIA cards. It is built, and it was tested on Windows with an RTX 4080. Nobody has run it on Linux yet. The agent on the Linux server starts at "Test on Linux". Delete this file when Linux is tested and merged.
 
 ## Goal
 
@@ -88,22 +88,178 @@ Everything is in `lmcpp/src/server/toolchain`.
 - `builder.rs`: the settings.
 - Each version has its own install folder, for example `llama_cpp_b13368_CUDA_12`.
 
-## Find out on Linux
+## Rules for testing
 
-- Does a CUDA server without the three files print `(none)` and exit with 0?
-- With the files next to it, is the card listed, and does its memory use in `nvidia-smi` go up when a model is loaded?
-- With CUDA installed and no files next to the server, is the card listed? Linux has to know CUDA's library folder.
-- How long does `--list-devices` take? That time is added to every launch.
-- llama.cpp builds the CUDA servers on Ubuntu 24.04, so they most likely don't start on Ubuntu 22.04 or Debian 12. The owner doesn't need older systems to work, but the caller should see the server's error.
+- Only CUDA. `AGENTS.md` has the rules of the repo, such as no Python and no new dependencies.
+- If something doesn't work, write down the command and the whole error, and go on with the next step. Don't change the code yet. List everything for the owner first, who decides what gets fixed.
+- Don't install, update or remove a driver or CUDA. If something is missing, ask the owner.
+- Don't run `lmcpp-server-cli kill-all` or the tests `killall_is_idempotent` and `kill_all_servers_multiple_instances`. They end every llama.cpp server on the machine.
+- Windows and Linux share almost all of this code, so only one agent works on it at a time.
+- Branch off `lmcpp-b13368` and leave merging to the owner.
+
+## Test on Linux
+
+The machine needs:
+
+- x64 and an NVIDIA card that `nvidia-smi` shows
+- Ubuntu 24.04, or a system that is at least as new (`ldd --version` says 2.39 or higher). llama.cpp builds its CUDA servers on Ubuntu 24.04, so they most likely don't start on Ubuntu 22.04 or Debian 12. The owner doesn't need older systems to work, but the caller should see the server's error.
+- Rust 1.88 or newer, `cmake` 3.18 or newer and a C++ compiler
+- about 20 GB of free disk space (estimated)
+- a small GGUF file, for example `google_gemma-3-1b-it-qat-Q4_K_M.gguf`. lmcpp doesn't download models.
+
+### 1. Prepare
 
 ```bash
+git fetch origin
+git switch -c lmcpp-b13368-linux origin/lmcpp-b13368
+cargo build -p lmcpp --bins
+
+cat /etc/os-release; ldd --version | head -n 1
 nvidia-smi
-ldconfig -p | grep -E 'libcudart|libcublas'
+ldconfig -p | grep -E 'libcudart|libcublas'; echo "LD_LIBRARY_PATH: $LD_LIBRARY_PATH"
+nvcc --version
 ```
 
-## Open questions on Windows
+Keep the output. It shows the driver, the card and whether CUDA 12 or 13 is installed. All steps use these, from the root of the repo:
 
-The work on Windows left no notes about these:
+```bash
+export LLAMA_CPP_INSTALL_DIR=$HOME/lmcpp-cuda-test   # a new folder
+T=target/debug/lmcpp-toolchain-cli
+B=$LLAMA_CPP_INSTALL_DIR/llama_cpp_b13368_CUDA_12/bin
+M=/full/path/to/model.gguf
+offline() { HTTPS_PROXY=http://127.0.0.1:9 "$@"; }
+```
+
+`offline` sends downloads to a proxy that doesn't exist. A command that works with it has downloaded nothing.
+
+### 2. Install
+
+```bash
+time $T install --backend cuda
+offline $T install --backend cuda
+ls -l $B | grep -E 'libcudart|libcublas'
+time $B/llama-server --list-devices
+```
+
+- The first install downloads the server (243 MB). If the server finds no installed CUDA 12, lmcpp also downloads the three files (594 MB), and `ls` shows them.
+- The second install works offline.
+- `--list-devices` shows the card. lmcpp runs it before every launch and gives up after 15 seconds, so write down how long it takes, also after the card was idle for a few minutes.
+- If the card isn't listed, `ldd $B/libggml-cuda.so | grep 'not found'` shows what the server can't find.
+
+Do the same with `--cuda-version 13` (228 and 444 MB, the folder ends in `_CUDA_13`). If the driver is too old for it, the error has to name the driver to install. That is a good result too.
+
+### 3. Load a model
+
+Save this as `lmcpp/examples/cuda_check.rs`, but don't commit it:
+
+```rust
+use lmcpp::*;
+
+fn main() -> LmcppResult<()> {
+    let mut args = std::env::args().skip(1);
+    let model = std::path::PathBuf::from(args.next().expect("path of a GGUF file"));
+    let version = (args.next().as_deref() == Some("13")).then_some(CudaVersion::V13);
+    let server = LmcppServerLauncher::builder()
+        .toolchain(LmcppToolChain::builder().maybe_cuda_version(version).build()?)
+        .server_args(ServerArgs::builder().model(model)?.build())
+        .load()?;
+    println!("{:#?}", server.memory);
+    let _ = std::process::Command::new("nvidia-smi").status();
+    let request = CompletionRequest::builder().prompt("Count to twenty: one, two,").n_predict(64);
+    println!("{:?}", server.completion(request)?);
+    Ok(())
+}
+```
+
+```bash
+cargo run -p lmcpp --example cuda_check -- "$M"
+cargo run -p lmcpp --example cuda_check -- "$M" 13
+for i in 1 2 3; do target/debug/examples/cuda_check "$M" > ~/lmcpp-run$i.txt 2>&1 & done; wait
+pgrep -a llama-server
+```
+
+- `CUDA0` holds most of the model. A part always stays on `Host`.
+- `nvidia-smi` lists `llama-server` with the memory it uses.
+- The three at once all load and answer.
+- At the end, none of these servers is still running.
+
+### 4. With and without an installed CUDA
+
+Use a version whose three files step 2 downloaded. These commands are for 12:
+
+```bash
+mkdir ~/cuda-files && mv $B/libcu*.so.12 ~/cuda-files/
+$B/llama-server --list-devices; echo "exit code $?"
+LD_LIBRARY_PATH=~/cuda-files offline $T install --backend cuda
+offline $T install --backend cuda
+$T install --backend cuda
+```
+
+- Without the files, the server says `(none)` and ends with 0.
+- With `LD_LIBRARY_PATH` the install works offline, as it would with an installed CUDA.
+- Without it, the next one is an error, because it has to download the files.
+- The last one downloads them again and works.
+
+If a CUDA version is installed, step 2 must not have downloaded the three files for it. If it did, write down how that CUDA was installed and whether `ldconfig -p` lists it.
+
+### 5. An error instead of the CPU
+
+```bash
+CUDA_VISIBLE_DEVICES=-1 offline $T install
+mkdir ~/no-driver && touch ~/no-driver/libnvidia-ml.so.1
+LD_LIBRARY_PATH=~/no-driver offline $T install
+for d in /sys/bus/pci/devices/*; do [ "$(cat $d/vendor)" = 0x10de ] && echo "$d $(cat $d/class)"; done
+```
+
+- The first one is an error with `failed to initialize CUDA`.
+- The empty file stands in for a broken driver. The error has to name the card, for example `/dev/nvidia0`.
+- If the driver isn't loaded, lmcpp can only find the card in the PCI list. One line there needs a class that starts with `0x03`.
+
+Neither install may choose the CPU server. Old drivers and other cards can be tried by changing the compared number in `backend.rs` by hand.
+
+### 6. Interrupted installs, and several at once
+
+```bash
+export LLAMA_CPP_INSTALL_DIR=$HOME/lmcpp-cuda-test-2
+timeout -s KILL 5 $T install --backend cuda
+$T install --backend cuda
+
+export LLAMA_CPP_INSTALL_DIR=$HOME/lmcpp-cuda-test-3
+for i in 1 2 3; do $T install --backend cuda & done; wait
+```
+
+- The install after the interrupted one works. Repeat this in new folders with other times, so that it is interrupted while downloading and while unpacking.
+- The three at once all work, and together they take about as long as one.
+
+### 7. Build from source
+
+```bash
+$T install --backend cuda --mode build
+```
+
+This needs `nvcc`, and its folder ends in `_CUDA`. Without `nvcc`, the error has to say so.
+
+### 8. Run the usual tests
+
+```bash
+LMCPP_TEST_MODEL=$M cargo test -p lmcpp -- --skip killall_is_idempotent --skip kill_all_servers_multiple_instances
+```
+
+- `workflow_variants_windows` runs on Linux too and builds with CUDA. Skip it if there is no `nvcc`.
+- `pids_when_none` fails while any other llama.cpp server runs on the machine.
+- Some unit tests leave a `sleep 60` behind, so a piped run can take a minute longer to end. It doesn't hang.
+
+If a launch fails, try `--backend cpu` to see whether CUDA is the cause.
+
+### 9. Write down the results
+
+Replace these steps with the results: the system, driver, card and installed CUDA, the times of `--list-devices`, and what didn't work. Delete `cuda_check.rs` and the test folders, commit on your branch and report to the owner.
+
+## Test on Windows
+
+The code changed after the test there. Repeat steps 2 and 3 and the first command of step 5 from the Linux test. In PowerShell, `$env:NAME = "value"` sets a variable.
+
+The work on Windows left no notes about these questions:
 
 - How long does `--list-devices` take?
 - With CUDA 13 installed and no files next to the server, is the card listed? CUDA 13 keeps the files in `bin\x64`, which may not be in PATH. If the card isn't listed, lmcpp downloads them.
@@ -115,30 +271,6 @@ nvidia-smi
 where.exe cudart64_12.dll cublas64_12.dll cublasLt64_12.dll cudart64_13.dll
 Get-ChildItem "C:\Program Files\NVIDIA*", "C:\ProgramData\NVIDIA*" -Recurse -ErrorAction SilentlyContinue -Include cudart64_*.dll, cublas*.dll, ggml*.dll, llama* | Select-Object FullName, Length
 ```
-
-## Testing
-
-The commands are the same on both systems:
-
-```bash
-cargo check -p lmcpp --all-targets
-cargo run -p lmcpp --bin lmcpp-toolchain-cli -- install --backend cuda
-cargo run -p lmcpp --bin lmcpp-server-cli -- --backend cuda -m path/to/model.gguf
-```
-
-Some code changed after the test on Windows, so check these on both systems:
-
-- Install into an empty folder (`LLAMA_CPP_INSTALL_DIR` sets it), then install again. The second time nothing is downloaded.
-- Start a model. `LmcppServer::memory` shows most of it on `CUDA0`.
-- Set `CUDA_VISIBLE_DEVICES=-1` and start again. That is an error. If CUDA is installed and the three files are not next to the server, it must come without a download.
-
-Also:
-
-- If a launch fails, try `--backend cpu` to see whether CUDA is the cause.
-- Old drivers and other cards can be tried by changing the compared number by hand.
-- Don't run the tests `killall_is_idempotent` and `kill_all_servers_multiple_instances`. They end every llama.cpp server on the machine.
-- Windows and Linux share almost all of this code, so only one agent works on it at a time.
-- Branch off `lmcpp-b13368` and leave merging to the owner.
 
 ## Sources
 
