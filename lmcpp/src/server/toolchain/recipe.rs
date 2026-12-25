@@ -233,17 +233,7 @@ impl LmcppRecipe {
             {
                 return Err(e);
             }
-            let tag = &outcome.repo_tag;
-            let release = format!("{}/releases/download/{tag}", Self::LLAMA_CPP_REPO_URL);
-            let archive = self.backend.archive()?;
-            let repair = if cfg!(windows) {
-                let url = format!("{release}/cudart-llama-bin-{archive}");
-                super::zip::download_and_extract_zip(&url, outcome.bin_dir(), "cudart")
-            } else {
-                let url = format!("{release}/cudart-llama-{tag}-bin-{archive}");
-                super::zip::download_and_extract_tar(&url, outcome.bin_dir(), "cudart", 1)
-            };
-            repair.map_err(|cause| {
+            self.install_cuda_runtime(&outcome).map_err(|cause| {
                 LmcppError::ServerLaunch(format!(
                     "{e}\nCould not install the CUDA runtime: {cause}"
                 ))
@@ -274,9 +264,7 @@ impl LmcppRecipe {
         }
 
         self.reset_toolchain()?;
-        // If the last caller was killed, its compilers or `tar` may still write to their folder.
-        let attempt = uuid::Uuid::new_v4().simple().to_string();
-        let working_dir = ValidDir::new(self.working_dir.join(&attempt[..8]))?;
+        let working_dir = self.attempt_dir()?;
         let bin_path = match self.mode {
             LmcppBuildInstallMode::Download => self.install_prebuilt(&working_dir),
             LmcppBuildInstallMode::Build => self.build_from_source(&working_dir),
@@ -371,6 +359,42 @@ impl LmcppRecipe {
         self.cfg.status = LmcppBuildInstallStatus::Installed;
         self.cfg.actual_build_args = ArgSet::default();
         Ok(bin_path)
+    }
+
+    /// Puts NVIDIA's CUDA libraries next to the server.
+    fn install_cuda_runtime(&self, outcome: &LmcppToolchainOutcome) -> LmcppResult<()> {
+        let tag = &outcome.repo_tag;
+        let release = format!("{}/releases/download/{tag}", Self::LLAMA_CPP_REPO_URL);
+        let archive = self.backend.archive()?;
+
+        // Unpacked elsewhere, so that a half-written file never gets next to the server.
+        let _ = self.working_dir.reset();
+        let unpacked = self.attempt_dir()?;
+        if cfg!(windows) {
+            let url = format!("{release}/cudart-llama-bin-{archive}");
+            super::zip::download_and_extract_zip(&url, &unpacked, "cudart")?;
+        } else {
+            let url = format!("{release}/cudart-llama-{tag}-bin-{archive}");
+            super::zip::download_and_extract_tar(&url, &unpacked, "cudart", 1)?;
+        }
+        let move_libraries = || -> std::io::Result<()> {
+            for library in std::fs::read_dir(&unpacked)? {
+                let library = library?;
+                std::fs::rename(library.path(), outcome.bin_dir().join(library.file_name()))?;
+            }
+            Ok(())
+        };
+        move_libraries()
+            .map_err(|e| LmcppError::file_system("move the CUDA runtime", outcome.bin_dir(), e))?;
+        let _ = self.working_dir.reset();
+        Ok(())
+    }
+
+    /// A new folder in `working_dir`: if the last caller was killed, its compilers or `tar` may
+    /// still write to theirs.
+    fn attempt_dir(&self) -> LmcppResult<ValidDir> {
+        let attempt = uuid::Uuid::new_v4().simple().to_string();
+        ValidDir::new(self.working_dir.join(&attempt[..8]))
     }
 
     fn build_from_source(&mut self, working_dir: &ValidDir) -> LmcppResult<ValidFile> {
