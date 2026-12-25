@@ -24,9 +24,9 @@ use std::{
 use crate::{
     error::{LmcppError, LmcppResult},
     server::{
-        ipc::{ServerClient, error::ClientError},
+        ipc::{ResponseStream, ServerClient, error::ClientError},
         process::{guard::ServerProcessGuard, pid::pid_alive},
-        types::start_args::ServerArgs,
+        types::{memory::ModelMemory, start_args::ServerArgs},
     },
 };
 
@@ -111,6 +111,9 @@ pub struct LmcppServer {
     pub client: Box<dyn ServerClient>,
     /// Model filename the caller expects to be loaded.
     pub model_name: String,
+    /// How much of the model is on the GPU. `None` if the server didn't tell: it is another
+    /// version of llama.cpp, or it already went to sleep.
+    pub memory: Option<ModelMemory>,
     pub pidfile_path: PathBuf,
 }
 
@@ -211,18 +214,22 @@ impl LmcppServer {
 
         let mut guard = ServerProcessGuard::new(&bin_path, &bin_dir, &pidfile_path, &server_args)?;
 
-        match Self::start_up_loop(&client, &mut guard, load_budget, retry_delay, &model_name) {
-            Ok(()) => (),
+        let started =
+            Self::start_up_loop(&client, &mut guard, load_budget, retry_delay, &model_name)
+                .and_then(|()| Self::model_memory(client.as_ref()));
+        let memory = match started {
+            Ok(memory) => memory,
             Err(e) => {
                 crate::error!("Failed to start LmcppServer: {e}");
                 return Err(e);
             }
-        }
+        };
 
         let server = Self {
             guard,
             client,
             model_name,
+            memory,
             pidfile_path,
         };
         crate::trace!("Started LmcppServer: {server}");
@@ -292,6 +299,25 @@ impl LmcppServer {
             }
             sleep(retry_delay);
         }
+    }
+
+    /// The server repeats its last event to a new client, and only the one after loading says
+    /// where the model is. It notices up to a second later that the client has left, and only
+    /// then can it stop.
+    fn model_memory(client: &dyn ServerClient) -> LmcppResult<Option<ModelMemory>> {
+        let events = match client.get_lines("/models/sse") {
+            Err(ClientError::Remote { code: 404, .. }) => return Ok(None),
+            lines => ResponseStream::<serde_json::Value>::new(lines?),
+        };
+        for event in events {
+            let mut event = event?;
+            let data = &mut event["data"];
+            if data["status"] != "loading" {
+                // A report lmcpp can't read doesn't stop the launch.
+                return Ok(serde_json::from_value(data["memory"].take()).unwrap_or_default());
+            }
+        }
+        Ok(None)
     }
 
     /// Gracefully terminate the external process.
@@ -422,6 +448,7 @@ impl LmcppServer {
             guard: ServerProcessGuard::dummy(),
             client: Box::new(super::ipc::uds::UdsClient::dummy()),
             model_name: "dummy_model".into(),
+            memory: None,
             pidfile_path: PathBuf::from("/tmp/dummy.pid"),
         }
     }

@@ -114,12 +114,18 @@ impl UdsClient {
         }
     }
 
-    /// Posts a request over a new connection and returns once the reply starts.
-    fn send_for_lines(&self, path: &str, content_type: &str, body: &[u8]) -> Result<Lines> {
+    /// Sends a request over a new connection and returns once the reply starts.
+    fn send_for_lines(
+        &self,
+        verb: &'static str,
+        path: &str,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<Lines> {
         let timeout = self.timeout;
         let start = || {
             let stream = self.open_stream(timeout)?;
-            let mut reply = Self::request(stream, "POST", path, content_type, body)?;
+            let mut reply = Self::request(stream, verb, path, content_type, body)?;
             if reply.status / 100 != 2 {
                 let body = Self::read_body(&mut reply.reader, reply.chunked, reply.content_len)?;
                 return Err(ClientError::remote(reply.status, &body));
@@ -474,12 +480,16 @@ impl ServerClient for UdsClient {
         self.send("GET", path, JSON, None, timeout.min(self.timeout))
     }
 
+    fn get_lines(&self, path: &str) -> Result<Lines> {
+        self.send_for_lines("GET", path, JSON, &[])
+    }
+
     fn post_raw(&self, path: &str, body: &[u8]) -> Result<Vec<u8>> {
         self.send("POST", path, JSON, Some(body), self.timeout)
     }
 
     fn post_lines(&self, path: &str, body: &[u8]) -> Result<Lines> {
-        self.send_for_lines(path, JSON, body)
+        self.send_for_lines("POST", path, JSON, body)
     }
 
     fn post_form_raw(&self, path: &str, form: &Form) -> Result<Vec<u8>> {
@@ -493,7 +503,7 @@ impl ServerClient for UdsClient {
     }
 
     fn post_form_lines(&self, path: &str, form: &Form) -> Result<Lines> {
-        self.send_for_lines(path, &form.content_type(), form.body())
+        self.send_for_lines("POST", path, &form.content_type(), form.body())
     }
 
     fn stop(&self) -> Result<()> {

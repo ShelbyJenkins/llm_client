@@ -84,5 +84,6 @@ pub fn make_server() -> LmcppResult<LmcppServer> {
         .server_args(server_args()?)
         .build()
         .load()?;
+    assert!(server.memory.is_some(), "no report about the memory");
     Ok(server)
 }
