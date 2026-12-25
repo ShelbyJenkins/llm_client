@@ -285,7 +285,7 @@ fn force_kill_pid(pid: u32) -> Result<()> {
 #[cfg(windows)]
 pub fn kill_pid(pid: u32) -> Result<()> {
     use windows::Win32::{
-        Foundation::CloseHandle,
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED},
         System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE},
     };
 
@@ -299,14 +299,19 @@ pub fn kill_pid(pid: u32) -> Result<()> {
 
         let result = TerminateProcess(handle, 1);
         let _ = CloseHandle(handle);
-        result.or_else(|e| check_termination_failure(pid, "TerminateProcess", e))
+        match result {
+            Ok(()) => Ok(()),
+            // A second TerminateProcess can be denied before the process signals exit.
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Ok(()),
+            Err(e) => check_termination_failure(pid, "TerminateProcess", e),
+        }
     }
 }
 
 #[cfg(windows)]
 pub fn force_kill_pid(pid: u32) -> Result<()> {
     use windows::Win32::{
-        Foundation::CloseHandle,
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED},
         System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE},
     };
 
@@ -325,6 +330,7 @@ pub fn force_kill_pid(pid: u32) -> Result<()> {
                 action: "force-kill (CloseHandle)",
                 source: e.into(),
             }),
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Ok(()),
             Err(e) => check_termination_failure(pid, "force-kill (TerminateProcess)", e),
         }
     }
