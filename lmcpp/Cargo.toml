@@ -42,10 +42,6 @@ nvml-wrapper={version="0.11.0"}
 [target.'cfg(target_os = "windows")'.dependencies]
 windows={version="0.61.3", features=["Win32_System_JobObjects", "Win32_System_Threading"], default-features=false}
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2="0.6.1"
-objc2-metal={version="0.3.1", features=["MTLDevice"]}
-
 [dev-dependencies]
 anyhow.workspace=true
 assert_cmd="2.0.17"
