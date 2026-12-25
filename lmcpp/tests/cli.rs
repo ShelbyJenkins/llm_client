@@ -58,9 +58,9 @@ fn clap_argument_errors_reported() -> anyhow::Result<()> {
         .args([
             "install",
             "--backend",
-            "cpu",
+            "default",
             "--backend",
-            "cuda", // duplicates on purpose
+            "default", // duplicates on purpose
         ])
         .assert()
         .failure() // clap returns code 2

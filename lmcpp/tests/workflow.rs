@@ -7,7 +7,7 @@
 //! * **Compute back‑end**  
 //!   * Windows → CPU / CUDA (when available)  
 //!   * Linux   → CPU / CUDA (when present)  
-//!   * macOS   → CPU / Metal  
+//!   * macOS   → Metal  
 //! * **Build‑install mode** – `Download` or `Build`
 //!
 //! For every `(backend, mode)` pair we launch a server and validate it by invoking

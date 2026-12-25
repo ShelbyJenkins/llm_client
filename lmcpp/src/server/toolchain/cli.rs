@@ -8,7 +8,7 @@ pub struct RecipeSpec {
     #[arg(long)]
     pub repo_tag: Option<String>,
 
-    /// CPU, CUDA, Metal, …
+    /// CPU or CUDA. A Mac always uses Metal.
     #[arg(long, default_value = "default", value_enum)]
     pub backend: ComputeBackendConfig,
 

@@ -28,7 +28,7 @@
 //!     // 1. Describe what we want
 //!     let outcome = LmcppToolChain::builder()                // defaults are sane
 //!         .repo_tag("b13368")                               // pick a ggml-org tag
-//!         .compute_backend(ComputeBackendConfig::CudaIfAvailable)
+//!         .compute_backend(ComputeBackendConfig::Default)
 //!         .build()?
 //!         .run()?;                                          // 2. Execute
 //!
@@ -60,7 +60,7 @@
 //!
 //! # When to build from source
 //!
-//! * Platforms without a ready-made server, like Intel Macs.  
+//! * Platforms without a ready-made server, like ARM Linux.  
 //! * Own CMake flags.
 //!
 //! # CLI parity
@@ -139,13 +139,13 @@ pub struct LmcppToolChain {
 
     /// Desired compute-backend *policy*.  See [`ComputeBackendConfig`] for
     /// platform-specific semantics and fall-back rules.
-    /// *Note:* policies ending in `…IfAvailable` use the CPU if there is no such
-    /// GPU.  An NVIDIA GPU that doesn't work is an error.
+    /// *Note:* a Mac always uses Metal.  An NVIDIA GPU that doesn't work is an error.
     #[builder(default, name = compute_backend)]
     pub compute_cfg: ComputeBackendConfig,
 
     /// Selects a ready-made CUDA server. Defaults to 12, or 13 for RTX 50 on Windows.
     /// Missing runtime libraries come from the same release. Source builds use the installed nvcc.
+    /// Has no effect on a Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cuda_version: Option<CudaVersion>,
 
@@ -181,7 +181,6 @@ impl LmcppToolChain {
     /// Optional helper for llama-llguidance structured-output; keep off by default.
     pub const LLGUIDANCE_ON: &str = "-DLLAMA_LLGUIDANCE=ON";
 
-    pub const METAL_OFF: &str = "-DGGML_METAL=OFF";
     pub const METAL_ON: &str = "-DGGML_METAL=ON";
     pub const CUDA_ARG: &str = "-DGGML_CUDA=ON";
     /// Build *or* install (depending on [`self.mode`](LmcppToolChain::mode)) and
@@ -490,10 +489,7 @@ impl std::fmt::Display for CudaVersion {
 
 /// Desired compute backend as expressed by the *caller*.
 ///
-/// The enum distinguishes between *hard requirements* (`Cuda`, `Metal`) and
-/// *preferences* (`CudaIfAvailable`, `MetalIfAvailable`).  The `Default` variant
-/// resolves to whichever accelerator is most performant on the current host,
-/// falling back to `Cpu` if none are present.
+/// There is only something to choose on Windows and Linux: a Mac always uses Metal.
 ///
 /// An NVIDIA GPU that is present but can't be used is an error for `Default`,
 /// `Cuda` and `CudaIfAvailable`, never a reason to use the CPU.
@@ -501,39 +497,21 @@ impl std::fmt::Display for CudaVersion {
 pub enum ComputeBackendConfig {
     /// Use Metal on macOS, CUDA with an NVIDIA GPU, otherwise the CPU.
     Default,
-    /// Force a pure CPU build (on macOS only from source).
+    /// Force a pure CPU server.
+    #[cfg(any(windows, target_os = "linux"))]
     Cpu,
     /// Require CUDA – error out if no NVIDIA GPU is found.
+    #[cfg(any(windows, target_os = "linux"))]
     Cuda,
     /// Use CUDA with an NVIDIA GPU, otherwise the CPU.
+    #[cfg(any(windows, target_os = "linux"))]
     CudaIfAvailable,
-    /// Require Apple Metal (macOS only).
-    Metal,
-    /// Prefer Metal but fall back to CPU on non-Mac systems.
-    MetalIfAvailable,
 }
 
 impl ComputeBackendConfig {
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn validate_cuda(mode: &LmcppBuildInstallMode) -> LmcppResult<ComputeBackend> {
         Self::Cuda.to_backend(mode)
-    }
-
-    pub fn validate_metal() -> LmcppResult<ComputeBackend> {
-        // 1. Reject anything that is *not* macOS.
-        if cfg!(not(target_os = "macos")) {
-            return Err(LmcppError::BackendUnavailable {
-                what: "Metal",
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-                reason: "Not macOS".into(),
-            });
-        }
-
-        // 2.  (TODO) More detailed checks could go here:
-        //     - `MTLCreateSystemDefaultDevice()` returns null
-        //     - macOS version too old for M‑series inference, etc.
-
-        Ok(ComputeBackend::Metal)
     }
 
     pub fn to_backend(self, mode: &LmcppBuildInstallMode) -> LmcppResult<ComputeBackend> {
@@ -705,6 +683,7 @@ mod tests {
         assert_eq!(ComputeBackend::Metal.to_string(), "Metal");
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn compute_backend_config_to_backend_cpu() {
         let backend = ComputeBackendConfig::Cpu

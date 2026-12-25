@@ -102,8 +102,7 @@
 //! | Platform   | CPU | CUDA | Metal | Binary Sources       |
 //! |------------|-----|------|-------|----------------------|
 //! | Linux x64  | ✅ | ✅ | –  | Pre-built + Source |
-//! | macOS ARM  | ✅ | –  | ✅ | Pre-built + Source |
-//! | macOS x64  | ✅ | –  | ✅ | Source |
+//! | macOS ARM  | – | –  | ✅ | Pre-built + Source |
 //! | Windows x64| ✅ | ✅ | –  | Pre-built + Source |
 //!
 //! ---

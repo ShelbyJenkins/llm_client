@@ -13,13 +13,13 @@ pub enum LmcppError {
 
     #[error("{what} is unavailable on {os}/{arch}: {reason}")]
     BackendUnavailable {
-        /// Label such as `"CUDA"`, `"Metal"`, `"Llama.cpp"`.
+        /// `"CUDA"` or `"Llama.cpp"`.
         what: &'static str,
         /// `std::env::consts::OS`
         os: &'static str,
         /// `std::env::consts::ARCH`
         arch: &'static str,
-        /// Extra context, e.g. `"Not macOS"` or `"no CUDA-capable GPU detected"`.
+        /// The cause, and mostly what to do about it.
         reason: String,
     },
 

@@ -129,11 +129,7 @@ impl LmcppRecipe {
         #[cfg(target_os = "macos")]
         {
             build_args.insert("-DBUILD_SHARED_LIBS=OFF".to_owned());
-            if matches!(compute_backend, ComputeBackend::Metal) {
-                build_args.insert(LmcppToolChain::METAL_ON.to_owned());
-            } else {
-                build_args.insert(LmcppToolChain::METAL_OFF.to_owned());
-            }
+            build_args.insert(LmcppToolChain::METAL_ON.to_owned());
         }
 
         let version = format!("llama_cpp_{}_{}", repo_tag, compute_backend);

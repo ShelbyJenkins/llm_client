@@ -25,6 +25,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)] // no system uses all of them
 pub enum ServerBackend {
     Cpu,
     Metal,
@@ -33,6 +34,16 @@ pub enum ServerBackend {
 }
 
 impl ServerBackend {
+    #[cfg(target_os = "macos")]
+    pub fn resolve(
+        _: ComputeBackendConfig,
+        _: Option<LmcppBuildInstallMode>,
+        _: Option<CudaVersion>,
+    ) -> LmcppResult<Self> {
+        Ok(Self::Metal)
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn resolve(
         config: ComputeBackendConfig,
         mode: Option<LmcppBuildInstallMode>,
@@ -41,9 +52,6 @@ impl ServerBackend {
         use ComputeBackendConfig::*;
         match config {
             Cpu => Ok(Self::Cpu),
-            Metal => ComputeBackendConfig::validate_metal().map(|_| Self::Metal),
-            MetalIfAvailable | Default if cfg!(target_os = "macos") => Ok(Self::Metal),
-            MetalIfAvailable => Ok(Self::Cpu),
             Default | Cuda | CudaIfAvailable => Self::cuda(config, mode, requested),
         }
     }
@@ -84,18 +92,6 @@ impl ServerBackend {
                 ),
             }),
         }
-    }
-
-    #[cfg(not(any(windows, target_os = "linux")))]
-    fn cuda(
-        config: ComputeBackendConfig,
-        _: Option<LmcppBuildInstallMode>,
-        _: Option<CudaVersion>,
-    ) -> LmcppResult<Self> {
-        if config == ComputeBackendConfig::Cuda {
-            return Err(Self::unavailable("CUDA requires Windows or Linux."));
-        }
-        Ok(Self::Cpu)
     }
 
     #[cfg(any(windows, target_os = "linux"))]

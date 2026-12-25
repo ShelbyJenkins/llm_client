@@ -23,9 +23,9 @@ pub fn cuda_available() -> bool {
 
 /// Cartesian product of the host's backends with `Build` and `Download`.
 ///
-/// *   CPU is always available.<br>
+/// *   CPU on Linux/Windows.<br>
 /// *   CUDA only when `cuda_available` is `true` on Linux/Windows.<br>
-/// *   Metal only on macOS.
+/// *   Metal on macOS.
 pub fn runtime_variants() -> Vec<(ComputeBackendConfig, LmcppBuildInstallMode)> {
     let mut cases = Vec::new();
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -34,18 +34,19 @@ pub fn runtime_variants() -> Vec<(ComputeBackendConfig, LmcppBuildInstallMode)> 
             cases.push((ComputeBackendConfig::Cuda, LmcppBuildInstallMode::Build));
             cases.push((ComputeBackendConfig::Cuda, LmcppBuildInstallMode::Download));
         }
+        cases.push((ComputeBackendConfig::Cpu, LmcppBuildInstallMode::Build));
+        cases.push((ComputeBackendConfig::Cpu, LmcppBuildInstallMode::Download));
     }
 
     #[cfg(target_os = "macos")]
     {
-        cases.push((ComputeBackendConfig::Metal, LmcppBuildInstallMode::Build));
-        cases.push((ComputeBackendConfig::Metal, LmcppBuildInstallMode::Download));
+        cases.push((ComputeBackendConfig::Default, LmcppBuildInstallMode::Build));
+        cases.push((
+            ComputeBackendConfig::Default,
+            LmcppBuildInstallMode::Download,
+        ));
     }
 
-    cases.push((ComputeBackendConfig::Cpu, LmcppBuildInstallMode::Build));
-    // There is no ready-made server without Metal.
-    #[cfg(not(target_os = "macos"))]
-    cases.push((ComputeBackendConfig::Cpu, LmcppBuildInstallMode::Download));
     cases
 }
 
@@ -74,10 +75,14 @@ pub fn server_args() -> LmcppResult<ServerArgs> {
 }
 
 pub fn make_server() -> LmcppResult<LmcppServer> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let backend = ComputeBackendConfig::Cpu;
+    #[cfg(target_os = "macos")]
+    let backend = ComputeBackendConfig::Default;
     let server = LmcppServerLauncher::builder()
         .toolchain(
             LmcppToolChain::builder()
-                .compute_backend(ComputeBackendConfig::Cpu)
+                .compute_backend(backend)
                 .build_install_mode(LmcppBuildInstallMode::Build)
                 .build()?,
         )

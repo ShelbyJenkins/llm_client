@@ -3,7 +3,7 @@
 //!
 //! A thin command-line wrapper around the `lmcpp` library that
 //! **downloads, builds, validates, and removes** cached copies of *llama.cpp*
-//! for a chosen compute backend (CPU, CUDA, Metal, …).
+//! for a chosen compute backend (CPU or CUDA; a Mac always uses Metal).
 //!
 //! ---
 //! ## Building the binary
@@ -32,7 +32,7 @@
 //! | Flag &nbsp;(*repeatable?*)           | Default                | Purpose                                                     |
 //! |-------------------------------------|-------------------------|-------------------------------------------------------------|
 //! | `--repo-tag <TAG>`                  | library default         | Git tag to check out.                                       |
-//! | `--backend <BACKEND>`               | `default`               | Target hardware: `cpu`, `cuda`, `cuda-if-available`, …      |
+//! | `--backend <BACKEND>`               | `default`               | Target hardware on Windows and Linux: `cpu` or `cuda`.      |
 //! | `--mode <MODE>`                     | `download`              | `download` or `build`.                                      |
 //! | `--build-args <FLAG>` *(repeatable)*| _(none)_                | Extra `-D…` CMake flags forwarded verbatim.                 |
 //!
@@ -48,9 +48,9 @@
 //! lmcpp-toolchain-cli --root /tmp/campion install --repo-tag b13368 --backend cuda
 //! ```
 //!
-//! *Validate an existing Metal build:*
+//! *Validate the installed default server:*
 //! ```bash
-//! lmcpp-toolchain-cli validate --backend metal
+//! lmcpp-toolchain-cli validate
 //! ```
 //!
 //! *Nuke the default spec from the cache:*
