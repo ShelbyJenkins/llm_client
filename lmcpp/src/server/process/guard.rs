@@ -506,8 +506,12 @@ mod attach {
         let assign_res = unsafe { AssignProcessToJobObject(hjob, HANDLE(child.as_raw_handle())) };
 
         if let Err(e) = assign_res {
-            // TODO: kill `child` here. The launch fails, but the server keeps running.
-            // Needs a test on Windows.
+            if let Err(kill_err) = child.kill() {
+                crate::error!(
+                    "Failed to kill PID {} after AssignProcessToJobObject failed: {kill_err}",
+                    child.id()
+                );
+            }
             drop(job_guard);
             return Err(ProcessError::CommandFailed {
                 action: "AssignProcessToJobObject",
