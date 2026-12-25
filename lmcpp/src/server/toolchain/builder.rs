@@ -90,7 +90,7 @@ use crate::{
     error::{LmcppError, LmcppResult},
     server::{
         toolchain::recipe::{IfMissing, LmcppRecipe},
-        types::file::{ValidDir, ValidFile},
+        types::file::ValidFile,
     },
 };
 
@@ -127,10 +127,11 @@ pub struct LmcppToolChain {
     #[builder(into)]
     pub custom_bin_path: Option<std::path::PathBuf>,
 
-    #[builder(with = |dir: impl TryInto<ValidDir, Error = LmcppError>| -> LmcppResult<_> {
-        dir.try_into()
+    #[builder(with = |dir: impl AsRef<std::path::Path>| -> LmcppResult<_> {
+        let dir = dir.as_ref();
+        std::path::absolute(dir).map_err(|e| LmcppError::file_system("make absolute", dir, e))
     })]
-    pub override_root: Option<ValidDir>,
+    pub override_root: Option<std::path::PathBuf>,
 
     /// The git revision that will be checked out.  Accepts *tags*.
     /// Defaults to `LLAMA_CPP_DEFAULT_TAG`.

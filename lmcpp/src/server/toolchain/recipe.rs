@@ -105,7 +105,7 @@ impl LmcppRecipe {
     const LLAMA_CPP_ENV_OVERRIDE: &str = "LLAMA_CPP_INSTALL_DIR";
 
     pub fn new(
-        override_root: &Option<ValidDir>,
+        override_root: &Option<PathBuf>,
         repo_tag: &str,
         backend: ServerBackend,
         mode: &LmcppBuildInstallMode,
@@ -137,7 +137,7 @@ impl LmcppRecipe {
             ServerBackend::DownloadCuda(cuda) => format!("{version}_{cuda}"),
             _ => version,
         };
-        let root_dir = Self::resolve_root(override_root.as_ref(), if_missing)?;
+        let root_dir = Self::resolve_root(override_root.as_deref(), if_missing)?;
         let working_dir = if_missing.dir(root_dir.join(&version).join("working_dir"))?;
         let bin_dir = if_missing.dir(root_dir.join(&version).join("bin"))?;
 
@@ -442,7 +442,7 @@ impl LmcppRecipe {
     }
 
     fn resolve_root(
-        override_root: Option<&ValidDir>,
+        override_root: Option<&std::path::Path>,
         if_missing: IfMissing,
     ) -> LmcppResult<ValidDir> {
         // ── 0. Environment override, but only if the variable is *actually* set ─────
@@ -733,7 +733,7 @@ mod tests {
     #[test]
     fn finalise_happy_path_moves_and_validates() -> LmcppResult<()> {
         let tmp = tempdir().unwrap();
-        let override_root = Some(ValidDir::new(tmp.path())?);
+        let override_root = Some(tmp.path().to_path_buf());
 
         let mut recipe = LmcppRecipe::new(
             &override_root,
@@ -799,7 +799,7 @@ mod tests {
     fn recipe_skeleton(mode: LmcppBuildInstallMode) -> LmcppRecipe {
         let tmp_dir = tempfile::tempdir().unwrap();
 
-        let override_root = Some(ValidDir::new(&tmp_dir).unwrap());
+        let override_root = Some(tmp_dir.path().to_path_buf());
 
         LmcppRecipe::new(
             &override_root, // override_root
@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn install_then_build_invalidates_fingerprint() {
         let tmp_dir = tempfile::tempdir().unwrap();
-        let root_dir = ValidDir::new(&tmp_dir).unwrap();
+        let root_dir = tmp_dir.path().to_path_buf();
 
         /* ── 1. Simulate a successful *download* run ─────────────────── */
         let mut install_recipe = LmcppRecipe::new(
@@ -882,9 +882,8 @@ mod tests {
             // Move one Arc clone *into* the closure so it owns the path ('static).
             let root_arc = root_arc.clone();
             move || {
-                let root_dir = ValidDir::new(&*root_arc).unwrap(); // fresh ValidDir
                 LmcppRecipe::new(
-                    &Some(root_dir),
+                    &Some(root_arc.to_path_buf()),
                     "v1",
                     ServerBackend::Cpu,
                     &LmcppBuildInstallMode::Build,
