@@ -4,8 +4,7 @@
 //! cargo bench --bench transport -- /full/path/to/model.gguf
 //! ```
 //!
-//! A tiny model shows the most. The second lmcpp column is a control: a difference that isn't
-//! clearly larger than the one there is noise.
+//! A paired Windows experiment. The fresh and reused sockets use the same server.
 
 use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
@@ -261,8 +260,8 @@ impl Timing {
 struct Comparison(Vec<[Option<Timing>; 5]>);
 
 impl Comparison {
-    const COLUMNS: &str = "| | lmcpp | raw HTTP, kept connection | ureq, kept connection \
-                           | ureq, new connections | lmcpp again |\n|---|---|---|---|---|---|";
+    const COLUMNS: &str = "| | fresh UDS | raw HTTP, kept connection | ureq, kept connection \
+                           | ureq, new connections | reused UDS |\n|---|---|---|---|---|---|";
 
     fn run(transports: &mut [&mut dyn Transport; 5], request: &Request, pause: Duration) -> Self {
         let (warm_up, rounds) = if request.is_streamed() {
@@ -314,6 +313,22 @@ impl Comparison {
             cell
         });
         println!("| {name} | {} |", cells.join(" | "));
+        if let Ok(file) = std::env::var("PAIRED_CSV") {
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+                .unwrap();
+            for row in &self.0 {
+                let values = row.map(|r| r.map(time).unwrap_or(f64::NAN));
+                writeln!(
+                    out,
+                    "\"{name}\",{},{},{},{},{}",
+                    values[0], values[1], values[2], values[3], values[4]
+                )
+                .unwrap();
+            }
+        }
     }
 }
 
@@ -353,12 +368,14 @@ fn main() -> anyhow::Result<()> {
         .verbosity(1)
         .build();
     let server = LmcppServerLauncher::builder().server_args(args).load()?;
+    let baseline = lmcpp::server::ipc::fresh::UdsClient::for_benchmark(server.client.host());
+    let mut fresh: &dyn ServerClient = &baseline;
     let mut raw_http = RawHttp {
         server: address,
         connection: None,
     };
     let transports: &mut [&mut dyn Transport; 5] = &mut [
-        &mut server.client.as_ref(),
+        &mut fresh,
         &mut raw_http,
         &mut Ureq::new(address, 1),
         &mut Ureq::new(address, 0),
@@ -373,7 +390,14 @@ fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION"),
         server.props()?.build_info.unwrap_or_default(),
     );
-    println!("µs as median / 95th percentile / median difference to lmcpp in the same round:\n");
+    println!(
+        "µs as median / 95th percentile / median difference to fresh UDS in the same round:\n"
+    );
+    use lmcpp::server::ipc::uds::{CLOSED, NEW, REUSED, STALE};
+    use std::sync::atomic::Ordering::Relaxed;
+    for counter in [&REUSED, &NEW, &STALE, &CLOSED] {
+        counter.store(0, Relaxed);
+    }
     println!("{}", Comparison::COLUMNS);
     for request in &Request::all() {
         let name = request.name;
@@ -388,5 +412,15 @@ fn main() -> anyhow::Result<()> {
             comparison.print_row(&format!("{name}, {pause_name}"), |t| t.last_piece);
         }
     }
+    println!(
+        "Requests pooled: {} reused, {} new, {} stale, {} server closes",
+        REUSED.load(Relaxed),
+        NEW.load(Relaxed),
+        STALE.load(Relaxed),
+        CLOSED.load(Relaxed)
+    );
+    ensure!(REUSED.load(Relaxed) + NEW.load(Relaxed) == 1353);
+    server.stop()?;
+    ensure!(server.guard.exit_status()?.is_some());
     Ok(())
 }

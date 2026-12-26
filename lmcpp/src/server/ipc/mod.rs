@@ -68,3 +68,5 @@ pub trait ServerClientExt: ServerClient {
 }
 
 impl<T: ServerClient + ?Sized> ServerClientExt for T {}
+
+pub mod fresh;
