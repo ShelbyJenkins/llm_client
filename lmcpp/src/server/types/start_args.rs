@@ -1299,7 +1299,8 @@ pub struct HttpAccess {
     /// Serve llama.cpp's chat page at `/` (default off). The browser stores the chats, separately
     /// for each address and port.
     ///
-    /// Downloaded servers include the page, servers that lmcpp builds itself don't.
+    /// Downloaded servers include the page, servers that lmcpp builds itself don't. The
+    /// launch fails if it is missing.
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     #[builder(default)]
     pub web_ui: bool,

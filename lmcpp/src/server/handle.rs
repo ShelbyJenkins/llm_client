@@ -223,6 +223,10 @@ impl LmcppServer {
 
         let started =
             Self::start_up_loop(&client, &mut guard, load_budget, retry_delay, &model_name)
+                .and_then(|()| match server_args.http {
+                    Some(http) if http.web_ui => Self::check_web_ui(client.as_ref()),
+                    _ => Ok(()),
+                })
                 .and_then(|()| Self::model_memory(client.as_ref()));
         let memory = match started {
             Ok(memory) => memory,
@@ -307,6 +311,18 @@ impl LmcppServer {
                 )));
             }
             sleep(retry_delay);
+        }
+    }
+
+    fn check_web_ui(client: &dyn ServerClient) -> LmcppResult<()> {
+        match client.get_raw("/") {
+            Err(ClientError::Remote { code: 404, .. }) => Err(LmcppError::ServerLaunch(
+                "This server doesn't include the web UI. Downloaded servers do, servers that lmcpp builds itself don't."
+                    .into(),
+            )),
+            // Mostly 415, because lmcpp doesn't ask for gzip.
+            Ok(_) | Err(ClientError::Remote { .. }) => Ok(()),
+            Err(e) => Err(e.into()),
         }
     }
 
