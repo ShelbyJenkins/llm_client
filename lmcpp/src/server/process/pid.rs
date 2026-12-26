@@ -176,44 +176,34 @@ pub fn get_server_pid_by_cmd_args<'a>(
     executable_name: &str,
     patterns: &[&[&'a str]],
 ) -> Option<u32> {
-    find_server_pid(executable_name, patterns, None)
-}
-
-pub(super) fn find_server_pid(
-    executable_name: &str,
-    patterns: &[&[&str]],
-    cached_pid: Option<u32>,
-) -> Option<u32> {
-    use sysinfo::{Pid, ProcessesToUpdate, System};
-
     fn argv_contains_sequence(cmd: &[OsString], seq: &[&str]) -> bool {
         cmd.windows(seq.len())
             .any(|args| seq.iter().zip(args).all(|(pat, arg)| arg == pat))
     }
 
-    let matches = |process: &sysinfo::Process| {
-        runs_executable(process, executable_name)
+    // ── gather process list ────────────────────────────────────────────────
+
+    let sys = sysinfo::System::new_with_specifics(
+        RefreshKind::nothing().with_processes(
+            ProcessRefreshKind::nothing()
+                .with_cmd(UpdateKind::Always)
+                .with_exe(UpdateKind::Always)
+                .without_tasks(), // as in get_all_server_pids
+        ),
+    );
+
+    // ── scan processes (no owner filtering) ────────────────────────────────
+    for p in sys.processes().values() {
+        if runs_executable(p, executable_name)
             && patterns
                 .iter()
-                .any(|pat| argv_contains_sequence(process.cmd(), pat))
-    };
-    let refresh = ProcessRefreshKind::nothing()
-        .with_cmd(UpdateKind::Always)
-        .with_exe(UpdateKind::Always)
-        .without_tasks();
-    let mut sys = System::new();
-    if let Some(pid) = cached_pid.map(Pid::from_u32) {
-        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, refresh);
-        if sys.process(pid).is_some_and(matches) {
-            return Some(pid.as_u32());
+                .any(|pat| argv_contains_sequence(p.cmd(), pat))
+        {
+            return Some(p.pid().as_u32());
         }
     }
 
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
-    sys.processes()
-        .values()
-        .find(|process| matches(process))
-        .map(|process| process.pid().as_u32())
+    None
 }
 
 #[cfg(unix)]

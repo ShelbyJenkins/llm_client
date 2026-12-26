@@ -11,12 +11,10 @@
 //!
 //! Internally the module follows a three-step escalation ladder:
 //!
-//! 1. **PID-file fast path** – If the server created a PID-file we trust it and
-//!    attempt a *polite* signal (`SIGTERM`, or the platform
-//!    equivalent) against the recorded PID.  
-//! 2. **Command-line scan fallback** – When the PID-file is missing or stale we
-//!    search the process list for an argument pair matching `--host <hostname>`
-//!    or `-h <hostname>` (same logic used by the launcher).  
+//! 1. **Command-line scan** – [`kill_by_client`] searches the process list for an
+//!    argument pair matching exactly `--host <host>` or `-h <host>`. It doesn't use
+//!    the PID in the PID-file, which can belong to another server by now.  
+//! 2. **Polite signal** – `SIGTERM`, or the platform equivalent.  
 //! 3. **Force-kill escalation** – If the target is still alive after the
 //!    *grace period* (`POLITE_WAIT`) we deliver an unconditional
 //!    kill (`SIGKILL` / `TerminateProcess`).  
@@ -56,12 +54,8 @@ use super::{error::*, pid::*, *};
 
 pub fn kill_by_client(executable_name: &str, pidfile_path: &Path, host: &str) -> Result<()> {
     let pidfile = std::fs::read(pidfile_path).ok();
-    let cached_pid = pidfile
-        .as_deref()
-        .and_then(|file| str::from_utf8(file).ok())
-        .and_then(|s| s.trim().parse().ok());
     let patterns: &[&[&str]] = &[&["--host", host], &["-h", host]];
-    let pid = find_server_pid(executable_name, patterns, cached_pid);
+    let pid = get_server_pid_by_cmd_args(executable_name, patterns);
 
     if let Some(pid) = pid {
         crate::info!("Killing server at {host} (PID {pid})");
