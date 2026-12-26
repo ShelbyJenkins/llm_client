@@ -42,8 +42,7 @@ use crate::server::types::start_args::ServerArgs;
 /// | Windows | NT Job object (*kill‑on‑close*) | `_job` |
 #[derive(Debug)]
 pub struct ServerProcessGuard {
-    /// Handle to the child process; `None` once reaped or transferred.
-    child: std::sync::RwLock<Option<Child>>,
+    process: std::sync::RwLock<ProcessState>,
     /// Absolute path to the pid‑file created on successful launch.
     pidfile: PathBuf,
     /// What the server writes to stderr; `None` if that isn’t piped.
@@ -52,6 +51,12 @@ pub struct ServerProcessGuard {
     _job: attach::JobGuard,
     /// macOS: our end of the server’s terminal. Linux: keeps the launching thread alive.
     _life: attach::Lifeline,
+}
+
+#[derive(Debug)]
+enum ProcessState {
+    Attached(Child),
+    Stopped { pid: u32, status: ExitStatus },
 }
 
 impl ServerProcessGuard {
@@ -139,14 +144,14 @@ impl ServerProcessGuard {
     /// Logging is performed at **info** level for graceful exits and at
     /// **error** level for failures.
     pub fn stop(&self) -> Result<()> {
-        let mut slot = self.child.write().expect("Failed to acquire write lock");
-        let Some(child) = slot.as_mut() else {
-            return Ok(()); // already stopped
+        let mut process = self.process.write().expect("Failed to acquire write lock");
+        let ProcessState::Attached(child) = &mut *process else {
+            return Ok(());
         };
         match Self::kill_child(child) {
-            Ok(()) => {
+            Ok(status) => {
                 let pid = child.id();
-                slot.take();
+                *process = ProcessState::Stopped { pid, status };
                 // Waits until the rest of the log is shown.
                 self.last_output();
                 // Leave a pid-file that holds another PID.
@@ -176,14 +181,18 @@ impl ServerProcessGuard {
         }
     }
 
-    /// `None` while the server runs.
+    /// `None` while the server runs. The exit status remains available after `stop()`.
     pub fn exit_status(&self) -> Result<Option<ExitStatus>> {
-        let mut slot = self.child.write().expect("Failed to acquire write lock");
-        let child = slot.as_mut().expect("Child process not spawned");
-        child.try_wait().map_err(|e| ProcessError::CommandFailed {
-            action: "get exit status",
-            source: e.into(),
-        })
+        let mut process = self.process.write().expect("Failed to acquire write lock");
+        match &mut *process {
+            ProcessState::Attached(child) => {
+                child.try_wait().map_err(|e| ProcessError::CommandFailed {
+                    action: "get exit status",
+                    source: e.into(),
+                })
+            }
+            ProcessState::Stopped { status, .. } => Ok(Some(*status)),
+        }
     }
 
     /// The end of the server’s log. Call it when the server has ended.
@@ -194,16 +203,12 @@ impl ServerProcessGuard {
             .unwrap_or_default()
     }
 
-    fn kill_child(child: &mut Child) -> Result<()> {
-        if child
-            .try_wait()
-            .map_err(|e| ProcessError::CommandFailed {
-                action: "get exit status",
-                source: e.into(),
-            })?
-            .is_some()
-        {
-            return Ok(());
+    fn kill_child(child: &mut Child) -> Result<ExitStatus> {
+        if let Some(status) = child.try_wait().map_err(|e| ProcessError::CommandFailed {
+            action: "get exit status",
+            source: e.into(),
+        })? {
+            return Ok(status);
         }
 
         if let Err(e) = kill_pid(child.id() as u32) {
@@ -219,7 +224,7 @@ impl ServerProcessGuard {
                 })?
         {
             crate::info!("Server process exited gracefully with status: {}", status);
-            return Ok(());
+            return Ok(status);
         }
 
         child.kill().map_err(|e| match e.kind() {
@@ -241,7 +246,7 @@ impl ServerProcessGuard {
             })? {
             Some(status) => {
                 crate::info!("Server force-killed; exit status {status}");
-                Ok(())
+                Ok(status)
             }
             None => Err(ProcessError::TerminationTimeout {
                 operation: "force-kill",
@@ -251,44 +256,33 @@ impl ServerProcessGuard {
         }
     }
 
+    /// The original child PID. The OS can reuse it after the child exits.
     pub fn pid(&self) -> u32 {
-        self.child
-            .read()
-            .expect("Failed to acquire read lock")
-            .as_ref()
-            .map(|c| c.id())
-            .expect("Child process not spawned")
-    }
-
-    #[cfg(all(test, target_os = "linux"))]
-    pub fn dummy() -> Self {
-        Self {
-            child: None.into(),
-            pidfile: PathBuf::from("/dummy/path"),
-            output: None,
-            _job: (),
-            _life: std::sync::mpsc::channel().0,
+        match &*self.process.read().expect("Failed to acquire read lock") {
+            ProcessState::Attached(child) => child.id(),
+            ProcessState::Stopped { pid, .. } => *pid,
         }
     }
 
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     pub fn dummy() -> Self {
         Self {
-            child: None.into(),
+            process: ProcessState::Stopped {
+                pid: 0,
+                status: ExitStatus::default(),
+            }
+            .into(),
             pidfile: PathBuf::from("/dummy/path"),
             output: None,
+            #[cfg(unix)]
             _job: (),
-            _life: attach::Lifeline(None),
-        }
-    }
-
-    #[cfg(all(test, windows))]
-    pub fn dummy() -> Self {
-        Self {
-            child: None.into(),
-            pidfile: PathBuf::from("/dummy/path"),
-            output: None,
+            #[cfg(windows)]
             _job: attach::JobGuard(None),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            _life: std::sync::mpsc::channel().0,
+            #[cfg(target_os = "macos")]
+            _life: attach::Lifeline(None),
+            #[cfg(windows)]
             _life: (),
         }
     }
@@ -359,7 +353,7 @@ mod attach {
         })?;
         Ok(ServerProcessGuard {
             output: child.stderr.take().map(OutputTail::follow),
-            child: Some(child).into(),
+            process: ProcessState::Attached(child).into(),
             pidfile,
             _job: (),
             _life: life,
@@ -437,7 +431,7 @@ mod attach {
 
         Ok(ServerProcessGuard {
             output: child.stderr.take().map(OutputTail::follow),
-            child: Some(child).into(),
+            process: ProcessState::Attached(child).into(),
             pidfile,
             _job: (),
             _life: Lifeline(Some(terminal.master)),
@@ -541,7 +535,7 @@ mod attach {
 
         Ok(ServerProcessGuard {
             output: child.stderr.take().map(OutputTail::follow),
-            child: Some(child).into(),
+            process: ProcessState::Attached(child).into(),
             pidfile,
             _job: JobGuard(Some(hjob)), // RAII: handle closed (and tree killed) on Drop
             _life: (),                  // no lifeline semantics needed on Windows
@@ -575,7 +569,7 @@ mod tests {
 
     // ───────────────────────── Consolidated happy- / sad-paths ─────────────
 
-    /// Exercises `ServerProcessGuard::stop()` after exit, without a child and with a live one.
+    /// Exercises shutdown after a natural exit and while the child is running.
     #[test]
     fn stop_variants() {
         // ── 1. Child has already exited ────────────────────────────────────
@@ -591,25 +585,24 @@ mod tests {
 
             let pf = tempfile::NamedTempFile::new().expect("tmp pidfile");
             let g = attach::attach(cmd, pf.path().into()).unwrap();
-            g.child.write().unwrap().as_mut().unwrap().wait().ok(); // child finished
+            let status = {
+                let mut process = g.process.write().unwrap();
+                let ProcessState::Attached(child) = &mut *process else {
+                    panic!("expected a newly attached child");
+                };
+                child.wait().unwrap()
+            };
             assert!(g.stop().is_ok(), "stop() should succeed after exit");
+            assert_eq!(g.exit_status().unwrap(), Some(status));
         }
 
-        // ── 2. `self.child` is already `None` (ownership moved) ─────────────
-        {
-            let td = tempfile::tempdir().unwrap();
-            let pf = td.path().join("pid");
-            let g = attach::attach(long_cmd(), pf).unwrap();
-            let _ = g.child.write().unwrap().take(); // simulate transfer
-            assert!(g.stop().is_ok(), "stop() should succeed when child == None");
-        }
-
-        // ── 3. Child still running; must be killed gracefully/forcibly ─────
+        // ── 2. Child still running; must be killed once ───────────────────
         {
             let td = tempfile::tempdir().unwrap();
             let pf = td.path().join("pid");
             let g = attach::attach(long_cmd(), pf).unwrap();
             assert!(g.stop().is_ok(), "stop() should succeed for live child");
+            assert!(g.stop().is_ok(), "stop() should succeed twice");
         }
     }
 
@@ -655,7 +648,7 @@ mod tests {
         let pf = td.path().join(TEST_EXE).join("drop-test");
         let pid = {
             let guard = attach::attach(long_cmd(), pf.clone()).unwrap();
-            guard.child.write().unwrap().as_mut().unwrap().id()
+            guard.pid()
         };
         std::thread::sleep(std::time::Duration::from_secs(2));
         assert!(!pf.exists(), "pid-file should be gone after Drop");

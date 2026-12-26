@@ -518,6 +518,7 @@ impl LmcppServer {
         }
     }
 
+    /// The PID assigned at launch, even after `stop()`. The OS may reuse it.
     pub fn pid(&self) -> u32 {
         self.guard.pid()
     }

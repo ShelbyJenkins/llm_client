@@ -33,7 +33,12 @@ fn guard_stop_graceful() -> lmcpp::LmcppResult<()> {
     let srv = make_server()?;
     let pid = srv.pid();
     let socket = std::path::PathBuf::from(srv.client.host());
+    assert_eq!(srv.guard.exit_status()?, None);
     srv.stop()?; // polite path
+    assert_eq!(srv.pid(), pid);
+    let status = srv.guard.exit_status()?.expect("stopped server has exited");
+    srv.stop()?;
+    assert_eq!(srv.guard.exit_status()?, Some(status));
     assert!(
         !socket.try_exists().unwrap(),
         "socket {socket:?} survived stop()"
