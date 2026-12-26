@@ -26,7 +26,8 @@
 
 use std::{
     fmt::{self, Display},
-    num::NonZeroU64,
+    net::{IpAddr, Ipv4Addr},
+    num::{NonZeroU16, NonZeroU64},
     ops::Not,
     path::{Path, PathBuf},
 };
@@ -71,8 +72,12 @@ pub struct ServerArgs {
     /// Path of the UNIX socket for the server to listen on, ending in `.sock` (default: a
     /// new one in the temp directory).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[arg(option = "--host")]
     pub host: Option<String>,
+
+    /// Lets other programs and browsers connect to the server over HTTP (default: they
+    /// can't). lmcpp itself keeps using the socket.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http: Option<HttpAccess>,
 
     /// Informational tags, shown by `/v1/models`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1273,6 +1278,36 @@ where
     pub fn build(self) -> ServerArgs {
         let args = self.build_internal();
         args
+    }
+}
+
+/// Where the server listens for other programs, in addition to lmcpp's socket.
+///
+/// There is no API key: anyone who can reach the address can use the server. Only web pages
+/// from other sites are refused. Requests from outside share the [`ServerArgs::parallel`]
+/// slots with lmcpp's own, so they can delay each other.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Builder)]
+pub struct HttpAccess {
+    /// Address to listen on (default `127.0.0.1`, which only this computer can reach).
+    #[serde(default = "HttpAccess::localhost")]
+    #[builder(default = HttpAccess::localhost(), into)]
+    pub ip: IpAddr,
+
+    /// The launch fails if it is already in use.
+    pub port: NonZeroU16,
+
+    /// Serve llama.cpp's chat page at `/` (default off). The browser stores the chats, separately
+    /// for each address and port.
+    ///
+    /// Downloaded servers include the page, servers that lmcpp builds itself don't.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    pub web_ui: bool,
+}
+
+impl HttpAccess {
+    fn localhost() -> IpAddr {
+        Ipv4Addr::LOCALHOST.into()
     }
 }
 

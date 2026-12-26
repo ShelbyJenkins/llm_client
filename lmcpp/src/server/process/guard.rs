@@ -74,8 +74,21 @@ impl ServerProcessGuard {
         use cmdstruct::Command as _;
         // Always passed, because the server's default is four requests that share one context.
         let parallel = server_args.parallel.unwrap_or(NonZeroU64::MIN).to_string();
-        cmd.args(server_args.command().get_args())
-            .args(["--parallel", &parallel, "--no-webui"])
+        cmd.args(server_args.command().get_args());
+        // A second `--host` would replace the first, so one value lists both addresses.
+        let ip = server_args.http.map(|http| http.ip.to_string());
+        let hosts: Vec<_> = server_args.host.clone().into_iter().chain(ip).collect();
+        if !hosts.is_empty() {
+            cmd.args(["--host", &hosts.join(",")]);
+        }
+        cmd.args(["--parallel", &parallel]);
+        if let Some(http) = server_args.http {
+            // `localhost` refuses requests from other websites.
+            cmd.args(["--port", &http.port.to_string()])
+                .args(["--cors-origins", "localhost"]);
+        }
+        let web_ui = server_args.http.is_some_and(|http| http.web_ui);
+        cmd.arg(if web_ui { "--webui" } else { "--no-webui" })
             .stderr(Stdio::piped());
 
         let mut pidfile_handle = create_pidfile(&pidfile_path)?;
