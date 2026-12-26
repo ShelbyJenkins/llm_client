@@ -152,90 +152,68 @@ pub fn kill_all_servers(executable_name: &str) -> Result<()> {
 
 fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
     let mut seen = std::collections::HashSet::with_capacity(pids.len());
-    let uniq: Vec<u32> = pids.iter().copied().filter(|p| seen.insert(*p)).collect();
-    if uniq.is_empty() {
-        return Ok(());
-    }
-    let start = Instant::now();
-    // phase 1 ▪ TERM / TerminateProcess
-    for pid in &uniq {
-        match pid_alive(*pid) {
-            Ok(true) => match kill_pid(*pid) {
-                Ok(()) => crate::info!("Sent TERM to PID {}", pid),
-                Err(e) => crate::error!("Failed to send TERM to PID {}: {}", pid, e),
-            },
-            Ok(false) => (),
-            Err(e) => crate::error!("Failed to check PID {}: {}", pid, e),
-        }
-    }
-
-    // phase 2 ▪ wait a little, bailing early if all gone
-    let polite_deadline = Instant::now() + polite_wait;
-    let mut probe_failures: Vec<(u32, ProcessError)> = Vec::new();
-
-    while Instant::now() < polite_deadline {
-        let all_dead = pids.iter().all(|&pid| match pid_alive(pid) {
-            Ok(alive) => !alive,
-            Err(e) => {
-                // record only once; keep treating PID as "alive"
-                if !probe_failures.iter().any(|(p, _)| *p == pid) {
-                    probe_failures.push((pid, e));
-                }
-                false
-            }
-        });
-
-        if all_dead {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-    }
-
-    // phase 3 ▪ KILL / TerminateProcess
-    let mut reason = None;
-    for &pid in pids {
-        if let Err(e) = force_kill_pid(pid) {
-            crate::error!("Failed to force-kill PID {pid}: {e}");
-            reason = Some(e);
-        }
-    }
-
-    if !probe_failures.is_empty() {
-        for (pid, err) in &probe_failures {
-            crate::warn!("Never obtained status for PID {pid}: {err}");
-        }
-    }
-    let force_kill_deadline = Instant::now() + Duration::from_secs(FORCE_KILL_TIMEOUT_SECS);
-    while Instant::now() < force_kill_deadline {
-        if pids
-            .iter()
-            .all(|&pid| matches!(pid_alive(pid), Ok(false) | Err(_)))
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-    }
-
-    // return any stubborn PIDs so callers can escalate or log
-    let leftovers: Vec<u32> = pids
+    let mut pending: Vec<_> = pids
         .iter()
         .copied()
-        .filter(|&pid| match pid_alive(pid) {
-            Ok(alive) => alive,
-            Err(_) => true, // treat unknowns as alive
-        })
+        .filter(|pid| seen.insert(*pid))
+        .map(|pid| (pid, None))
         .collect();
+    let start = Instant::now();
+    let force_wait = Duration::from_secs(FORCE_KILL_TIMEOUT_SECS);
+    let poll_interval = Duration::from_millis(POLL_INTERVAL_MS);
 
-    let elapsed = start.elapsed();
-    if leftovers.is_empty() {
-        Ok(())
-    } else {
-        Err(reason.unwrap_or(ProcessError::TerminationTimeout {
-            operation: "kill_pids",
-            elapsed,
-            leftovers,
-        }))
+    for (stop, wait) in [
+        (kill_pid as fn(u32) -> Result<()>, polite_wait),
+        (force_kill_pid, force_wait),
+    ] {
+        pending.retain_mut(|(pid, failure)| {
+            *failure = match pid_alive(*pid) {
+                Ok(false) => return false,
+                Ok(true) => stop(*pid).err(),
+                Err(e) => Some(e),
+            };
+            if let Some(e) = failure {
+                crate::error!("Failed to stop PID {pid}: {e}");
+            }
+            true
+        });
+
+        let deadline = Instant::now() + wait;
+        loop {
+            let expired = Instant::now() >= deadline;
+            // Never escalate a PID after observing its exit. It may have been reused.
+            pending.retain_mut(|(pid, failure)| match pid_alive(*pid) {
+                Ok(alive) => alive,
+                Err(e) => {
+                    if expired && failure.is_none() {
+                        *failure = Some(e);
+                    }
+                    true
+                }
+            });
+            if pending.is_empty() {
+                return Ok(());
+            }
+            if expired {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(poll_interval.min(remaining));
+        }
     }
+
+    let mut leftovers = Vec::with_capacity(pending.len());
+    for (pid, failure) in pending {
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        leftovers.push(pid);
+    }
+    Err(ProcessError::TerminationTimeout {
+        operation: "kill_pids",
+        elapsed: start.elapsed(),
+        leftovers,
+    })
 }
 
 #[cfg(unix)]
