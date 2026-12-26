@@ -26,6 +26,7 @@ lmcpp – `llama.cpp`'s [`llama-server`](https://github.com/ggml-org/llama.cpp
 ## Blazing Fast UDS
 - **UDS IPC** – Integrates with `llama-server`’s Unix-domain-socket client on Linux, macOS, and Windows.  
 - **Fast!** – Is it faster than HTTP? Yes. Is it *measurably* faster? Maybe.
+- **HTTP Too** – Other programs and browsers can connect to the same server over a port, optionally with `llama.cpp`’s web UI, see [`HttpAccess`].
 
 ## Fully Typed / Fully Documented
 - **Server Args** – *All* `llama-server` arguments implemented by [`ServerArgs`].  

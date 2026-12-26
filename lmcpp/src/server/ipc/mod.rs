@@ -23,7 +23,7 @@ pub trait ServerClient: std::fmt::Display + std::fmt::Debug + Send + Sync {
     /// Like [`Self::post_lines`]. The form itself has to ask for a stream.
     fn post_form_lines(&self, path: &str, form: &Form) -> Result<Lines>;
     fn stop(&self) -> Result<()>;
-    /// The `host` argument of the server: the path of its socket.
+    /// The path of the server's socket.
     fn host(&self) -> String;
     /// A unique identifier for the server client. Used to differentiate
     /// and create the file that stores the PID of the server process.

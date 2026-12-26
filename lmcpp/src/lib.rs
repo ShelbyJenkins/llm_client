@@ -9,6 +9,7 @@
 //! ## Blazing Fast UDS
 //! - **UDS IPC** – Integrates with `llama-server`’s Unix-domain-socket support on Linux, macOS, and Windows.  
 //! - **Fast!** – Is it faster than HTTP? Yes. Is it *measurably* faster? Maybe.
+//! - **HTTP Too** – Other programs and browsers can connect to the same server over a port, optionally with `llama.cpp`’s web UI, see [`HttpAccess`].
 //!
 //! ## Fully Typed / Fully Documented
 //! - **Server Args** – `llama-server` arguments implemented by [`ServerArgs`].  
