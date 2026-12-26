@@ -130,7 +130,7 @@ And `llm_devices`, `llm_testing`, `llm_prompt`, `llm_models`, and the other crat
 
 So, I decided to narrow my scope, and *start fresh*. The new goal of this project is to be the best Llama.cpp integration possible.
 
-And so, this repo will stick to the barebones and low level LLM implementation details. Shortly I will rework `llm_prompt`, and `llm_models` towards this goal.
+And so, this repo will stick to the barebones and low level LLM implementation details.
 
 Any further tooling built on top of that, will be a different project, which I will link to here once published.
 
