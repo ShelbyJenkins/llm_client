@@ -190,6 +190,8 @@
 //!
 //! Both benchmarks accept `--backend` and, with CUDA enabled, `--cuda-version`.
 //! They report the resolved backend and the devices holding model weights.
+//! Throughput marks Vulkan in the device column and skips `--mistralrs` for
+//! Vulkan runs. Other GPU rows use CUDA or, on a Mac, Metal.
 //!
 //! ```sh
 //! cargo bench --bench throughput -- --backend vulkan --device one-gpu /path/to/model.gguf

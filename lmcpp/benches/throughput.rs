@@ -39,7 +39,7 @@ struct Cli {
     /// GGUF files to measure
     #[arg(required = true)]
     models: Vec<PathBuf>,
-    /// Also measure mistral.rs on a supported device
+    /// Also measure mistral.rs on supported devices. Skipped when lmcpp selects Vulkan.
     #[arg(long)]
     mistralrs: Option<PathBuf>,
     /// Only measure this device configuration
@@ -56,6 +56,7 @@ struct Cli {
 /// One row of the table.
 struct Combination<'a> {
     machine: &'a Machine,
+    hardware: &'a str,
     model: &'a Model,
     device: Device,
     engine: &'a Engine,
@@ -111,42 +112,41 @@ little.
 impl fmt::Display for Combination<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let gpus = self.device.gpus(self.machine);
-        let device = match (gpus, self.engine) {
+        let mut device = match (gpus, self.engine) {
             (0, _) => "CPU".to_owned(),
             (1, _) => "1 GPU".to_owned(),
             (gpus, Engine::Lmcpp) => format!("{gpus} GPUs, split by layer"),
             (gpus, Engine::MistralRs { .. }) => format!("{gpus} GPUs, tensor parallelism"),
         };
-        let mut machine = self.machine.description.clone();
-        for gpu in &self.machine.devices()[..gpus] {
-            machine.push_str(", ");
-            machine.push_str(&Machine::describe(gpu));
+        if gpus > 0 && self.machine.is_vulkan() {
+            device.push_str(", Vulkan");
         }
-        let cell = |text: &str| text.replace(['\r', '\n'], " ").replace('|', "/");
+        let Workload {
+            sentences,
+            generated,
+        } = self.device.workload();
         let (tokens, speeds) = match &self.speeds {
             Ok(speeds) => (
-                speeds.tokens.as_str(),
+                speeds.prompt_tokens,
                 format!("{:.1} | {:.1}", speeds.prompt, speeds.generation),
             ),
-            Err(e) => (
-                "unknown",
-                format!("failed: {} |", cell(&self.model.short_reason(e))),
-            ),
+            // Only the fixed error context is public. Full server logs stay on stderr.
+            Err(e) => (sentences * 12 + 4, format!("failed: {e} |")),
         };
         write!(
             f,
-            "| {} | {}, {:.2} GB | {device} | {tokens} | {} | {speeds} |",
-            cell(&machine),
-            cell(&self.model.name),
+            "| {} | {}, {:.2} GB | {device} | about {tokens} in, {generated} out | {} | {speeds} |",
+            self.hardware,
+            self.model.name,
             self.model.bytes as f64 / 1e9,
-            cell(&self.engine.description(self.machine)),
+            self.engine.description(self.machine),
         )
     }
 }
 
 /// In tokens per second.
 struct Speeds {
-    tokens: String,
+    prompt_tokens: u64,
     prompt: f64,
     generation: f64,
 }
@@ -163,8 +163,12 @@ impl Speeds {
             gpus > 0 || model.bytes <= machine.memory_bytes,
             "the file is larger than the main memory"
         );
-        let server = engine.start(model, machine, gpus)?;
-        Self::measure(&server, model, device.workload()).map_err(|e| server.with_log(e))
+        let server = engine
+            .start(model, machine, gpus)
+            .context("could not load the model on the requested devices")?;
+        Self::measure(&server, model, device.workload())
+            .map_err(|e| server.with_log(e))
+            .context("completion failed")
     }
 
     fn measure(server: &Server, model: &Model, workload: Workload) -> anyhow::Result<Self> {
@@ -203,29 +207,26 @@ impl Speeds {
             "no measurable generation interval"
         );
         let usage = &piece["usage"];
-        let (prompt_tokens, prefix) = if usage.is_null() && matches!(server, Server::MistralRs(_)) {
+        let prompt_tokens = if usage.is_null() && matches!(server, Server::MistralRs(_)) {
             // Several tokens can arrive together. Only estimate when counts are unavailable.
             ensure!(received * 10 >= generated * 9, "only {received} pieces");
             ensure!(
                 one < more && more <= Workload::CONTEXT,
                 "invalid warm-up token counts"
             );
-            (one + (more - one) * (sentences - 1) / 40, "about ")
+            one + (more - one) * (sentences - 1) / 40
         } else {
             ensure!(
                 usage["completion_tokens"] == generated,
                 "expected {generated} generated tokens, got {usage}"
             );
-            (
-                usage["prompt_tokens"]
-                    .as_u64()
-                    .context("no prompt tokens")?,
-                "",
-            )
+            usage["prompt_tokens"]
+                .as_u64()
+                .context("no prompt tokens")?
         };
         let generation = (last_piece - first_piece).as_secs_f64();
         Ok(Self {
-            tokens: format!("{prefix}{prompt_tokens} in, {generated} out"),
+            prompt_tokens,
             prompt: prompt_tokens as f64 / first_piece.as_secs_f64(),
             generation: (generated - 1) as f64 / generation,
         })
@@ -288,37 +289,11 @@ impl Model {
         );
         let name = path.file_name().context("no file name")?;
         Ok(Self {
-            name: name.to_string_lossy().into_owned(),
+            name: name.to_string_lossy().replace([',', '|', '\r', '\n'], " "),
             bytes: metadata.len(),
             path: std::path::absolute(path)?,
             token_counts: OnceCell::new(),
         })
-    }
-
-    /// One line without paths, because the table is public.
-    fn short_reason(&self, e: &anyhow::Error) -> String {
-        let text = format!("{e:#}").replace(&*self.path.to_string_lossy(), &self.name);
-        let mut log = text.lines().skip(1).filter(|line| !line.contains(" INFO "));
-        let error = log.find(|line| line.to_lowercase().contains("error"));
-        // The time and the place in the program come before the colon.
-        let reason = error.and_then(|line| line.split_once(": "));
-        let reason = reason.map_or(text.lines().next().unwrap_or_default(), |(_, reason)| {
-            reason
-        });
-        // The name of the user can contain spaces.
-        let home = std::env::home_dir().unwrap_or_default();
-        let reason = match home.as_os_str().is_empty() {
-            true => reason.to_owned(),
-            false => reason.replace(&*home.to_string_lossy(), ""),
-        };
-        let separators = ['/', '\\'];
-        let words = reason
-            .split(' ')
-            .map(|word| match word.matches(separators).count() {
-                0 | 1 => word,
-                _ => word.rsplit(separators).next().unwrap_or_default(),
-            });
-        words.collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -334,7 +309,7 @@ impl Device {
         match self {
             Self::Cpu => 0,
             Self::OneGpu => 1,
-            Self::AllGpus => machine.devices().len(),
+            Self::AllGpus => machine.gpu_count(),
         }
     }
 
@@ -365,11 +340,7 @@ impl Engine {
         match self {
             Self::Lmcpp => {
                 let tag = &machine.server.outcome().repo_tag;
-                format!(
-                    "lmcpp {}, llama.cpp {tag}, {}",
-                    env!("CARGO_PKG_VERSION"),
-                    machine.backend()
-                )
+                format!("lmcpp {}, llama.cpp {tag}", env!("CARGO_PKG_VERSION"))
             }
             Self::MistralRs { version, .. } => version.clone(),
         }
@@ -384,7 +355,13 @@ enum Server {
 
 impl Server {
     fn lmcpp(model: &Model, machine: &Machine, gpus: usize) -> anyhow::Result<Self> {
-        let selected = &machine.devices()[..gpus];
+        let selected: Vec<_> = machine
+            .server
+            .devices()
+            .iter()
+            .take(gpus)
+            .map(|gpu| gpu.id.as_str())
+            .collect();
         let args = ServerArgs::builder()
             .model(model.path.clone())?
             .ctx_size(Workload::CONTEXT)
@@ -395,9 +372,10 @@ impl Server {
             0 => args.device("none").build(),
             // A model that is too large fails instead of moving to the CPU.
             _ => {
-                let devices: Vec<_> = selected.iter().map(|gpu| gpu.id.as_str()).collect();
-                let args = args.device(devices.join(",")).gpu_layers(999);
-                args.fit(OnOff::Off).build()
+                // Metal selects its single device itself.
+                #[cfg(any(windows, target_os = "linux"))]
+                let args = args.device(selected.join(","));
+                args.gpu_layers(999).fit(OnOff::Off).build()
             }
         };
         let server = machine.server.load(
@@ -406,13 +384,10 @@ impl Server {
             RetryDelay::default(),
             Workload::TIME_LIMIT.into(),
         )?;
-        let used = machine.used_gpus(&server)?;
+        let used = Machine::used_gpus(&server)?;
         ensure!(
-            used.len() == gpus
-                && selected
-                    .iter()
-                    .all(|gpu| used.iter().any(|d| d.id == gpu.id)),
-            "model weights on {used:?}, expected {selected:?}"
+            used.len() == gpus && selected.iter().all(|id| used.contains(id)),
+            "model weights on {used:?}, expected {gpus} GPUs"
         );
         Ok(Self::Lmcpp(server))
     }
@@ -460,7 +435,15 @@ impl MistralRs {
             output.status.success(),
             "mistralrs --version failed: {output:?}"
         );
-        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+        let text = String::from_utf8(output.stdout)?;
+        let version = text
+            .split_whitespace()
+            .find(|part| {
+                part.starts_with(|c: char| c.is_ascii_digit())
+                    && part.chars().all(|c| c.is_ascii_digit() || c == '.')
+            })
+            .context("missing mistralrs version")?;
+        Ok(format!("mistralrs {version}"))
     }
 
     fn start(program: &Path, model: &Model, gpus: usize) -> anyhow::Result<Self> {
@@ -643,34 +626,20 @@ fn main() -> anyhow::Result<()> {
         not(any(feature = "cuda", all(feature = "vulkan", target_arch = "x86_64")))
     ))]
     ensure!(!gpu_only, "this build has no GPU backend");
-    #[cfg(all(
-        feature = "vulkan",
-        target_arch = "x86_64",
-        any(windows, target_os = "linux")
-    ))]
-    ensure!(
-        cli.mistralrs.is_none() || cli.selection.backend != ComputeBackendConfig::Vulkan,
-        "cannot verify mistral.rs GPU usage for Vulkan. Omit --mistralrs"
-    );
     let models = cli.models.iter().map(Model::new);
     let models: Vec<_> = models.collect::<Result<_, _>>()?;
     let machine = Machine::detect(&cli.selection)?;
-    let count = machine.devices().len();
+    let count = machine.gpu_count();
     ensure!(
         !gpu_only || count > 0,
         "no GPU available for the selected backend"
     );
+    let hardware = machine.table_description()?;
     let mut engines = vec![Engine::Lmcpp];
+    if machine.is_vulkan() && cli.mistralrs.take().is_some() {
+        eprintln!("Skipping mistral.rs for Vulkan.");
+    }
     if let Some(program) = cli.mistralrs {
-        #[cfg(all(
-            feature = "vulkan",
-            target_arch = "x86_64",
-            any(windows, target_os = "linux")
-        ))]
-        ensure!(
-            machine.server.outcome().compute_backend != ComputeBackend::Vulkan,
-            "automatic selection chose Vulkan. Omit --mistralrs or choose another backend"
-        );
         #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
         ensure!(
             count == 0 || std::env::var_os("CUDA_VISIBLE_DEVICES").is_none(),
@@ -723,6 +692,7 @@ fn main() -> anyhow::Result<()> {
                 failed |= speeds.is_err();
                 let combination = Combination {
                     machine,
+                    hardware: &hardware,
                     model,
                     device,
                     engine,

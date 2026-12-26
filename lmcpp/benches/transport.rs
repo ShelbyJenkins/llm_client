@@ -366,9 +366,9 @@ fn main() -> anyhow::Result<()> {
         RetryDelay::default(),
         RequestTimeout::default(),
     )?;
-    let used = machine.used_gpus(&server)?;
+    let used = Machine::used_gpus(&server)?;
     ensure!(
-        machine.devices().is_empty() || !used.is_empty(),
+        machine.gpu_count() == 0 || !used.is_empty(),
         "no model weights on {}",
         machine.backend()
     );
@@ -386,7 +386,7 @@ fn main() -> anyhow::Result<()> {
 
     println!("\n{}, {}", machine.description, machine.backend());
     for gpu in used {
-        println!("{}", Machine::describe(gpu));
+        println!("{}", machine.describe(gpu)?);
     }
     println!(
         "{}, {} bytes, lmcpp {}, llama.cpp {}\n",

@@ -46,7 +46,7 @@ pub struct Machine {
     pub memory_bytes: u64,
     pub server: PreparedServer,
     #[cfg(target_os = "macos")]
-    metal: [ServerDevice; 1],
+    metal: String,
 }
 
 impl Machine {
@@ -58,26 +58,68 @@ impl Machine {
         let system = sysinfo::System::new_all();
         let os =
             sysinfo::System::long_os_version().unwrap_or_else(|| std::env::consts::OS.to_owned());
-        let cpu = system.cpus()[0].brand().trim();
+        let cpu = Self::name(system.cpus()[0].brand());
         let memory_bytes = system.total_memory();
-        let gib = memory_bytes as f64 / f64::from(1 << 30);
+        let gib = (memory_bytes as f64 / f64::from(1 << 30)).round();
         Ok(Self {
-            description: format!("{os}, {cpu}, {gib:.0} GiB"),
+            description: format!("{}, {cpu}, {gib} GiB", Self::name(&os)),
             memory_bytes,
             server,
             #[cfg(target_os = "macos")]
-            metal: [ServerDevice {
-                id: "MTL0".into(),
-                description: format!("{cpu} GPU"),
-            }],
+            metal: format!("{cpu} GPU"),
         })
     }
 
-    pub fn devices(&self) -> &[ServerDevice] {
+    pub fn gpu_count(&self) -> usize {
         #[cfg(target_os = "macos")]
-        return &self.metal;
+        return 1;
         #[cfg(any(windows, target_os = "linux"))]
-        self.server.devices()
+        self.server.devices().len()
+    }
+
+    // The website splits the machine column on commas.
+    fn name(text: &str) -> String {
+        text.replace([',', '|'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn table_description(&self) -> anyhow::Result<String> {
+        let mut machine = self.description.clone();
+        #[cfg(target_os = "macos")]
+        {
+            machine.push_str(", ");
+            machine.push_str(&self.metal);
+        }
+        for gpu in self.server.devices() {
+            // b13368 lists "name (total MiB, available MiB free)".
+            let (name, memory) = gpu
+                .description
+                .rsplit_once(" (")
+                .context("missing GPU memory")?;
+            let (total, _) = memory
+                .split_once(" MiB")
+                .context("missing GPU memory in MiB")?;
+            let gib = (total.parse::<u64>()? as f64 / 1024.0).round();
+            machine.push_str(&format!(", {} {gib} GiB", Self::name(name)));
+        }
+        Ok(machine)
+    }
+
+    pub fn is_vulkan(&self) -> bool {
+        #[cfg(all(
+            feature = "vulkan",
+            target_arch = "x86_64",
+            any(windows, target_os = "linux")
+        ))]
+        return self.server.outcome().compute_backend == ComputeBackend::Vulkan;
+        #[cfg(not(all(
+            feature = "vulkan",
+            target_arch = "x86_64",
+            any(windows, target_os = "linux")
+        )))]
+        false
     }
 
     pub fn backend(&self) -> String {
@@ -88,28 +130,33 @@ impl Machine {
         self.server.outcome().compute_backend.to_string()
     }
 
-    pub fn describe(device: &ServerDevice) -> String {
+    pub fn describe(&self, id: &str) -> anyhow::Result<String> {
+        #[cfg(target_os = "macos")]
+        let description = &self.metal;
+        #[cfg(any(windows, target_os = "linux"))]
+        let description = &self
+            .server
+            .devices()
+            .iter()
+            .find(|gpu| gpu.id == id)
+            .with_context(|| format!("unexpected GPU {id} for {}", self.backend()))?
+            .description;
         // Free memory varies with other applications and between runs.
-        let description = match device.description.rsplit_once(", ") {
+        let description = match description.rsplit_once(", ") {
             Some((fixed, free)) if free.ends_with(" MiB free)") => format!("{fixed})"),
-            _ => device.description.clone(),
+            _ => description.clone(),
         };
-        format!("{} {}", device.id, description.replace('|', "/"))
+        Ok(format!("{id} {}", description.replace('|', "/")))
     }
 
-    pub fn used_gpus(&self, server: &LmcppServer) -> anyhow::Result<Vec<&ServerDevice>> {
+    pub fn used_gpus(server: &LmcppServer) -> anyhow::Result<Vec<&str>> {
         let memory = server.memory.as_ref().context("no report on the memory")?;
-        memory
+        Ok(memory
             .devices
             .iter()
             .filter(|d| matches!(d.kind, DeviceKind::Gpu { .. }) && d.model > 0)
-            .map(|d| {
-                self.devices()
-                    .iter()
-                    .find(|gpu| gpu.id == d.name)
-                    .with_context(|| format!("unexpected GPU {} for {}", d.name, self.backend()))
-            })
-            .collect()
+            .map(|d| d.name.as_str())
+            .collect())
     }
 
     /// Only this computer can reach it.

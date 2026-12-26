@@ -30,6 +30,7 @@ impl ServerBackend {
         let mask = std::env::var_os("GGML_VK_VISIBLE_DEVICES");
         if let Some(indices) = &mask {
             let mut visible = Vec::new();
+            let mut ids = Vec::<vk::PhysicalDeviceIDProperties<'_>>::new();
             for index in indices
                 .to_string_lossy()
                 .replace(',', " ")
@@ -41,11 +42,22 @@ impl ServerBackend {
                         devices.len()
                     )));
                 };
-                if visible.contains(&device) {
+                // Two drivers can expose the same card at different indices.
+                let mut id = vk::PhysicalDeviceIDProperties::default();
+                let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+                // SAFETY: The live 1.2 instance owns device and the chain borrows id exclusively.
+                unsafe { instance.get_physical_device_properties2(device, &mut props) };
+                if ids.iter().any(|old| {
+                    old.device_uuid == id.device_uuid
+                        || (old.device_luid_valid == vk::TRUE
+                            && id.device_luid_valid == vk::TRUE
+                            && old.device_luid == id.device_luid)
+                }) {
                     return Err(Self::vulkan_unavailable(format!(
-                        "Duplicate index {index:?} in GGML_VK_VISIBLE_DEVICES. List each GPU only once."
+                        "Duplicate GPU at index {index:?} in GGML_VK_VISIBLE_DEVICES. List each GPU only once."
                     )));
                 }
+                ids.push(id);
                 visible.push(device);
             }
             devices = visible;
