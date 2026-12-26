@@ -5,7 +5,7 @@
 //! crate.  The public surface consists of two primary entry points:
 //!
 //! * [`kill_by_client`] – shut down **exactly one** instance that was launched
-//!   with `--host <host>`.
+//!   with `--host <host>`, or `--host <host>,<ip>`.
 //! * [`kill_all_servers`] – blanket kill for **all** running copies of the same
 //!   executable.
 //!
@@ -16,7 +16,7 @@
 //!    equivalent) against the recorded PID.  
 //! 2. **Command-line scan fallback** – When the PID-file is missing or stale we
 //!    search the process list for an argument pair matching `--host <hostname>`
-//!    or `-h <hostname>` (same logic used by the launcher).  
+//!    or `-h <hostname>`, up to the first comma of the value.  
 //! 3. **Force-kill escalation** – If the target is still alive after the
 //!    *grace period* (`POLITE_WAIT`) we deliver an unconditional
 //!    kill (`SIGKILL` / `TerminateProcess`).  

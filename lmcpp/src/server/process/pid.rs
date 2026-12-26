@@ -177,8 +177,14 @@ pub fn get_server_pid_by_cmd_args<'a>(
     patterns: &[&[&'a str]],
 ) -> Option<u32> {
     fn argv_contains_sequence(cmd: &[OsString], seq: &[&str]) -> bool {
+        // `--host` can list an IP address after the socket.
+        let matches = |(pat, arg): (&&str, &OsString)| {
+            arg.as_encoded_bytes()
+                .strip_prefix(pat.as_bytes())
+                .is_some_and(|rest| matches!(rest.first(), None | Some(b',')))
+        };
         cmd.windows(seq.len())
-            .any(|args| seq.iter().zip(args).all(|(pat, arg)| arg == pat))
+            .any(|args| seq.iter().zip(args).all(matches))
     }
 
     // ── gather process list ────────────────────────────────────────────────
