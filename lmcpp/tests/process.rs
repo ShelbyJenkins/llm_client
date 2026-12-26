@@ -9,6 +9,7 @@ mod common;
 use common::*;
 use lmcpp::*;
 use serial_test::serial;
+use socket2::{Domain, SockAddr, Socket, Type};
 
 #[test]
 #[serial]
@@ -42,6 +43,22 @@ fn guard_stop_graceful() -> lmcpp::LmcppResult<()> {
         "PID {pid} still alive after stop()"
     );
     assert!(!srv.pidfile_path.exists(), "pid‑file not deleted by stop()");
+
+    let replacement = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+    replacement.bind(&SockAddr::unix(&socket).unwrap()).unwrap();
+    replacement.listen(1).unwrap();
+    let response = srv
+        .client
+        .get_raw_within("/health", std::time::Duration::from_millis(100));
+    drop(replacement);
+    std::fs::remove_file(socket).unwrap();
+    assert!(
+        matches!(
+            response,
+            Err(server::ipc::ClientError::Io(e)) if e.kind() == std::io::ErrorKind::NotConnected
+        ),
+        "a stopped client must not reconnect to a reused socket"
+    );
     Ok(())
 }
 
@@ -95,6 +112,20 @@ fn kill_by_client_end_to_end() {
         !pidfile_path.exists(),
         "pid-file should be removed after kill_by_client"
     );
+
+    #[cfg(unix)]
+    {
+        // Another listener takes the path before the old handle learns its child exited.
+        let socket = std::path::Path::new(&host);
+        if socket.try_exists().unwrap() {
+            std::fs::remove_file(socket).unwrap();
+        }
+        let replacement = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        server.stop().unwrap();
+        drop(replacement);
+        drop(server);
+        std::fs::remove_file(socket).expect("old handle unlinked the replacement");
+    }
 }
 
 #[test]

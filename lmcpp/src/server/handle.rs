@@ -394,6 +394,7 @@ impl LmcppServer {
     }
 
     /// Stop the process and release its socket before returning.
+    /// Further requests through this handle fail even if another server reuses the path.
     ///
     /// Safe to call multiple times; idempotent after the first success.
     pub fn stop(&self) -> LmcppResult<()> {

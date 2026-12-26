@@ -18,7 +18,7 @@ use std::os::{
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
-    sync::Mutex,
+    sync::RwLock,
     time::{Duration, Instant},
 };
 #[cfg(windows)]
@@ -59,7 +59,14 @@ pub struct UdsClient {
     timeout: Duration,
     /// Identifier for the server derived from the executable name, schema, and UUID.
     pid_id: String,
-    socket_released: Mutex<bool>,
+    state: RwLock<SocketState>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SocketState {
+    Active,
+    CleanupPending,
+    Released,
 }
 
 impl UdsClient {
@@ -86,7 +93,7 @@ impl UdsClient {
             base_url,
             timeout: timeout.0,
             pid_id,
-            socket_released: Mutex::new(false),
+            state: RwLock::new(SocketState::Active),
         };
         crate::trace!("Client created: {client}");
         Ok(client)
@@ -394,7 +401,18 @@ impl UdsClient {
     fn open_stream(&self, timeout: Duration) -> io::Result<IpcStream> {
         let deadline = Instant::now() + timeout.min(Duration::from_secs(1));
         let s = loop {
-            match self.connect_stream() {
+            // Keep shutdown from releasing the path between the check and connect.
+            let connection = {
+                let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+                if *state != SocketState::Active {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        "the server client has stopped",
+                    ));
+                }
+                self.connect_stream()
+            };
+            match connection {
                 // macOS also refuses connections while too many others wait to be accepted.
                 Err(e)
                     if cfg!(target_os = "macos")
@@ -456,7 +474,7 @@ impl UdsClient {
             base_url: dummy_endpoint,
             timeout: RequestTimeout::default().0,
             pid_id: "dummy_uds_client".to_string(),
-            socket_released: Mutex::new(false),
+            state: RwLock::new(SocketState::Active),
         }
     }
 }
@@ -511,20 +529,21 @@ impl ServerClient for UdsClient {
     }
 
     fn stop(&self) -> Result<()> {
-        // A later stop or Drop must not unlink a replacement at the same path.
-        let mut released = self
-            .socket_released
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if *released || self.connect_stream().is_ok() {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if *state == SocketState::Released {
             return Ok(());
         }
-        if let Err(e) = std::fs::remove_file(&self.base_url)
+        *state = SocketState::CleanupPending;
+        // A live or missing socket ends our claim on the path, including on later drops.
+        if self
+            .connect_stream()
+            .is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+            && let Err(e) = std::fs::remove_file(&self.base_url)
             && e.kind() != io::ErrorKind::NotFound
         {
             return Err(e.into());
         }
-        *released = true;
+        *state = SocketState::Released;
         Ok(())
     }
 
