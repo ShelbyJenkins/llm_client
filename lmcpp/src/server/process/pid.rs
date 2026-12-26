@@ -176,34 +176,44 @@ pub fn get_server_pid_by_cmd_args<'a>(
     executable_name: &str,
     patterns: &[&[&'a str]],
 ) -> Option<u32> {
+    find_server_pid(executable_name, patterns, None)
+}
+
+pub(super) fn find_server_pid(
+    executable_name: &str,
+    patterns: &[&[&str]],
+    cached_pid: Option<u32>,
+) -> Option<u32> {
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+
     fn argv_contains_sequence(cmd: &[OsString], seq: &[&str]) -> bool {
         cmd.windows(seq.len())
             .any(|args| seq.iter().zip(args).all(|(pat, arg)| arg == pat))
     }
 
-    // ── gather process list ────────────────────────────────────────────────
-
-    let sys = sysinfo::System::new_with_specifics(
-        RefreshKind::nothing().with_processes(
-            ProcessRefreshKind::nothing()
-                .with_cmd(UpdateKind::Always)
-                .with_exe(UpdateKind::Always)
-                .without_tasks(), // as in get_all_server_pids
-        ),
-    );
-
-    // ── scan processes (no owner filtering) ────────────────────────────────
-    for p in sys.processes().values() {
-        if runs_executable(p, executable_name)
+    let matches = |process: &sysinfo::Process| {
+        runs_executable(process, executable_name)
             && patterns
                 .iter()
-                .any(|pat| argv_contains_sequence(p.cmd(), pat))
-        {
-            return Some(p.pid().as_u32());
+                .any(|pat| argv_contains_sequence(process.cmd(), pat))
+    };
+    let refresh = ProcessRefreshKind::nothing()
+        .with_cmd(UpdateKind::Always)
+        .with_exe(UpdateKind::Always)
+        .without_tasks();
+    let mut sys = System::new();
+    if let Some(pid) = cached_pid.map(Pid::from_u32) {
+        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, refresh);
+        if sys.process(pid).is_some_and(matches) {
+            return Some(pid.as_u32());
         }
     }
 
-    None
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
+    sys.processes()
+        .values()
+        .find(|process| matches(process))
+        .map(|process| process.pid().as_u32())
 }
 
 #[cfg(unix)]
@@ -266,7 +276,10 @@ pub fn pid_alive(pid: u32) -> Result<bool> {
 pub fn pid_alive(pid: u32) -> Result<bool> {
     use windows::{
         Win32::{
-            Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_TIMEOUT},
+            Foundation::{
+                CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_FAILED,
+                WAIT_OBJECT_0, WAIT_TIMEOUT,
+            },
             System::Threading::{
                 OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
                 WaitForSingleObject,
@@ -275,20 +288,29 @@ pub fn pid_alive(pid: u32) -> Result<bool> {
         core::HRESULT,
     };
 
+    // SAFETY: The handle returned by OpenProcess has synchronization rights
+    // and stays open until the wait result and any last error have been read.
     unsafe {
-        // Try to open the process with minimal rights
         match OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
             false,
             pid,
         ) {
             Ok(handle) => {
-                // Successfully opened the process
-                let status = WaitForSingleObject(handle, 0);
+                let alive = match WaitForSingleObject(handle, 0) {
+                    WAIT_TIMEOUT => Ok(true),
+                    WAIT_OBJECT_0 => Ok(false),
+                    WAIT_FAILED => Err(ProcessError::CommandFailed {
+                        action: "probe process (WaitForSingleObject)",
+                        source: std::io::Error::last_os_error().into(),
+                    }),
+                    status => Err(ProcessError::CommandFailed {
+                        action: "probe process (WaitForSingleObject)",
+                        source: format!("unexpected wait status {status:?}").into(),
+                    }),
+                };
                 let _ = CloseHandle(handle);
-
-                // WAIT_TIMEOUT means the process is still running
-                Ok(status == WAIT_TIMEOUT)
+                alive
             }
             Err(e) => match e.code() {
                 hr if hr == HRESULT::from(ERROR_INVALID_PARAMETER) => Ok(false),
