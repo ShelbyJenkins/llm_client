@@ -272,7 +272,10 @@ pub fn pid_alive(pid: u32) -> Result<bool> {
 pub fn pid_alive(pid: u32) -> Result<bool> {
     use windows::{
         Win32::{
-            Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_TIMEOUT},
+            Foundation::{
+                CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_FAILED,
+                WAIT_OBJECT_0, WAIT_TIMEOUT,
+            },
             System::Threading::{
                 OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
                 WaitForSingleObject,
@@ -281,20 +284,29 @@ pub fn pid_alive(pid: u32) -> Result<bool> {
         core::HRESULT,
     };
 
+    // SAFETY: The handle returned by OpenProcess has synchronization rights
+    // and stays open until the wait result and any last error have been read.
     unsafe {
-        // Try to open the process with minimal rights
         match OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
             false,
             pid,
         ) {
             Ok(handle) => {
-                // Successfully opened the process
-                let status = WaitForSingleObject(handle, 0);
+                let alive = match WaitForSingleObject(handle, 0) {
+                    WAIT_TIMEOUT => Ok(true),
+                    WAIT_OBJECT_0 => Ok(false),
+                    WAIT_FAILED => Err(ProcessError::CommandFailed {
+                        action: "probe process (WaitForSingleObject)",
+                        source: std::io::Error::last_os_error().into(),
+                    }),
+                    status => Err(ProcessError::CommandFailed {
+                        action: "probe process (WaitForSingleObject)",
+                        source: format!("unexpected wait status {status:?}").into(),
+                    }),
+                };
                 let _ = CloseHandle(handle);
-
-                // WAIT_TIMEOUT means the process is still running
-                Ok(status == WAIT_TIMEOUT)
+                alive
             }
             Err(e) => match e.code() {
                 hr if hr == HRESULT::from(ERROR_INVALID_PARAMETER) => Ok(false),

@@ -11,12 +11,12 @@
 //!
 //! Internally the module follows a three-step escalation ladder:
 //!
-//! 1. **PID-file fast path** – If the server created a PID-file we trust it and
-//!    attempt a *polite* signal (`SIGTERM`, or the platform
-//!    equivalent) against the recorded PID.  
-//! 2. **Command-line scan fallback** – When the PID-file is missing or stale we
-//!    search the process list for an argument pair matching `--host <hostname>`
-//!    or `-h <hostname>`, up to the first comma of the value.  
+//! 1. **Command-line scan** – [`kill_by_client`] searches the process list for an
+//!    argument pair matching exactly `--host <host>` or `-h <host>`. The value is
+//!    compared only up to the first comma, because an IP address can follow the
+//!    socket. It doesn't use the PID in the PID-file, which can belong to another
+//!    server by now.  
+//! 2. **Polite signal** – `SIGTERM`, or the platform equivalent.  
 //! 3. **Force-kill escalation** – If the target is still alive after the
 //!    *grace period* (`POLITE_WAIT`) we deliver an unconditional
 //!    kill (`SIGKILL` / `TerminateProcess`).  
@@ -55,65 +55,29 @@ use std::{
 use super::{error::*, pid::*, *};
 
 pub fn kill_by_client(executable_name: &str, pidfile_path: &Path, host: &str) -> Result<()> {
-    // ── 1 ▪ PID-file fast path ────────────────────────────────────────────
-    let pid: Option<u32> = std::fs::read_to_string(pidfile_path)
-        .ok()
-        .and_then(|s| s.trim().parse().ok());
-    if let Some(pid) = pid {
-        match pid_alive(pid) {
-            // a) recognised & alive ⇒ kill
-            Ok(true) if get_all_server_pids(executable_name).contains(&pid) => {
-                crate::info!("Killing server at {host} (PID {pid}) via pid-file");
-                let res = kill_pids(&[pid], POLITE_WAIT);
-
-                if res.is_ok() {
-                    if let Err(e) = std::fs::remove_file(pidfile_path) {
-                        crate::warn!("Failed to remove pid-file for host {host}: {e}");
-                    }
-                }
-                return res;
-            }
-            // b) dead, or another program has the PID now ⇒ stale file → delete & fall through
-            Ok(_) => match std::fs::remove_file(pidfile_path) {
-                Ok(_) => (),
-                Err(e) => crate::warn!("Failed to remove stale pid-file for host {host}: {e}"),
-            },
-            // c) could not check (permissions, EACCES, etc.) ⇒ warn & fall back
-            Err(e) => {
-                crate::warn!("pid_alive({pid}) failed: {e}. Falling back to argv scan…");
-            }
-        }
-    } else {
-        if let Err(e) = std::fs::remove_file(pidfile_path) {
-            crate::warn!("Failed to remove malformed pid-file for host {host}: {e}");
-        }
-    };
-
-    // ── 2 ▪ Fallback: argv scan for --host / -h ───────────────────────────
+    let pidfile = std::fs::read(pidfile_path).ok();
     let patterns: &[&[&str]] = &[&["--host", host], &["-h", host]];
-    if let Some(pid) = get_server_pid_by_cmd_args(executable_name, patterns) {
-        crate::info!("Killing server at {host} (PID {pid}) via argv scan");
-        match kill_pids(&[pid], POLITE_WAIT) {
-            Ok(()) => {
-                match std::fs::remove_file(pidfile_path) {
-                    Ok(_) => (),
-                    Err(e) => {
-                        crate::warn!("Failed to remove stale pid-file for host {host}: {e}")
-                    }
-                }
-                return Ok(());
-            }
-            Err(e) => {
-                crate::warn!("Failed to kill server at {host} (PID {pid}): {e}");
-                return Err(e);
-            }
-        }
+    let pid = get_server_pid_by_cmd_args(executable_name, patterns);
+
+    if let Some(pid) = pid {
+        crate::info!("Killing server at {host} (PID {pid})");
+        kill_pids(&[pid], POLITE_WAIT)?;
     }
 
-    // ── 3 ▪ Nothing matched ───────────────────────────────────────────────
-    Err(ProcessError::NoSuchProcess {
-        query: format!("host={host}"),
-    })
+    // A replacement server may have claimed the same host during shutdown.
+    if let Some(original) = pidfile
+        && std::fs::read(pidfile_path).is_ok_and(|file| file == original)
+        && let Err(e) = std::fs::remove_file(pidfile_path)
+    {
+        crate::warn!("Failed to remove pid-file for host {host}: {e}");
+    }
+
+    match pid {
+        Some(_) => Ok(()),
+        None => Err(ProcessError::NoSuchProcess {
+            query: format!("host={host}"),
+        }),
+    }
 }
 
 pub fn kill_all_servers(executable_name: &str) -> Result<()> {
@@ -152,90 +116,68 @@ pub fn kill_all_servers(executable_name: &str) -> Result<()> {
 
 fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
     let mut seen = std::collections::HashSet::with_capacity(pids.len());
-    let uniq: Vec<u32> = pids.iter().copied().filter(|p| seen.insert(*p)).collect();
-    if uniq.is_empty() {
-        return Ok(());
-    }
-    let start = Instant::now();
-    // phase 1 ▪ TERM / TerminateProcess
-    for pid in &uniq {
-        match pid_alive(*pid) {
-            Ok(true) => match kill_pid(*pid) {
-                Ok(()) => crate::info!("Sent TERM to PID {}", pid),
-                Err(e) => crate::error!("Failed to send TERM to PID {}: {}", pid, e),
-            },
-            Ok(false) => (),
-            Err(e) => crate::error!("Failed to check PID {}: {}", pid, e),
-        }
-    }
-
-    // phase 2 ▪ wait a little, bailing early if all gone
-    let polite_deadline = Instant::now() + polite_wait;
-    let mut probe_failures: Vec<(u32, ProcessError)> = Vec::new();
-
-    while Instant::now() < polite_deadline {
-        let all_dead = pids.iter().all(|&pid| match pid_alive(pid) {
-            Ok(alive) => !alive,
-            Err(e) => {
-                // record only once; keep treating PID as "alive"
-                if !probe_failures.iter().any(|(p, _)| *p == pid) {
-                    probe_failures.push((pid, e));
-                }
-                false
-            }
-        });
-
-        if all_dead {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-    }
-
-    // phase 3 ▪ KILL / TerminateProcess
-    let mut reason = None;
-    for &pid in pids {
-        if let Err(e) = force_kill_pid(pid) {
-            crate::error!("Failed to force-kill PID {pid}: {e}");
-            reason = Some(e);
-        }
-    }
-
-    if !probe_failures.is_empty() {
-        for (pid, err) in &probe_failures {
-            crate::warn!("Never obtained status for PID {pid}: {err}");
-        }
-    }
-    let force_kill_deadline = Instant::now() + Duration::from_secs(FORCE_KILL_TIMEOUT_SECS);
-    while Instant::now() < force_kill_deadline {
-        if pids
-            .iter()
-            .all(|&pid| matches!(pid_alive(pid), Ok(false) | Err(_)))
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-    }
-
-    // return any stubborn PIDs so callers can escalate or log
-    let leftovers: Vec<u32> = pids
+    let mut pending: Vec<_> = pids
         .iter()
         .copied()
-        .filter(|&pid| match pid_alive(pid) {
-            Ok(alive) => alive,
-            Err(_) => true, // treat unknowns as alive
-        })
+        .filter(|pid| seen.insert(*pid))
+        .map(|pid| (pid, None))
         .collect();
+    let start = Instant::now();
+    let force_wait = Duration::from_secs(FORCE_KILL_TIMEOUT_SECS);
+    let poll_interval = Duration::from_millis(POLL_INTERVAL_MS);
 
-    let elapsed = start.elapsed();
-    if leftovers.is_empty() {
-        Ok(())
-    } else {
-        Err(reason.unwrap_or(ProcessError::TerminationTimeout {
-            operation: "kill_pids",
-            elapsed,
-            leftovers,
-        }))
+    for (stop, wait) in [
+        (kill_pid as fn(u32) -> Result<()>, polite_wait),
+        (force_kill_pid, force_wait),
+    ] {
+        pending.retain_mut(|(pid, failure)| {
+            *failure = match pid_alive(*pid) {
+                Ok(false) => return false,
+                Ok(true) => stop(*pid).err(),
+                Err(e) => Some(e),
+            };
+            if let Some(e) = failure {
+                crate::error!("Failed to stop PID {pid}: {e}");
+            }
+            true
+        });
+
+        let deadline = Instant::now() + wait;
+        loop {
+            let expired = Instant::now() >= deadline;
+            // Never escalate a PID after observing its exit. It may have been reused.
+            pending.retain_mut(|(pid, failure)| match pid_alive(*pid) {
+                Ok(alive) => alive,
+                Err(e) => {
+                    if expired && failure.is_none() {
+                        *failure = Some(e);
+                    }
+                    true
+                }
+            });
+            if pending.is_empty() {
+                return Ok(());
+            }
+            if expired {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(poll_interval.min(remaining));
+        }
     }
+
+    let mut leftovers = Vec::with_capacity(pending.len());
+    for (pid, failure) in pending {
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        leftovers.push(pid);
+    }
+    Err(ProcessError::TerminationTimeout {
+        operation: "kill_pids",
+        elapsed: start.elapsed(),
+        leftovers,
+    })
 }
 
 #[cfg(unix)]
@@ -446,7 +388,7 @@ mod tests {
             spawn_child: bool,            // spawn a long-running child?
             expect_ok: bool,              // expect Ok(())
             pf_removed: bool,             // should pid-file be gone?
-            argv_scan: bool,              // child must advertise --host
+            argv_scan: bool,              // omit the child's PID file
         }
 
         let cases = [
@@ -502,7 +444,8 @@ mod tests {
         } in cases
         {
             let td = tempdir().unwrap();
-            let host = name; // host string kept short to stay well below 240 chars
+            let host = format!("{name}-{}", uuid::Uuid::new_v4());
+            let host = host.as_str();
 
             // Construct the pid-file path the way production code does.
             let pid_id = sanitize(format!("{TEST_EXE}_unix_{host}").to_ascii_lowercase());
@@ -515,19 +458,15 @@ mod tests {
                     let mut c = std::process::Command::new(SHELL);
                     // a loop, because a shell can turn into its last command
                     c.args(["-c", "while true; do sleep 1; done"]);
-                    if argv_scan {
-                        c.arg("--host").arg(host);
-                    }
+                    c.arg("--host").arg(host);
                     Some(c.spawn().unwrap())
                 }
                 #[cfg(windows)]
                 {
                     let mut c = std::process::Command::new("cmd");
                     c.args(["/C", "timeout", "/T", "30", "/NOBREAK"]);
-                    if argv_scan {
-                        // in a comment, because `timeout` refuses them
-                        c.args(["&REM", "--host", host]);
-                    }
+                    // in a comment, because `timeout` refuses them
+                    c.args(["&REM", "--host", host]);
                     Some(c.spawn().unwrap())
                 }
             } else {
@@ -546,14 +485,28 @@ mod tests {
             // -------- exercise ------------------------------------------------
             let result = kill_by_client(SHELL, &pidfile_path, host);
 
+            if let Some(mut ch) = child {
+                use wait_timeout::ChildExt;
+
+                if ch.wait_timeout(Duration::from_secs(1)).unwrap().is_none() {
+                    let _ = ch.kill();
+                    let _ = ch.wait_timeout(Duration::from_secs(1));
+                    panic!("[{name}] child still running after kill_by_client: {result:?}");
+                }
+                assert!(
+                    !pid_alive(ch.id()).unwrap(),
+                    "[{name}] child process not killed"
+                );
+            }
+
             // -------- assertions ---------------------------------------------
             if expect_ok {
                 result.unwrap();
             } else {
-                matches!(
+                assert!(matches!(
                     result.expect_err("should fail"),
                     ProcessError::NoSuchProcess { .. }
-                );
+                ));
             }
 
             // pid-file may have been removed by kill_by_client
@@ -563,14 +516,6 @@ mod tests {
                 expect_exists,
                 "[{name}] pid-file existence mismatch (expected {expect_exists})"
             );
-
-            if let Some(mut ch) = child {
-                let _ = ch.wait();
-                assert!(
-                    !pid_alive(ch.id()).unwrap_or(true),
-                    "[{name}] child process not killed"
-                );
-            }
         }
     }
 }
