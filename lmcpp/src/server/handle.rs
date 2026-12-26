@@ -393,11 +393,12 @@ impl LmcppServer {
         Ok(None)
     }
 
-    /// Gracefully terminate the external process.
+    /// Stop the process and release its socket before returning.
     ///
     /// Safe to call multiple times; idempotent after the first success.
     pub fn stop(&self) -> LmcppResult<()> {
         self.guard.stop()?;
+        self.client.stop()?;
         Ok(())
     }
 

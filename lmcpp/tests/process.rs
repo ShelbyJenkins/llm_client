@@ -31,8 +31,12 @@ fn server_launch_writes_pidfile() -> lmcpp::LmcppResult<()> {
 fn guard_stop_graceful() -> lmcpp::LmcppResult<()> {
     let srv = make_server()?;
     let pid = srv.pid();
+    let socket = std::path::PathBuf::from(srv.client.host());
     srv.stop()?; // polite path
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !socket.try_exists().unwrap(),
+        "socket {socket:?} survived stop()"
+    );
     assert!(
         !server::process::pid::pid_alive(pid).expect("pid_alive failed"),
         "PID {pid} still alive after stop()"

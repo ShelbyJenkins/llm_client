@@ -18,6 +18,7 @@ use std::os::{
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 #[cfg(windows)]
@@ -58,6 +59,7 @@ pub struct UdsClient {
     timeout: Duration,
     /// Identifier for the server derived from the executable name, schema, and UUID.
     pid_id: String,
+    socket_released: Mutex<bool>,
 }
 
 impl UdsClient {
@@ -84,6 +86,7 @@ impl UdsClient {
             base_url,
             timeout: timeout.0,
             pid_id,
+            socket_released: Mutex::new(false),
         };
         crate::trace!("Client created: {client}");
         Ok(client)
@@ -453,6 +456,7 @@ impl UdsClient {
             base_url: dummy_endpoint,
             timeout: RequestTimeout::default().0,
             pid_id: "dummy_uds_client".to_string(),
+            socket_released: Mutex::new(false),
         }
     }
 }
@@ -507,15 +511,21 @@ impl ServerClient for UdsClient {
     }
 
     fn stop(&self) -> Result<()> {
-        // A server that still answers here belongs to someone else.
-        if self.connect_stream().is_ok() {
+        // A later stop or Drop must not unlink a replacement at the same path.
+        let mut released = self
+            .socket_released
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *released || self.connect_stream().is_ok() {
             return Ok(());
         }
-        match std::fs::remove_file(&self.base_url) {
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()), // already gone → fine
-            Err(e) => Err(ClientError::Io(e)),                            // propagate
+        if let Err(e) = std::fs::remove_file(&self.base_url)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e.into());
         }
+        *released = true;
+        Ok(())
     }
 
     fn host(&self) -> String {
