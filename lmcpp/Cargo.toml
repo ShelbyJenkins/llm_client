@@ -56,3 +56,10 @@ path="src/bin/lmcpp-toolchain-cli.rs"
 [[bin]]
 name="lmcpp-server-cli"
 path="src/bin/lmcpp-server-cli.rs"
+
+[[bench]]
+harness=false
+name="throughput"
+[[bench]]
+harness=false
+name="transport"
