@@ -1283,9 +1283,12 @@ where
 
 /// Where the server listens for other programs, in addition to lmcpp's socket.
 ///
-/// There is no API key: anyone who can reach the address can use the server. Only web pages
-/// from other sites are refused. Requests from outside share the [`ServerArgs::parallel`]
-/// slots with lmcpp's own, so they can delay each other.
+/// There is no API key: anyone who can reach the address can use the server. Web pages from
+/// other sites are refused, and on a loopback address also requests whose `Host` is a name
+/// other than `localhost`.
+///
+/// Requests from outside share the [`ServerArgs::parallel`] slots with lmcpp's own, so they
+/// can delay each other.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Builder)]
 pub struct HttpAccess {
     /// Address to listen on (default `127.0.0.1`, which only this computer can reach).
@@ -1293,7 +1296,8 @@ pub struct HttpAccess {
     #[builder(default = HttpAccess::localhost(), into)]
     pub ip: IpAddr,
 
-    /// The launch fails if it is already in use.
+    /// The launch fails if it is already in use, unless the system lets both programs listen.
+    /// macOS does if the other one listens on all addresses, and Windows may do it too.
     pub port: NonZeroU16,
 
     /// Serve llama.cpp's chat page at `/` (default off). The browser stores the chats, separately
