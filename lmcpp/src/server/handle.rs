@@ -16,7 +16,6 @@
 //! Dropping [`LmcppServer`] stops the external process automatically.
 
 use std::{
-    net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant},
@@ -188,22 +187,15 @@ impl LmcppServer {
             .alias
             .get_or_insert_with(|| model_name.replace(',', "_"));
 
-        let http_address = server_args
-            .http
-            .map(|http| SocketAddr::new(http.ip, http.port.get()));
-        // On Windows llama-server enables address reuse. Keep competing lmcpp launches
-        // out between the bind check and the child becoming ready.
+        // On Windows llama-server enables address reuse. Check the address here and keep
+        // competing lmcpp launches out until the child is ready. Elsewhere it refuses an
+        // occupied address itself, and on macOS a server that another thread starts during
+        // the check could inherit the listener and keep the port.
         #[cfg(windows)]
-        let _http_launch = http_address.map(Self::reserve_http_launch).transpose()?;
-        if let Some(address) = http_address {
-            TcpListener::bind(address).map_err(|e| {
-                LmcppError::ServerLaunch(if e.kind() == std::io::ErrorKind::AddrInUse {
-                    format!("HTTP address {address} is already in use")
-                } else {
-                    format!("Cannot bind HTTP address {address}: {e}")
-                })
-            })?;
-        }
+        let _http_launch = server_args
+            .http
+            .map(|http| Self::reserve_http_launch((http.ip, http.port.get()).into()))
+            .transpose()?;
 
         // A single try, because normally nobody answers yet.
         match Self::server_status(
@@ -266,8 +258,13 @@ impl LmcppServer {
     }
 
     #[cfg(windows)]
-    fn reserve_http_launch(address: SocketAddr) -> LmcppResult<std::os::windows::io::OwnedHandle> {
-        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    fn reserve_http_launch(
+        address: std::net::SocketAddr,
+    ) -> LmcppResult<std::os::windows::io::OwnedHandle> {
+        use std::{
+            net::TcpListener,
+            os::windows::io::{FromRawHandle, OwnedHandle},
+        };
 
         use windows::{
             Win32::{
@@ -292,6 +289,13 @@ impl LmcppServer {
                 "HTTP address {address} is already in use"
             )));
         }
+        TcpListener::bind(address).map_err(|e| {
+            LmcppError::ServerLaunch(if e.kind() == std::io::ErrorKind::AddrInUse {
+                format!("HTTP address {address} is already in use")
+            } else {
+                format!("Cannot bind HTTP address {address}: {e}")
+            })
+        })?;
         Ok(reservation)
     }
 
