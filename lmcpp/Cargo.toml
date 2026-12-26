@@ -40,7 +40,7 @@ nix={version="0.30.1", features=["fs", "process", "signal", "term"], default-fea
 nvml-wrapper={version="0.11.0"}
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows={version="0.61.3", features=["Win32_System_JobObjects", "Win32_System_Threading"], default-features=false}
+windows={version="0.61.3", features=["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"], default-features=false}
 
 [dev-dependencies]
 anyhow.workspace=true

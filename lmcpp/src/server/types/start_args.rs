@@ -1296,8 +1296,8 @@ pub struct HttpAccess {
     #[builder(default = HttpAccess::localhost(), into)]
     pub ip: IpAddr,
 
-    /// The launch fails if it is already in use, unless the system lets both programs listen.
-    /// macOS does if the other one listens on all addresses, and Windows may do it too.
+    /// The launch fails if the address is already in use. Avoid overlapping a wildcard
+    /// address with a specific IP on the same port, which some systems allow.
     pub port: NonZeroU16,
 
     /// Serve llama.cpp's chat page at `/` (default off). The browser stores the chats, separately

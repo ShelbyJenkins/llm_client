@@ -16,6 +16,7 @@
 //! Dropping [`LmcppServer`] stops the external process automatically.
 
 use std::{
+    net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant},
@@ -187,6 +188,23 @@ impl LmcppServer {
             .alias
             .get_or_insert_with(|| model_name.replace(',', "_"));
 
+        let http_address = server_args
+            .http
+            .map(|http| SocketAddr::new(http.ip, http.port.get()));
+        // On Windows llama-server enables address reuse. Keep competing lmcpp launches
+        // out between the bind check and the child becoming ready.
+        #[cfg(windows)]
+        let _http_launch = http_address.map(Self::reserve_http_launch).transpose()?;
+        if let Some(address) = http_address {
+            TcpListener::bind(address).map_err(|e| {
+                LmcppError::ServerLaunch(if e.kind() == std::io::ErrorKind::AddrInUse {
+                    format!("HTTP address {address} is already in use")
+                } else {
+                    format!("Cannot bind HTTP address {address}: {e}")
+                })
+            })?;
+        }
+
         // A single try, because normally nobody answers yet.
         match Self::server_status(
             &client,
@@ -245,6 +263,36 @@ impl LmcppServer {
         };
         crate::trace!("Started LmcppServer: {server}");
         Ok(server)
+    }
+
+    #[cfg(windows)]
+    fn reserve_http_launch(address: SocketAddr) -> LmcppResult<std::os::windows::io::OwnedHandle> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+        use windows::{
+            Win32::{
+                Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+                System::Threading::CreateMutexW,
+            },
+            core::HSTRING,
+        };
+
+        // Only the existence of the named object matters. Its last handle releases the name.
+        let name = HSTRING::from(format!(r"Global\lmcpp-http-{address}"));
+        // SAFETY: name stays alive through the call. The returned handle is uniquely owned.
+        let (reservation, exists) = unsafe {
+            let handle = CreateMutexW(None, false, &name).map_err(|e| {
+                LmcppError::ServerLaunch(format!("Cannot reserve HTTP address {address}: {e}"))
+            })?;
+            let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            (OwnedHandle::from_raw_handle(handle.0), exists)
+        };
+        if exists {
+            return Err(LmcppError::ServerLaunch(format!(
+                "HTTP address {address} is already in use"
+            )));
+        }
+        Ok(reservation)
     }
 
     /// Low‑level polling loop used by [`LmcppServer::new`]; returns once the
