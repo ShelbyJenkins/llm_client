@@ -12,7 +12,7 @@ pub struct ModelMemory {
 /// Bytes the model takes up on one device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceMemory {
-    /// For example `CUDA0`, `MTL0` or `Host`.
+    /// For example `CUDA0`, `Vulkan0`, `MTL0` or `Host`.
     pub name: String,
     #[serde(flatten)]
     pub kind: DeviceKind,

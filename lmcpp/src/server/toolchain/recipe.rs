@@ -72,16 +72,13 @@ use std::{
 use fs4::fs_std::FileExt;
 use serde::{Deserialize, Serialize};
 
-use super::backend::ServerBackend;
+use super::{
+    backend::{ServerBackend, ServerCheck},
+    builder::*,
+};
 use crate::{
     error::{LmcppError, LmcppResult},
-    server::{
-        toolchain::builder::{
-            ArgSet, ComputeBackend, LMCPP_SERVER_EXECUTABLE, LmcppBuildInstallMode,
-            LmcppBuildInstallStatus, LmcppToolChain, LmcppToolchainOutcome,
-        },
-        types::file::{ValidDir, ValidFile},
-    },
+    server::types::file::{ValidDir, ValidFile},
 };
 
 static IN_PROC_LOCKS: OnceLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> = OnceLock::new();
@@ -109,7 +106,7 @@ impl LmcppRecipe {
         repo_tag: &str,
         backend: ServerBackend,
         mode: &LmcppBuildInstallMode,
-        build_args: &ArgSet,
+        build_args: ArgSet,
         if_missing: IfMissing,
     ) -> LmcppResult<Self> {
         assert!(!repo_tag.is_empty(), "Repo tag cannot be empty");
@@ -117,22 +114,25 @@ impl LmcppRecipe {
             !build_args.iter().any(|s| s.is_empty()),
             "A build argument cannot be empty"
         );
-        let mut build_args = build_args.clone();
-
         let compute_backend = backend.compute_backend();
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            if matches!(compute_backend, ComputeBackend::Cuda) {
-                build_args.insert(LmcppToolChain::CUDA_ARG.to_owned());
-            }
+        let expected_build_args = build_args;
+        #[cfg(any(
+            target_os = "macos",
+            all(feature = "cuda", any(windows, target_os = "linux"))
+        ))]
+        let mut expected_build_args = expected_build_args;
+        #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+        if matches!(backend, ServerBackend::LocalCuda) {
+            expected_build_args.insert(LmcppToolChain::CUDA_ARG.to_owned());
         }
         #[cfg(target_os = "macos")]
         {
-            build_args.insert("-DBUILD_SHARED_LIBS=OFF".to_owned());
-            build_args.insert(LmcppToolChain::METAL_ON.to_owned());
+            expected_build_args.insert("-DBUILD_SHARED_LIBS=OFF".to_owned());
+            expected_build_args.insert(LmcppToolChain::METAL_ON.to_owned());
         }
 
         let version = format!("llama_cpp_{}_{}", repo_tag, compute_backend);
+        #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
         let version = match backend {
             ServerBackend::DownloadCuda(cuda) => format!("{version}_{cuda}"),
             _ => version,
@@ -179,69 +179,60 @@ impl LmcppRecipe {
 
         // Kept next to the build it describes.
         let state_file = root_dir.join(&version).join("state.toml");
-        let mut cfg = Self::load_cfg(&state_file)?;
-
-        if let Some(ref cfg_repo_tag) = cfg.repo_tag {
-            debug_assert!(*cfg_repo_tag == repo_tag, "Repo tag mismatch");
-        } else {
-            cfg.repo_tag = Some(repo_tag.to_string());
-        }
-
-        if let Some(ref cfg_compute_backend) = cfg.compute_backend {
-            debug_assert!(
-                *cfg_compute_backend == compute_backend,
-                "Compute backend mismatch"
-            );
-        } else {
-            cfg.compute_backend = Some(compute_backend);
-        }
+        let cfg = Self::load_cfg(&state_file, repo_tag, compute_backend)?;
 
         Ok(Self {
             backend,
             cfg,
-            mode: mode.clone(),
+            mode: *mode,
             root_dir,
             working_dir,
             bin_dir,
             version,
             state_file,
-            expected_build_args: build_args.clone(),
+            expected_build_args,
         })
     }
 
-    pub fn run(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
+    pub fn run(&mut self) -> LmcppResult<(LmcppToolchainOutcome, Vec<ServerDevice>)> {
         let t0 = std::time::Instant::now();
 
         // Only installing something needs the lock.
         if let Ok(mut outcome) = self.validate()
-            && self.missing_cuda_runtime(&outcome)?.is_none()
+            && let ServerCheck::Ready(devices) = self.backend.check_installation(&outcome)?
         {
             outcome.duration = t0.elapsed();
-            return Ok(outcome);
+            return Ok((outcome, devices));
         }
 
         let _lock = self.lock_file(IfHeld::Wait)?;
         let mut outcome = self.run_locked()?;
-        if let Some(e) = self.missing_cuda_runtime(&outcome)? {
-            self.install_cuda_runtime(&outcome).map_err(|cause| {
-                LmcppError::ServerLaunch(format!(
-                    "{e}\nCould not install the CUDA runtime: {cause}"
-                ))
-            })?;
-            ServerBackend::check_cuda(outcome.bin_path())?;
-        }
+        let devices = match self.backend.check_installation(&outcome)? {
+            ServerCheck::Ready(devices) => devices,
+            #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+            ServerCheck::MissingCudaRuntime(e) => {
+                self.install_cuda_runtime(&outcome).map_err(|cause| {
+                    LmcppError::ServerLaunch(format!(
+                        "{e}\nCould not install the CUDA runtime: {cause}"
+                    ))
+                })?;
+                self.backend.check_devices(outcome.bin_path())?
+            }
+        };
         outcome.duration = t0.elapsed();
-        Ok(outcome)
+        Ok((outcome, devices))
     }
 
     fn run_locked(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
         let t0 = std::time::Instant::now();
         // Whoever held the lock may have installed what we need.
-        let stored = Self::load_cfg(&self.state_file)?;
-        let changed = stored.status != self.cfg.status
-            || *stored.actual_build_args != *self.cfg.actual_build_args;
-        self.cfg.status = stored.status;
-        self.cfg.actual_build_args = stored.actual_build_args;
+        let stored = Self::load_cfg(
+            &self.state_file,
+            &self.cfg.repo_tag,
+            self.cfg.compute_backend,
+        )?;
+        let changed = stored != self.cfg;
+        self.cfg = stored;
         match self.validate() {
             Ok(outcome) => return Ok(outcome),
             // It was installed just now with other settings, so somebody is about to use it.
@@ -275,24 +266,7 @@ impl LmcppRecipe {
         );
 
         self.store_cfg()?;
-        Ok(LmcppToolchainOutcome {
-            duration: t0.elapsed(),
-            bin_path,
-            status: self.cfg.status.clone(),
-            repo_tag: self
-                .cfg
-                .repo_tag
-                .as_ref()
-                .expect("Repo tag set in constructor")
-                .clone(),
-            compute_backend: self
-                .cfg
-                .compute_backend
-                .as_ref()
-                .expect("Compute backend set in constructor")
-                .clone(),
-            executable_name: LMCPP_SERVER_EXECUTABLE.to_string(),
-        })
+        Ok(self.outcome(bin_path, duration))
     }
 
     pub fn validate(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
@@ -300,24 +274,18 @@ impl LmcppRecipe {
         let bin_path = ValidFile::find_specific_file(&self.bin_dir, LMCPP_SERVER_EXECUTABLE)?;
 
         self.fingerprint_matches()?;
-        Ok(LmcppToolchainOutcome {
-            duration: t0.elapsed(),
+        Ok(self.outcome(bin_path, t0.elapsed()))
+    }
+
+    fn outcome(&self, bin_path: ValidFile, duration: std::time::Duration) -> LmcppToolchainOutcome {
+        LmcppToolchainOutcome {
+            duration,
             bin_path,
             status: self.cfg.status.clone(),
-            repo_tag: self
-                .cfg
-                .repo_tag
-                .as_ref()
-                .expect("Repo tag set in constructor")
-                .clone(),
-            compute_backend: self
-                .cfg
-                .compute_backend
-                .as_ref()
-                .expect("Compute backend set in constructor")
-                .clone(),
+            repo_tag: self.cfg.repo_tag.clone(),
+            compute_backend: self.cfg.compute_backend,
             executable_name: LMCPP_SERVER_EXECUTABLE.to_string(),
-        })
+        }
     }
 
     pub fn remove(&mut self) -> LmcppResult<()> {
@@ -329,11 +297,7 @@ impl LmcppRecipe {
     }
 
     fn install_prebuilt(&mut self, working_dir: &ValidDir) -> LmcppResult<ValidFile> {
-        let repo_tag = &self
-            .cfg
-            .repo_tag
-            .as_ref()
-            .expect("Repo tag set in constructor");
+        let repo_tag = &self.cfg.repo_tag;
         let file = self.backend.archive()?;
         let url = format!(
             "{}/releases/download/{repo_tag}/llama-{repo_tag}-bin-{file}",
@@ -351,32 +315,8 @@ impl LmcppRecipe {
         Ok(bin_path)
     }
 
-    /// Why NVIDIA's CUDA libraries have to be downloaded, or `None` if the server works.
-    fn missing_cuda_runtime(
-        &self,
-        outcome: &LmcppToolchainOutcome,
-    ) -> LmcppResult<Option<LmcppError>> {
-        if self.backend.compute_backend() != ComputeBackend::Cuda {
-            return Ok(None);
-        }
-        // Looked up before the check: without the lock, somebody may be adding them right now.
-        let incomplete = self.backend.needs_cuda_runtime(outcome.bin_dir())?;
-        let Err(e) = ServerBackend::check_cuda(outcome.bin_path()) else {
-            return Ok(None);
-        };
-        // The server says "failed to initialize" only if it found the libraries.
-        let may_lack_libraries = matches!(
-            &e,
-            LmcppError::BackendUnavailable { reason, .. }
-                if !reason.contains("failed to initialize CUDA")
-        );
-        if incomplete && may_lack_libraries {
-            return Ok(Some(e));
-        }
-        Err(e)
-    }
-
     /// Puts NVIDIA's CUDA libraries next to the server.
+    #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     fn install_cuda_runtime(&self, outcome: &LmcppToolchainOutcome) -> LmcppResult<()> {
         let tag = &outcome.repo_tag;
         let release = format!("{}/releases/download/{tag}", Self::LLAMA_CPP_REPO_URL);
@@ -417,13 +357,7 @@ impl LmcppRecipe {
 
         let repo_url = Self::LLAMA_CPP_REPO_URL;
 
-        let url = format!(
-            "{repo_url}/archive/refs/tags/{}.zip",
-            self.cfg
-                .repo_tag
-                .as_ref()
-                .expect("Repo tag set in constructor")
-        );
+        let url = format!("{repo_url}/archive/refs/tags/{}.zip", self.cfg.repo_tag);
         let build_args: Vec<&str> = self
             .expected_build_args
             .iter()
@@ -436,8 +370,6 @@ impl LmcppRecipe {
         let bin_path = ValidFile::find_specific_file(working_dir, LMCPP_SERVER_EXECUTABLE)?;
         self.cfg.status = LmcppBuildInstallStatus::Built;
         self.cfg.actual_build_args = self.expected_build_args.clone();
-        println!("actual build args: {:?}", self.cfg.actual_build_args);
-        println!("expected build args: {:?}", self.expected_build_args);
         Ok(bin_path)
     }
 
@@ -483,60 +415,60 @@ impl LmcppRecipe {
     }
 
     fn fingerprint_matches(&self) -> LmcppResult<()> {
-        // ── status consistency ───────────────────────────────────────────────────
-        match self.mode {
-            LmcppBuildInstallMode::Download => {
-                if self.cfg.status != LmcppBuildInstallStatus::Installed {
-                    return Err(LmcppError::Fingerprint {
-                        reason: format!("expected installed, found {:?}", self.cfg.status),
-                    });
-                }
-            }
-            LmcppBuildInstallMode::Build => {
-                if self.cfg.status != LmcppBuildInstallStatus::Built {
-                    return Err(LmcppError::Fingerprint {
-                        reason: format!("expected built, found {:?}", self.cfg.status),
-                    });
-                }
-            }
+        let expected = match self.mode {
+            LmcppBuildInstallMode::Download => LmcppBuildInstallStatus::Installed,
+            LmcppBuildInstallMode::Build => LmcppBuildInstallStatus::Built,
+        };
+        if self.cfg.status != expected {
+            return Err(LmcppError::Fingerprint {
+                reason: format!("expected {expected:?}, found {:?}", self.cfg.status),
+            });
         }
-
-        // ── build-argument parity (skip only for pure-install workflows) ─────────
-        if self.mode != LmcppBuildInstallMode::Download {
-            let args_match = self.expected_build_args.len() == self.cfg.actual_build_args.len()
-                && self
-                    .expected_build_args
-                    .iter()
-                    .all(|arg| self.cfg.actual_build_args.contains(arg));
-
-            if !args_match {
-                return Err(LmcppError::Fingerprint {
-                    reason: format!(
-                        "expected build arguments {:?}, found {:?}",
-                        self.expected_build_args, self.cfg.actual_build_args
-                    ),
-                });
-            }
+        if self.mode == LmcppBuildInstallMode::Build
+            && self.expected_build_args != self.cfg.actual_build_args
+        {
+            return Err(LmcppError::Fingerprint {
+                reason: format!(
+                    "expected build arguments {:?}, found {:?}",
+                    self.expected_build_args, self.cfg.actual_build_args
+                ),
+            });
         }
 
         Ok(())
     }
 
-    fn load_cfg(state_file: &Path) -> LmcppResult<LmcppToolchainState> {
+    fn load_cfg(
+        state_file: &Path,
+        repo_tag: &str,
+        compute_backend: ComputeBackend,
+    ) -> LmcppResult<LmcppToolchainState> {
         // `confy` would create the file, but only the holder of the lock may write it.
         let exists = state_file
             .try_exists()
             .map_err(|e| LmcppError::file_system("loading toolchain state", state_file, e))?;
         if !exists {
-            return Ok(LmcppToolchainState::default());
+            return Ok(LmcppToolchainState {
+                repo_tag: repo_tag.to_owned(),
+                compute_backend,
+                status: LmcppBuildInstallStatus::NotBuiltOrInstalled,
+                actual_build_args: ArgSet::default(),
+            });
         }
-        confy::load_path(state_file).map_err(|e| {
+        // confy requires a default for a missing file. A stored state always has an identity.
+        let cfg: Option<LmcppToolchainState> = confy::load_path(state_file).map_err(|e| {
             LmcppError::file_system(
                 "loading toolchain state",
                 state_file,
-                std::io::Error::new(std::io::ErrorKind::Other, e.to_string()),
+                std::io::Error::other(e.to_string()),
             )
-        })
+        })?;
+        cfg.filter(|cfg| cfg.repo_tag == repo_tag && cfg.compute_backend == compute_backend)
+            .ok_or_else(|| LmcppError::Fingerprint {
+                reason: format!(
+                    "cached tag or backend does not match {repo_tag} {compute_backend}"
+                ),
+            })
     }
 
     fn store_cfg(&self) -> LmcppResult<()> {
@@ -690,11 +622,11 @@ impl LmcppRecipe {
     }
 }
 
-#[derive(Serialize, Deserialize, Default, Debug)]
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
 pub struct LmcppToolchainState {
-    repo_tag: Option<String>,
+    repo_tag: String,
     status: LmcppBuildInstallStatus,
-    compute_backend: Option<ComputeBackend>,
+    compute_backend: ComputeBackend,
     actual_build_args: ArgSet,
 }
 
@@ -740,7 +672,7 @@ mod tests {
             "v0",
             ServerBackend::Cpu,
             &LmcppBuildInstallMode::Build, // fingerprint expects “Built”
-            &ArgSet::default(),
+            ArgSet::default(),
             IfMissing::Create,
         )?;
 
@@ -806,7 +738,7 @@ mod tests {
             "test-tag",     // repo_tag
             ServerBackend::Cpu,
             &mode,
-            &ArgSet::default(), // build_args
+            ArgSet::default(), // build_args
             IfMissing::Create,
         )
         .expect("recipe construction must succeed")
@@ -840,7 +772,7 @@ mod tests {
             "test-tag",
             ServerBackend::Cpu,
             &LmcppBuildInstallMode::Download,
-            &ArgSet::default(),
+            ArgSet::default(),
             IfMissing::Create,
         )
         .unwrap();
@@ -854,7 +786,7 @@ mod tests {
             "test-tag".into(),
             ServerBackend::Cpu,
             &LmcppBuildInstallMode::Build,
-            &ArgSet::default(),
+            ArgSet::default(),
             IfMissing::Create,
         )
         .unwrap();
@@ -887,7 +819,7 @@ mod tests {
                     "v1",
                     ServerBackend::Cpu,
                     &LmcppBuildInstallMode::Build,
-                    &ArgSet::default(),
+                    ArgSet::default(),
                     IfMissing::Create,
                 )
                 .unwrap()

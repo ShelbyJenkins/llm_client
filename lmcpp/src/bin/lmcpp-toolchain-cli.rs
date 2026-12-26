@@ -3,7 +3,7 @@
 //!
 //! A thin command-line wrapper around the `lmcpp` library that
 //! **downloads, builds, validates, and removes** cached copies of *llama.cpp*
-//! for a chosen compute backend (CPU or CUDA; a Mac always uses Metal).
+//! for CPU, CUDA or Vulkan on Windows and Linux, or Metal on macOS.
 //!
 //! ---
 //! ## Building the binary
@@ -32,9 +32,10 @@
 //! | Flag &nbsp;(*repeatable?*)           | Default                | Purpose                                                     |
 //! |-------------------------------------|-------------------------|-------------------------------------------------------------|
 //! | `--repo-tag <TAG>`                  | library default         | Git tag to check out.                                       |
-//! | `--backend <BACKEND>`               | `default`               | Target hardware on Windows and Linux: `cpu` or `cuda`.      |
-//! | `--mode <MODE>`                     | `download`              | `download` or `build`.                                      |
-//! | `--build-args <FLAG>` *(repeatable)*| _(none)_                | Extra `-D…` CMake flags forwarded verbatim.                 |
+//! | `--backend <BACKEND>`               | `default`               | `cpu`, `cuda` or `vulkan`, depending on build and platform. |
+//! | `--cuda-version <VERSION>`          | automatic               | Select `12` or `13` for CUDA downloads.                     |
+//! | `--mode <MODE>`                     | `download`              | `download` or `build`. Vulkan requires `download`.           |
+//! | `--build-args <FLAG>` *(repeatable)*| _(none)_                | Extra CMake flags for source builds. Backend switches are reserved. |
 //!
 //! ## Global flags
 //! | Flag                 | Default path / value     | Purpose                                                   |
@@ -43,19 +44,11 @@
 //!
 //! ---
 //! ## Examples
-//! *Install the CUDA server of a tag into `/tmp/campion`:*
+//! Install, validate and remove the same Vulkan cache entry.
 //! ```bash
-//! lmcpp-toolchain-cli --root /tmp/campion install --repo-tag b13368 --backend cuda
-//! ```
-//!
-//! *Validate the installed default server:*
-//! ```bash
-//! lmcpp-toolchain-cli validate
-//! ```
-//!
-//! *Nuke the default spec from the cache:*
-//! ```bash
-//! lmcpp-toolchain-cli remove --backend default
+//! lmcpp-toolchain-cli --root /tmp/campion install  --repo-tag b13368 --backend vulkan
+//! lmcpp-toolchain-cli --root /tmp/campion validate --repo-tag b13368 --backend vulkan
+//! lmcpp-toolchain-cli --root /tmp/campion remove   --repo-tag b13368 --backend vulkan
 //! ```
 //!
 //! ---
@@ -103,41 +96,25 @@ enum Cmd {
 fn main() -> LmcppResult<()> {
     let cli = <Cli as clap::Parser>::parse();
 
-    match &cli.cmd {
+    match cli.cmd {
         // ─────────────────────────── Install / Update ──────────────────────────
         Cmd::Install { spec } => {
-            let builder = build_recipe(spec, &cli)?;
-
-            // Run the full build / install workflow.
-            let outcome = builder.run()?;
+            let outcome = spec.into_toolchain(cli.root)?.run()?;
             println!("{outcome}");
         }
 
         // ──────────────────────────── Validate only ────────────────────────────
         Cmd::Validate { spec } => {
-            let builder = build_recipe(spec, &cli)?;
-            let report = builder.validate()?;
+            let report = spec.into_toolchain(cli.root)?.validate()?;
             println!("{report}");
         }
 
         // ───────────────────────────── Remove / Purge ──────────────────────────
         Cmd::Remove { spec } => {
-            let builder = build_recipe(spec, &cli)?;
-            builder.remove()?;
+            spec.into_toolchain(cli.root)?.remove()?;
             println!("removed");
         }
     }
 
     Ok(())
-}
-
-fn build_recipe(spec: &RecipeSpec, cli: &Cli) -> LmcppResult<LmcppToolChain> {
-    LmcppToolChain::builder()
-        .compute_backend(spec.backend)
-        .maybe_cuda_version(spec.cuda_version)
-        .build_install_mode(spec.mode.clone())
-        .maybe_repo_tag(spec.repo_tag.clone())
-        .maybe_override_root(cli.root.clone())?
-        .build_args(spec.build_args.clone())
-        .build()
 }

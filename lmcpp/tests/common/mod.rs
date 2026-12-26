@@ -5,46 +5,30 @@ pub mod endpoints;
 
 use lmcpp::*;
 
-/// Detect at run‑time whether a CUDA‑capable NVIDIA GPU is available.
-/// Returns `true` iff NVML initialises and reports ≥ 1 device.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-pub fn cuda_available() -> bool {
-    nvml_wrapper::Nvml::init()
-        .ok()
-        .and_then(|nvml| nvml.device_count().ok())
-        .map_or(false, |n| n > 0)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-#[allow(dead_code)]
-pub fn cuda_available() -> bool {
-    false
-}
-
-/// Cartesian product of the host's backends with `Build` and `Download`.
-///
-/// *   CPU on Linux/Windows.<br>
-/// *   CUDA only when `cuda_available` is `true` on Linux/Windows.<br>
-/// *   Metal on macOS.
+/// Supported installation modes for the available hardware.
 pub fn runtime_variants() -> Vec<(ComputeBackendConfig, LmcppBuildInstallMode)> {
+    use ComputeBackendConfig::*;
+    use LmcppBuildInstallMode::*;
+
     let mut cases = Vec::new();
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
-        if cuda_available() {
-            cases.push((ComputeBackendConfig::Cuda, LmcppBuildInstallMode::Build));
-            cases.push((ComputeBackendConfig::Cuda, LmcppBuildInstallMode::Download));
+        #[cfg(all(feature = "vulkan", target_arch = "x86_64"))]
+        if Vulkan.to_backend(&Download).is_ok() {
+            cases.push((Vulkan, Download));
         }
-        cases.push((ComputeBackendConfig::Cpu, LmcppBuildInstallMode::Build));
-        cases.push((ComputeBackendConfig::Cpu, LmcppBuildInstallMode::Download));
+        #[cfg(feature = "cuda")]
+        for mode in [Build, Download] {
+            if matches!(Default.to_backend(&mode), Ok(ComputeBackend::Cuda)) {
+                cases.push((Cuda, mode));
+            }
+        }
+        cases.extend([(Cpu, Build), (Cpu, Download)]);
     }
 
     #[cfg(target_os = "macos")]
     {
-        cases.push((ComputeBackendConfig::Default, LmcppBuildInstallMode::Build));
-        cases.push((
-            ComputeBackendConfig::Default,
-            LmcppBuildInstallMode::Download,
-        ));
+        cases.extend([(Default, Build), (Default, Download)]);
     }
 
     cases

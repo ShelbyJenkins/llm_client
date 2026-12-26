@@ -184,7 +184,7 @@ fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
 pub fn kill_pid(pid: u32) -> Result<()> {
     use nix::{
         errno::Errno,
-        sys::signal::{kill, Signal},
+        sys::signal::{Signal, kill},
         unistd::Pid,
     };
     match kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
@@ -206,7 +206,7 @@ pub fn kill_pid(pid: u32) -> Result<()> {
 fn force_kill_pid(pid: u32) -> Result<()> {
     use nix::{
         errno::Errno,
-        sys::signal::{kill, Signal},
+        sys::signal::{Signal, kill},
         unistd::Pid,
     };
     match kill(Pid::from_raw(pid as i32), Signal::SIGKILL) {
@@ -228,7 +228,7 @@ fn force_kill_pid(pid: u32) -> Result<()> {
 pub fn kill_pid(pid: u32) -> Result<()> {
     use windows::Win32::{
         Foundation::{CloseHandle, ERROR_ACCESS_DENIED},
-        System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE},
+        System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
     };
 
     // SAFETY: OpenProcess gives us a handle with termination rights. We close it
@@ -254,7 +254,7 @@ pub fn kill_pid(pid: u32) -> Result<()> {
 pub fn force_kill_pid(pid: u32) -> Result<()> {
     use windows::Win32::{
         Foundation::{CloseHandle, ERROR_ACCESS_DENIED},
-        System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE},
+        System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
     };
 
     // SAFETY: OpenProcess gives us a handle with termination rights. We close it

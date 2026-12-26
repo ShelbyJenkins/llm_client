@@ -5,10 +5,9 @@
 //! cartesian product of runtime variants:
 //!
 //! * **Compute back‑end**  
-//!   * Windows → CPU / CUDA (when available)  
-//!   * Linux   → CPU / CUDA (when present)  
+//!   * Windows and Linux use CPU, plus available CUDA and Vulkan GPUs.
 //!   * macOS   → Metal  
-//! * **Build‑install mode** – `Download` or `Build`
+//! * **Build‑install mode** – `Download` or `Build` (Vulkan is download only)
 //!
 //! For every `(backend, mode)` pair we launch a server and validate it by invoking
 //! the completion, tokenize and detokenize endpoints through `common::endpoints`.
@@ -53,6 +52,17 @@ fn workflow_variants_windows() -> LmcppResult<()> {
             .load()
             .expect(&format!("launch failed in case {case_idx}"));
 
+        #[cfg(all(
+            feature = "vulkan",
+            target_arch = "x86_64",
+            any(windows, target_os = "linux")
+        ))]
+        if backend == ComputeBackendConfig::Vulkan {
+            assert!(
+                server.memory.is_some(),
+                "missing Vulkan model memory report"
+            );
+        }
         common::endpoints::exercise_all(&server)
             .expect(&format!("endpoints failed in case {case_idx}"));
         let pid = pid_from_pidfile(&server.pidfile_path).expect("failed to read pid");

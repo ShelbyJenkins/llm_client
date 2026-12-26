@@ -3,7 +3,7 @@
 //!
 //! ## Fully Managed
 //! - **Automated Toolchain** – Downloads, builds, and manages the `llama.cpp` toolchain with [`LmcppToolChain`].  
-//! - **Supported Platforms** – Linux, macOS, and Windows with CPU, CUDA, and Metal support.  
+//! - **Supported Platforms** – CPU, CUDA and Vulkan on Linux and Windows, and Metal on macOS.
 //! - **Multiple Versions** – Each release tag and backend is cached separately, allowing you to install multiple versions of `llama.cpp`.
 //!
 //! ## Blazing Fast UDS
@@ -45,8 +45,7 @@
 //! }
 //! ```
 //!
-//! ```sh,no_run
-//! # With a local model:
+//! ```sh
 //! cargo run --bin lmcpp-server-cli -- -m /path/to/local/model.gguf
 //! ```
 //!
@@ -99,12 +98,110 @@
 //! and `anthropic_v1_messages_stream()` return the reply piece by piece, as a [`ResponseStream`].
 //!
 //! ---
-//! ## Supported Platforms
-//! | Platform   | CPU | CUDA | Metal | Binary Sources       |
-//! |------------|-----|------|-------|----------------------|
-//! | Linux x64  | ✅ | ✅ | –  | Pre-built + Source |
-//! | macOS ARM  | – | –  | ✅ | Pre-built + Source |
-//! | Windows x64| ✅ | ✅ | –  | Pre-built + Source |
+//! ## Supported platforms
+//!
+//! | Platform | CPU | CUDA | Vulkan | Metal |
+//! |----------|-----|------|--------|-------|
+//! | Linux x64 | Download or build | Download or build | Download | - |
+//! | Windows x64 | Download or build | Download or build | Download | - |
+//! | macOS ARM64 | - | - | - | Download or build |
+//!
+//! ### Cargo features
+//!
+//! macOS always uses Metal. On Windows and Linux, CPU support is unconditional
+//! and the default features enable `cuda` (NVML) and `vulkan` (ash).
+//!
+//! ```sh
+//! cargo build -p lmcpp                                          # CPU + CUDA + Vulkan
+//! cargo build -p lmcpp --no-default-features                    # CPU only
+//! cargo build -p lmcpp --no-default-features --features cuda    # CPU + CUDA
+//! cargo build -p lmcpp --no-default-features --features vulkan  # CPU + Vulkan
+//! ```
+//!
+//! As a dependency, set `default-features = false` and list the GPU features you
+//! want, e.g. `features = ["vulkan"]`. Disabled backends disappear from the Rust
+//! enums and CLI choices. Only CUDA builds expose `CudaVersion` and `--cuda-version`.
+//! An explicit CUDA version requires a managed CUDA download. Omit `cuda_version`
+//! from serialized configurations shared with builds that disable CUDA.
+//!
+//! When upgrading, update exhaustive matches on `ComputeBackendConfig` and
+//! `ComputeBackend` for Vulkan. `ComputeBackend::Metal` and `LmcppToolChain::METAL_ON`
+//! are macOS-only. Use `ComputeBackendConfig::Default` on macOS. Exchange settings
+//! as JSON or TOML because numeric enum indices can differ between builds.
+//!
+//! ### Selecting a backend
+//!
+//! On Windows and Linux, the default tries enabled backends in order of
+//! preference. CUDA comes first, then Vulkan on x64, then CPU. Source builds
+//! skip Vulkan. macOS uses Metal. An explicit backend or CUDA version disables
+//! fallback. Selecting CPU or Vulkan skips NVML.
+//!
+//! If NVIDIA hardware fails CUDA checks, lmcpp warns before trying Vulkan and
+//! reports the CUDA error if Vulkan is unavailable. Download, cache and process
+//! errors stop the operation. Set `CUDA_VISIBLE_DEVICES=-1` to skip CUDA during
+//! automatic selection.
+//!
+//! ```sh
+//! cargo run --bin lmcpp-toolchain-cli -- install --backend vulkan
+//! cargo run --bin lmcpp-server-cli -- --backend vulkan -m /path/to/local/model.gguf
+//! ```
+//!
+//! ```rust,no_run
+//! # fn main() -> lmcpp::LmcppResult<()> {
+//! # #[cfg(all(feature = "vulkan", target_arch = "x86_64", any(windows, target_os = "linux")))]
+//! # {
+//! use lmcpp::*;
+//!
+//! let toolchain = LmcppToolChain::builder()
+//!     .compute_backend(ComputeBackendConfig::Vulkan)
+//!     .build()?;
+//! let server = LmcppServerLauncher::builder()
+//!     .toolchain(toolchain)
+//!     .server_args(ServerArgs::builder().model("/path/to/local/model.gguf")?.build())
+//!     .load()?;
+//! # }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Vulkan requires a prebuilt server, either the official download or a custom
+//! binary. Omit `--mode build` and `--cuda-version`. Compiling lmcpp needs no
+//! Vulkan SDK or driver. At runtime, the loader and GPU driver must support
+//! Vulkan 1.2 or newer. The GPU needs a compute queue and 16-bit storage buffer
+//! access. A software CPU device alone is insufficient. If a GPU is missing,
+//! check the driver and `GGML_VK_VISIBLE_DEVICES`. Each index in that list must
+//! identify a compatible GPU and appear only once.
+//!
+//! `validate` and `remove` do not run the server. Automatic cache selection uses
+//! the hardware preference, which can differ from the backend used after fallback.
+//! To target one cache, specify its backend, tag, mode and CUDA version if applicable.
+//! For source builds, select the backend through `--backend` or `compute_backend`.
+//! The corresponding CMake switches are reserved.
+//!
+//! `install` and startup require `llama-server --list-devices` to report a device
+//! for the selected CUDA or Vulkan backend. [`LmcppToolChain::prepare`] returns
+//! the validated binary and device list for reuse. The launcher pins the main
+//! model to the selected backend for custom binaries. Explicit GPU requests
+//! require a memory report confirming that the GPU holds model weights.
+//! `device("none")` requests CPU only. `gpu_layers(0)` disables weight offload
+//! but can still use GPU compute buffers. Both skip the weight check.
+//!
+//! ### Benchmarks
+//!
+//! Both benchmarks accept `--backend` and, with CUDA enabled, `--cuda-version`.
+//! They report the resolved backend and the devices holding model weights.
+//!
+//! ```sh
+//! cargo bench --bench throughput -- --backend vulkan --device one-gpu /path/to/model.gguf
+//! cargo bench --bench throughput -- --backend cuda --cuda-version 13 /path/to/model.gguf
+//! cargo bench --bench transport -- --backend cpu /path/to/model.gguf
+//! ```
+//!
+//! By default, throughput measures one GPU, all GPUs when several are visible,
+//! and a shorter CPU workload. An explicit backend or CUDA version limits the
+//! run to that backend. Use `--output` to append to a separate Markdown file
+//! instead of `lmcpp/benches/RESULTS.md`. The optional `--mistralrs` comparison
+//! supports CPU, CUDA and Metal.
 //!
 //! ---
 

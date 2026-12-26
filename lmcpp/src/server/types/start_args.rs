@@ -502,8 +502,9 @@ pub struct ServerArgs {
 
     // ────────────────── GPU off-load control ─────────────────────
     /// Specify the device(s) for GPU offloading. Provide a comma-separated list of
-    /// device identifiers (backend-specific, e.g., `"CUDA0"` or `"MTL0"`). Use
-    /// `--list-devices` to see available options. `"none"` means use CPU only.  
+    /// device identifiers (e.g. `"CUDA0"`, `"Vulkan0"` or `"MTL0"`). Use
+    /// `llama-server --list-devices` or [`crate::PreparedServer::devices`] for CUDA
+    /// and Vulkan IDs. `"none"` means use CPU only.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--device")]
     pub device: Option<String>,

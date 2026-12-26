@@ -9,12 +9,14 @@ use bon::Builder;
 
 use crate::{
     LmcppServer,
-    error::LmcppResult,
+    error::{LmcppError, LmcppResult},
     server::{
         handle::{LoadBudget, RequestTimeout, RetryDelay},
         ipc::{ServerClient, uds::UdsClient},
-        toolchain::builder::LmcppToolChain,
-        types::start_args::ServerArgs,
+        toolchain::builder::{
+            ComputeBackend, LmcppBuildInstallStatus, LmcppToolChain, PreparedServer,
+        },
+        types::{DeviceKind, ServerArgs, SplitMode},
     },
 };
 
@@ -83,28 +85,121 @@ impl LmcppServerLauncher {
     /// and block until the model is healthy.  
     /// Returns a fully‑initialised [`LmcppServer`] handle.
     pub fn load(&self) -> LmcppResult<LmcppServer> {
-        let toolchain_result = self.toolchain.run()?;
-        let msg = format!("Toolchain:{}\nResult:{}", self.toolchain, toolchain_result,);
+        let prepared = self.toolchain.prepare()?;
+        let msg = format!(
+            "Toolchain:{}\nResult:{}",
+            self.toolchain,
+            prepared.outcome()
+        );
         println!("{msg}");
         crate::info!(msg);
-        let executable_name = toolchain_result.executable_name.clone();
-
-        let mut server_args = self.server_args.clone();
-        let client = UdsClient::new(
-            &executable_name,
-            server_args.host.as_deref(),
+        prepared.load(
+            self.server_args.clone(),
+            self.load_budget,
+            self.retry_delay,
             self.request_timeout,
+        )
+    }
+}
+
+impl PreparedServer {
+    /// Launch the already selected binary without repeating installation or device discovery.
+    pub fn load(
+        &self,
+        mut server_args: ServerArgs,
+        load_budget: LoadBudget,
+        retry_delay: RetryDelay,
+        request_timeout: RequestTimeout,
+    ) -> LmcppResult<LmcppServer> {
+        let outcome = self.outcome();
+        let backend = outcome.compute_backend;
+        let tensor = matches!(server_args.split_mode, Some(SplitMode::Tensor));
+        let selected = self.select_devices(&mut server_args, tensor)?;
+        let require_gpu =
+            self.explicit && !selected.is_empty() && server_args.gpu_layers != Some(0);
+        let client = UdsClient::new(
+            &outcome.executable_name,
+            server_args.host.as_deref(),
+            request_timeout,
         )?;
         server_args.host = Some(client.host());
 
-        LmcppServer::new(
-            toolchain_result.bin_path().to_path_buf(),
-            toolchain_result.bin_dir().to_path_buf(),
+        let server = LmcppServer::new(
+            outcome.bin_path().to_path_buf(),
+            outcome.bin_dir().to_path_buf(),
             server_args,
-            self.load_budget.clone(),
-            self.retry_delay.clone(),
+            load_budget,
+            retry_delay,
             Box::new(client),
-        )
+        )?;
+
+        let mut weights = server
+            .memory
+            .iter()
+            .flat_map(|m| &m.devices)
+            .filter(|d| matches!(d.kind, DeviceKind::Gpu { .. }) && d.model > 0)
+            .peekable();
+        if require_gpu && weights.peek().is_none() {
+            return Err(LmcppError::ServerLaunch(format!(
+                "Could not confirm model weights on {backend}. Check the server's memory report, selected devices and offload settings."
+            )));
+        }
+        for device in weights {
+            let id = device.name.as_str();
+            // b13368 hides the individual GPU IDs in tensor mode, even on one GPU.
+            let meta = tensor
+                && !selected.is_empty()
+                && (id == "Meta()" || id == format!("Meta({})", selected.join(",")));
+            if backend == ComputeBackend::Cpu
+                || (!self.devices().is_empty() && !selected.contains(&id) && !meta)
+            {
+                return Err(LmcppError::ServerLaunch(format!(
+                    "Unexpected model weights on {id} for {backend} with devices {selected:?}."
+                )));
+            }
+        }
+        Ok(server)
+    }
+
+    fn select_devices(&self, args: &mut ServerArgs, tensor: bool) -> LmcppResult<Vec<&str>> {
+        let backend = self.outcome().compute_backend;
+        // Metal uses the platform default and has no device probe.
+        if backend != ComputeBackend::Cpu && self.devices().is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(ids) = args.device.as_deref() else {
+            let ids: Vec<_> = self.devices().iter().map(|d| d.id.as_str()).collect();
+            // A custom server may have several backends. Pin the prepared one.
+            if self.outcome().status == LmcppBuildInstallStatus::CustomBinPath || tensor {
+                args.device = Some(if ids.is_empty() {
+                    "none".into()
+                } else {
+                    ids.join(",")
+                });
+            }
+            return Ok(ids);
+        };
+        let mut selected = Vec::new();
+        if ids != "none" {
+            for id in ids.split(',') {
+                let Some(device) = self.devices().iter().find(|d| d.id == id) else {
+                    return Err(LmcppError::InvalidConfig {
+                        field: "device",
+                        reason: format!(
+                            "{id:?} is unavailable for {backend}. Check llama-server --list-devices or use none for CPU."
+                        ),
+                    });
+                };
+                if selected.contains(&id) {
+                    return Err(LmcppError::InvalidConfig {
+                        field: "device",
+                        reason: format!("device {id} was selected more than once"),
+                    });
+                }
+                selected.push(device.id.as_str());
+            }
+        }
+        Ok(selected)
     }
 }
 

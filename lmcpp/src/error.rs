@@ -13,7 +13,7 @@ pub enum LmcppError {
 
     #[error("{what} is unavailable on {os}/{arch}: {reason}")]
     BackendUnavailable {
-        /// `"CUDA"` or `"Llama.cpp"`.
+        /// `"CUDA"`, `"Vulkan"` or `"Llama.cpp"`.
         what: &'static str,
         /// `std::env::consts::OS`
         os: &'static str,

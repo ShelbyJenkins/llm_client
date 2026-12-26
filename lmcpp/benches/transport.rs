@@ -2,6 +2,7 @@
 //!
 //! ```sh
 //! cargo bench --bench transport -- /full/path/to/model.gguf
+//! cargo bench --bench transport -- --backend vulkan /full/path/to/model.gguf
 //! ```
 //!
 //! A tiny model shows the most. The second lmcpp column is a control: a difference that isn't
@@ -25,6 +26,8 @@ mod common;
 
 #[derive(Parser)]
 struct Cli {
+    #[command(flatten)]
+    selection: BackendArgs,
     /// A GGUF file
     model: PathBuf,
     /// Added by `cargo bench`
@@ -292,21 +295,25 @@ impl Comparison {
                 .iter()
                 .filter_map(|round| round[column].map(time))
                 .collect();
+            let failed = self.0.len() - times.len();
+            if times.is_empty() {
+                return format!("{failed} failed");
+            }
             let differences: Vec<_> = self
                 .0
                 .iter()
                 .filter_map(|round| Some(time(round[column]?) - time(round[0]?)))
                 .collect();
-            let failed = self.0.len() - times.len();
-            if differences.is_empty() {
-                return format!("{failed} failed");
-            }
+            let difference = if differences.is_empty() {
+                "n/a".to_owned()
+            } else {
+                format!("{:+.1}", Samples::new(differences).percentile(50.0))
+            };
             let times = Samples::new(times);
             let mut cell = format!(
-                "{:.1} / {:.1} / {:+.1}",
+                "{:.1} / {:.1} / {difference}",
                 times.percentile(50.0),
                 times.percentile(95.0),
-                Samples::new(differences).percentile(50.0)
             );
             if failed > 0 {
                 cell += &format!(", {failed} failed");
@@ -338,13 +345,14 @@ impl Samples {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     ensure!(!cfg!(debug_assertions), "Use `cargo bench`");
-    let machine = Machine::detect()?;
-    let address = Machine::free_address()?;
     let args = ServerArgs::builder()
         .model(cli.model.clone())?
         .ctx_size(4096)
         .cache_ram(0)
-        .no_cache_prompt(true)
+        .no_cache_prompt(true);
+    let machine = Machine::detect(&cli.selection)?;
+    let address = Machine::free_address()?;
+    let args = args
         .http(
             HttpAccess::builder()
                 .port(address.port().try_into()?)
@@ -352,7 +360,18 @@ fn main() -> anyhow::Result<()> {
         )
         .verbosity(1)
         .build();
-    let server = LmcppServerLauncher::builder().server_args(args).load()?;
+    let server = machine.server.load(
+        args,
+        LoadBudget::default(),
+        RetryDelay::default(),
+        RequestTimeout::default(),
+    )?;
+    let used = machine.used_gpus(&server)?;
+    ensure!(
+        machine.devices().is_empty() || !used.is_empty(),
+        "no model weights on {}",
+        machine.backend()
+    );
     let mut raw_http = RawHttp {
         server: address,
         connection: None,
@@ -365,7 +384,10 @@ fn main() -> anyhow::Result<()> {
         &mut server.client.as_ref(),
     ];
 
-    println!("\n{}", machine.description);
+    println!("\n{}, {}", machine.description, machine.backend());
+    for gpu in used {
+        println!("{}", Machine::describe(gpu));
+    }
     println!(
         "{}, {} bytes, lmcpp {}, llama.cpp {}\n",
         server.model_name,
@@ -375,18 +397,20 @@ fn main() -> anyhow::Result<()> {
     );
     println!("µs as median / 95th percentile / median difference to lmcpp in the same round:\n");
     println!("{}", Comparison::COLUMNS);
+    let mut failed = false;
     for request in &Request::all() {
         let name = request.name;
-        if request.is_streamed() {
-            let comparison = Comparison::run(transports, request, Duration::ZERO);
-            comparison.print_row(&format!("{name}, until the first piece"), |t| t.first_piece);
-            comparison.print_row(&format!("{name}, per token"), Timing::per_token);
-            continue;
-        }
         for (pause, pause_name) in [(0, "no pause"), (10, "10 ms pause")] {
             let comparison = Comparison::run(transports, request, Duration::from_millis(pause));
+            failed |= comparison.0.iter().flatten().any(Option::is_none);
+            if request.is_streamed() {
+                comparison.print_row(&format!("{name}, until the first piece"), |t| t.first_piece);
+                comparison.print_row(&format!("{name}, per token"), Timing::per_token);
+                break;
+            }
             comparison.print_row(&format!("{name}, {pause_name}"), |t| t.last_piece);
         }
     }
+    ensure!(!failed, "one or more measured transport calls failed");
     Ok(())
 }

@@ -1,6 +1,6 @@
 [workspace]
 members=["lmcpp"]
-resolver="2"
+resolver="3"
 
 [workspace.package]
 authors=["Shelby Jenkins"]

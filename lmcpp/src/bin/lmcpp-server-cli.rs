@@ -10,7 +10,7 @@
 //! ## Typical usage
 //! ```text
 //! # Start a local model
-//! $ lmcpp-server-cli -m ./google_gemma-3-1b-it-qat-Q4_K_M.gguf
+//! $ lmcpp-server-cli --backend vulkan -m ./google_gemma-3-1b-it-qat-Q4_K_M.gguf
 //!
 //! # Maintenance helpers
 //! $ lmcpp-server-cli pids      # list running servers
@@ -89,13 +89,7 @@ fn main() -> LmcppResult<()> {
         None => { /* fall through to normal launch path */ }
     }
 
-    let toolchain = LmcppToolChain::builder()
-        .compute_backend(cli.recipe.backend)
-        .maybe_cuda_version(cli.recipe.cuda_version)
-        .maybe_repo_tag(cli.recipe.repo_tag)
-        .build_install_mode(cli.recipe.mode)
-        .build_args(cli.recipe.build_args)
-        .build()?;
+    let toolchain = cli.recipe.into_toolchain(None)?;
 
     let model_path = cli
         .local_model_path

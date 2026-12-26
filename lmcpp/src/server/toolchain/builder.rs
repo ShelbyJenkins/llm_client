@@ -12,30 +12,28 @@
 //! | Type | Purpose |
 //! |------|---------|
 //! | [`LmcppToolChain`]          | The *fluent builder* capturing every input (repo-tag, backend, build flags, …). |
-//! | [`ComputeBackendConfig`]   | Caller’s *intent* – “CUDA with an NVIDIA GPU, CPU otherwise”. |
+//! | [`ComputeBackendConfig`]   | Automatic selection or a specific backend. |
 //! | [`ComputeBackend`]         | The *resolved* backend chosen after runtime inspection. |
 //! | [`LmcppBuildInstallMode`]   | Strategy: download a ready-made server, or build one. |
 //! | [`LmcppToolchainOutcome`]   | Rich, serialisable summary: status, duration, paths. |
 //!
-//! The configuration types derive **`Serialize`/`Deserialize`** so the
-//! chosen configuration can be stored (e.g. `~/.config/myapp.toml`) or shipped
-//! over IPC unchanged.
+//! Use a named format such as JSON or TOML to share settings across builds.
+//! The available backend variants and their numeric indices depend on the
+//! target and Cargo features.
 //!
 //! # Typical lifecycle
 //!
-//! ```rust,ignore
-//! fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // 1. Describe what we want
-//!     let outcome = LmcppToolChain::builder()                // defaults are sane
-//!         .repo_tag("b13368")                               // pick a ggml-org tag
-//!         .compute_backend(ComputeBackendConfig::Default)
-//!         .build()?
-//!         .run()?;                                          // 2. Execute
+//! ```rust,no_run
+//! use lmcpp::*;
 //!
-//!     // 3. Use the server
-//!     std::process::Command::new(outcome.bin_path()).spawn()?;
-//!     Ok(())
+//! # fn main() -> LmcppResult<()> {
+//! let prepared = LmcppToolChain::default().prepare()?;
+//! println!("{}", prepared.outcome().compute_backend);
+//! for device in prepared.devices() {
+//!     println!("{} {}", device.id, device.description);
 //! }
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # Concurrency & safety
@@ -68,9 +66,9 @@
 //! The crate ships with a tiny companion binary,
 //!
 //! ```text
-//! $ lmcpp-toolchain-cli install --backend cuda --repo-tag b13368
-//! $ lmcpp-toolchain-cli validate --backend default
-//! $ lmcpp-toolchain-cli remove   --backend default
+//! $ lmcpp-toolchain-cli install  --backend vulkan --repo-tag b13368
+//! $ lmcpp-toolchain-cli validate --backend vulkan --repo-tag b13368
+//! $ lmcpp-toolchain-cli remove   --backend vulkan --repo-tag b13368
 //! ```
 //!
 //! ensuring the same functionality is available from the shell.
@@ -111,16 +109,18 @@ pub const LMCPP_SERVER_EXECUTABLE: &str = "llama-server.exe";
 ///
 /// 1.  Call [`LmcppToolChain::builder`] or rely on [`Default`].  
 /// 2.  Chain any number of setters (`repo_tag`, `compute_backend`, `build_arg`, …).  
-/// 3.  `build` it and finish with **one** of  
-///    * [`run`](Self::run)      – build/install and *ensure* the binary exists;  
-///    * [`validate`](Self::validate) – check fingerprint only (no side effects);  
-///    * [`remove`](Self::remove)    – purge the cached files.
+/// 3.  Call `build`, then choose an operation.
+///     * [`prepare`](Self::prepare) selects a binary and devices for model launches.
+///     * [`run`](Self::run) performs the same checks and returns the installation details.
+///     * [`validate`](Self::validate) checks a cache entry or custom path without launching it.
+///     * [`remove`](Self::remove) deletes a managed cache entry.
 #[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 #[builder(derive(Debug, Clone), finish_fn(vis = "", name = build_internal))]
 pub struct LmcppToolChain {
     /// Additional `-D…` CMake flags to inject verbatim during **source builds**.
     /// Internal scratch space – unique & sorted by definition.
     #[builder(field)]
+    #[serde(default)]
     build_args: ArgSet,
 
     /// A custom path to the binary. In this case, the path is validated and returned.
@@ -140,15 +140,20 @@ pub struct LmcppToolChain {
 
     /// Desired compute-backend *policy*.  See [`ComputeBackendConfig`] for
     /// platform-specific semantics and fall-back rules.
-    /// *Note:* a Mac always uses Metal.  An NVIDIA GPU that doesn't work is an error.
     #[builder(default, name = compute_backend)]
     pub compute_cfg: ComputeBackendConfig,
 
     /// Selects a ready-made CUDA server. Defaults to 12, or 13 for RTX 50 on Windows.
-    /// Missing runtime libraries come from the same release. Source builds use the installed nvcc.
-    /// Has no effect on a Mac.
+    /// Missing runtime libraries come from the same release. Omit for custom and source builds.
+    #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cuda_version: Option<CudaVersion>,
+
+    // Accept an absent or null version, but never discard a requested CUDA release.
+    #[cfg(not(all(feature = "cuda", any(windows, target_os = "linux"))))]
+    #[builder(skip)]
+    #[serde(default, skip_serializing, rename = "cuda_version")]
+    _disabled_cuda_version: (),
 
     /// Build / install strategy.  See [`LmcppBuildInstallMode`].
     #[builder(default, setters(vis = "", name = mode_internal))]
@@ -156,6 +161,7 @@ pub struct LmcppToolChain {
 
     /// Toggle the *llguidance* structured-output helper.
     #[builder(with = || true, default = false)]
+    #[serde(default)]
     pub llguidance_enabled: bool,
 }
 
@@ -179,56 +185,217 @@ impl LmcppToolChain {
     /// Don't download the web page of the server.
     pub const WEB_UI_OFF: &str = "-DLLAMA_USE_PREBUILT_UI=OFF";
 
+    const DEFAULT_BUILD_ARGS: [&'static str; 3] =
+        [Self::OPENSSL_OFF, Self::RPC_OFF, Self::WEB_UI_OFF];
+
     /// Optional helper for llama-llguidance structured-output; keep off by default.
     pub const LLGUIDANCE_ON: &str = "-DLLAMA_LLGUIDANCE=ON";
 
+    #[cfg(target_os = "macos")]
     pub const METAL_ON: &str = "-DGGML_METAL=ON";
+    #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     pub const CUDA_ARG: &str = "-DGGML_CUDA=ON";
+
     /// Build *or* install (depending on [`self.mode`](LmcppToolChain::mode)) and
     /// return a rich [`LmcppToolchainOutcome`] with timing, status and
     /// binary path.  Waits while another process or thread installs the same
     /// version, and fails if that used other settings.
     pub fn run(&self) -> LmcppResult<LmcppToolchainOutcome> {
-        if let Some(custom_bin_path) = &self.custom_bin_path {
-            let outcome = self.validate_custom_bin_path(custom_bin_path)?;
-            if outcome.compute_backend == ComputeBackend::Cuda {
-                ServerBackend::check_cuda(outcome.bin_path())?;
-            }
-            return Ok(outcome);
-        }
-        self.recipe(IfMissing::Create)?.run()
+        Ok(self.prepare()?.outcome)
+    }
+
+    /// Keep the validated binary and its device list for one or more model launches.
+    pub fn prepare(&self) -> LmcppResult<PreparedServer> {
+        let mut custom_devices = None;
+        self.with_runtime(|backend| {
+            let (outcome, devices) = if let Some(path) = &self.custom_bin_path {
+                let outcome = Self::validate_custom_bin_path(path, backend)?;
+                let devices = backend.check_listing(outcome.bin_path(), &mut custom_devices)?;
+                (outcome, devices)
+            } else {
+                self.recipe(backend, IfMissing::Create)?.run()?
+            };
+            Ok(PreparedServer {
+                outcome,
+                devices,
+                explicit: self.backend_policy() != ComputeBackendConfig::Default,
+                #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+                cuda_version: match backend {
+                    ServerBackend::DownloadCuda(version) => Some(version),
+                    _ => None,
+                },
+            })
+        })
     }
 
     /// Validate that a cached build exists *and* its fingerprint matches the
     /// current configuration.  Leaves the file-system untouched.
     pub fn validate(&self) -> LmcppResult<LmcppToolchainOutcome> {
+        let backend = self.cache_backend()?;
         if let Some(custom_bin_path) = &self.custom_bin_path {
-            return self.validate_custom_bin_path(custom_bin_path);
+            return Self::validate_custom_bin_path(custom_bin_path, backend);
         }
-        self.recipe(IfMissing::Fail)?.validate()
+        self.recipe(backend, IfMissing::Fail)?.validate()
     }
 
     /// Remove all cached artefacts for the selected `repo_tag` × backend
     /// combination.  Fails while another process or thread holds its lock.
     pub fn remove(self) -> LmcppResult<()> {
-        self.recipe(IfMissing::Create)?.remove()
+        if self.custom_bin_path.is_some() {
+            return Err(LmcppError::InvalidConfig {
+                field: "custom_bin_path",
+                reason: "custom binaries are outside the managed cache".into(),
+            });
+        }
+        self.recipe(self.cache_backend()?, IfMissing::Create)?
+            .remove()
     }
 
-    fn recipe(&self, if_missing: IfMissing) -> LmcppResult<LmcppRecipe> {
-        let backend = ServerBackend::resolve(self.compute_cfg, Some(self.mode), self.cuda_version)?;
+    // A pinned release requires CUDA even when the backend flag was omitted.
+    pub(in crate::server) fn backend_policy(&self) -> ComputeBackendConfig {
+        #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+        if self.cuda_version.is_some() {
+            return ComputeBackendConfig::Cuda;
+        }
+        self.compute_cfg
+    }
+
+    fn with_runtime<T>(
+        &self,
+        mut try_backend: impl FnMut(ServerBackend) -> LmcppResult<T>,
+    ) -> LmcppResult<T> {
+        self.validate_config()?;
+        // Automatic selection checks Vulkan only after CUDA.
+        #[cfg(all(
+            feature = "vulkan",
+            target_arch = "x86_64",
+            any(windows, target_os = "linux")
+        ))]
+        if self.compute_cfg == ComputeBackendConfig::Vulkan {
+            ServerBackend::check_vulkan()?;
+        }
+        ServerBackend::select(self, |backend| {
+            // A source build can share the cache key with a download.
+            if self.mode == LmcppBuildInstallMode::Download && self.custom_bin_path.is_none() {
+                backend.archive()?;
+            }
+            try_backend(backend)
+        })
+    }
+
+    fn cache_backend(&self) -> LmcppResult<ServerBackend> {
+        self.validate_config()?;
+        #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+        if self.backend_policy() == ComputeBackendConfig::Cuda {
+            if let Some(version) = self.cuda_version {
+                return Ok(ServerBackend::DownloadCuda(version));
+            }
+            if self.mode == LmcppBuildInstallMode::Build || self.custom_bin_path.is_some() {
+                return Ok(ServerBackend::LocalCuda);
+            }
+        }
+        ServerBackend::select(self, Ok)
+    }
+
+    fn validate_config(&self) -> LmcppResult<()> {
+        if self.repo_tag.is_empty() {
+            return Err(LmcppError::InvalidConfig {
+                field: "repo_tag",
+                reason: "cannot be empty".into(),
+            });
+        }
+        #[cfg(all(
+            feature = "vulkan",
+            target_arch = "x86_64",
+            any(windows, target_os = "linux")
+        ))]
+        if self.compute_cfg == ComputeBackendConfig::Vulkan
+            && self.mode == LmcppBuildInstallMode::Build
+        {
+            return Err(LmcppError::InvalidConfig {
+                field: "mode",
+                reason: "Vulkan is prebuilt only. Use download mode or supply a custom binary."
+                    .into(),
+            });
+        }
+        #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+        if self.cuda_version.is_some()
+            && (self.mode != LmcppBuildInstallMode::Download
+                || self.custom_bin_path.is_some()
+                || !matches!(
+                    self.compute_cfg,
+                    ComputeBackendConfig::Default | ComputeBackendConfig::Cuda
+                ))
+        {
+            return Err(LmcppError::InvalidConfig {
+                field: "cuda_version",
+                reason: "only managed CUDA downloads support --cuda-version. Omit it or select a CUDA download.".into(),
+            });
+        }
+        for arg in self.build_args.iter() {
+            let arg = arg.trim();
+            if arg.is_empty() {
+                return Err(LmcppError::InvalidConfig {
+                    field: "build args",
+                    reason: "individual arguments cannot be empty".into(),
+                });
+            }
+            // ArgSet sorts flags, so a separate -D or -U may be anywhere in the set.
+            let key = arg.split_once([':', '=']).map_or(arg, |(name, _)| name);
+            let key = key
+                .strip_prefix("-D")
+                .or_else(|| key.strip_prefix("-U"))
+                .unwrap_or(key)
+                .trim();
+            if matches!(key, "GGML_CPU" | "GGML_CUDA" | "GGML_METAL" | "GGML_VULKAN") {
+                return Err(LmcppError::InvalidConfig {
+                    field: "build args",
+                    reason: format!("lmcpp controls {key}. Select the compute backend instead."),
+                });
+            }
+        }
+        // Serialized download configurations can include the automatic CMake flags.
+        if self.mode == LmcppBuildInstallMode::Download
+            && (self.llguidance_enabled
+                || self
+                    .build_args
+                    .iter()
+                    .any(|arg| !Self::DEFAULT_BUILD_ARGS.contains(&arg.as_str())))
+        {
+            return Err(LmcppError::InvalidConfig {
+                field: "build args",
+                reason: "omit CMake flags and llguidance for prebuilt servers".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn source_args(&self) -> ArgSet {
+        let mut args = self.build_args.clone();
+        args.extend(Self::DEFAULT_BUILD_ARGS.map(String::from));
+        // Older serialized configurations also stored this switch in build_args.
+        if self.llguidance_enabled {
+            args.insert(Self::LLGUIDANCE_ON.into());
+        } else {
+            args.remove(Self::LLGUIDANCE_ON);
+        }
+        args
+    }
+
+    fn recipe(&self, backend: ServerBackend, if_missing: IfMissing) -> LmcppResult<LmcppRecipe> {
         LmcppRecipe::new(
             &self.override_root,
             &self.repo_tag,
             backend,
             &self.mode,
-            &self.build_args,
+            self.source_args(),
             if_missing,
         )
     }
 
     fn validate_custom_bin_path(
-        &self,
-        custom_bin_path: &std::path::Path,
+        custom_bin_path: &Path,
+        backend: ServerBackend,
     ) -> LmcppResult<LmcppToolchainOutcome> {
         let t0 = std::time::Instant::now();
 
@@ -243,15 +410,12 @@ impl LmcppToolChain {
             })?
             .to_string();
 
-        let compute_backend =
-            ServerBackend::resolve(self.compute_cfg, None, None)?.compute_backend();
-
         Ok(LmcppToolchainOutcome {
             duration: t0.elapsed(),
             bin_path,
             status: LmcppBuildInstallStatus::CustomBinPath,
             repo_tag: "custom_bin_path".to_string(),
-            compute_backend,
+            compute_backend: backend.compute_backend(),
             executable_name,
         })
     }
@@ -260,7 +424,7 @@ impl LmcppToolChain {
 use lmcpp_tool_chain_builder::{IsUnset, SetMode, State};
 
 impl<S: State> LmcppToolChainBuilder<S> {
-    /// Push a single `-D…` CMake flag.  Duplicate flags are ignored.
+    /// Push a single `-D…` CMake flag. Backend switches are reserved for `compute_backend`.
     pub fn build_arg(mut self, arg: impl Into<String>) -> Self {
         self.build_args.insert(arg.into());
         self
@@ -308,42 +472,15 @@ impl<S: State> LmcppToolChainBuilder<S> {
 
 impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
     pub fn build(self) -> LmcppResult<LmcppToolChain> {
-        // Delegate to `build_internal()` to get the instance of user.
         let mut chain = self.build_internal();
-        if chain.repo_tag.is_empty() {
-            return Err(LmcppError::InvalidConfig {
-                field: "repo_tag",
-                reason: "cannot be empty".into(),
-            });
-        }
-
-        if chain.mode == LmcppBuildInstallMode::Download
-            && (!chain.build_args.is_empty() || chain.llguidance_enabled)
-        {
+        if chain.mode == LmcppBuildInstallMode::Download && !chain.build_args.is_empty() {
             return Err(LmcppError::InvalidConfig {
                 field: "build args",
-                reason:
-                    "a ready-made server can't use them or llguidance, so set the mode to Build"
-                        .into(),
+                reason: "omit CMake flags for prebuilt servers".into(),
             });
         }
-
-        chain.build_args.insert(LmcppToolChain::OPENSSL_OFF.into());
-        chain.build_args.insert(LmcppToolChain::RPC_OFF.into());
-        chain.build_args.insert(LmcppToolChain::WEB_UI_OFF.into());
-        if chain.llguidance_enabled {
-            chain
-                .build_args
-                .insert(LmcppToolChain::LLGUIDANCE_ON.into());
-        }
-
-        if chain.build_args.iter().any(|s| s.is_empty()) {
-            return Err(LmcppError::InvalidConfig {
-                field: "build args",
-                reason: "individual arguments cannot be empty".into(),
-            });
-        }
-
+        chain.llguidance_enabled |= chain.build_args.remove(LmcppToolChain::LLGUIDANCE_ON);
+        chain.validate_config()?;
         Ok(chain)
     }
 }
@@ -355,16 +492,19 @@ impl std::fmt::Display for LmcppToolChain {
         let mut indented = indenter::indented(f).with_str("   ");
         writeln!(indented, "Repo tag: {}", self.repo_tag)?;
         writeln!(indented, "Compute backend: {:?}", self.compute_cfg)?;
+        #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
         if let Some(cuda) = self.cuda_version {
             writeln!(indented, "CUDA download version: {cuda}")?;
         }
         writeln!(indented, "Mode: {:?}", self.mode)?;
-        writeln!(indented, "Build args: {:?}", self.build_args)?;
+        if self.mode == LmcppBuildInstallMode::Build {
+            writeln!(indented, "Build args: {:?}", self.source_args())?;
+        }
         Ok(())
     }
 }
 
-#[derive(Default, Serialize, Deserialize, Debug, Clone)]
+#[derive(Default, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct ArgSet(std::collections::BTreeSet<String>);
 
@@ -387,11 +527,7 @@ pub enum LmcppBuildInstallMode {
     /// Compile *from source* – fails if the host has no C/C++ tool-chain.
     Build,
 
-    /// Download the server and any missing libraries for the selected backend.
-    ///
-    /// Fails if there is no *pre-built* server for the current platform and
-    /// backend. The libraries are NVIDIA's, for a CUDA server on a machine
-    /// without CUDA.
+    /// Download a prebuilt server for the selected platform and backend.
     Download,
 }
 
@@ -422,6 +558,40 @@ impl Default for LmcppBuildInstallStatus {
     fn default() -> Self {
         LmcppBuildInstallStatus::NotBuiltOrInstalled
     }
+}
+
+/// A snapshot of a successful toolchain run. Keep the installation in place while using it.
+#[derive(Debug)]
+pub struct PreparedServer {
+    outcome: LmcppToolchainOutcome,
+    devices: Vec<ServerDevice>,
+    pub(in crate::server) explicit: bool,
+    #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+    cuda_version: Option<CudaVersion>,
+}
+
+impl PreparedServer {
+    pub fn outcome(&self) -> &LmcppToolchainOutcome {
+        &self.outcome
+    }
+
+    /// CUDA or Vulkan devices in server order. CPU and Metal skip this probe.
+    pub fn devices(&self) -> &[ServerDevice] {
+        &self.devices
+    }
+
+    /// The release selected for a managed CUDA download, including automatic selection.
+    #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+    pub fn cuda_version(&self) -> Option<CudaVersion> {
+        self.cuda_version
+    }
+}
+
+#[derive(Debug)]
+pub struct ServerDevice {
+    /// The identifier accepted by `--device`, such as `Vulkan0`.
+    pub id: String,
+    pub description: String,
 }
 
 /// Human-readable summary object returned by [`LmcppToolChain::run`] and
@@ -469,6 +639,7 @@ impl std::fmt::Display for LmcppToolchainOutcome {
 }
 
 /// Major version of the CUDA runtime used by a downloaded server.
+#[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum CudaVersion {
     #[serde(rename = "12")]
@@ -479,6 +650,7 @@ pub enum CudaVersion {
     V13,
 }
 
+#[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
 impl std::fmt::Display for CudaVersion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -490,36 +662,63 @@ impl std::fmt::Display for CudaVersion {
 
 /// Desired compute backend as expressed by the *caller*.
 ///
-/// There is only something to choose on Windows and Linux: a Mac always uses Metal.
-///
-/// An NVIDIA GPU that is present but can't be used is an error for `Default`
-/// and `Cuda`, never a reason to use the CPU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+/// An explicit backend or CUDA version disables automatic fallback.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum ComputeBackendConfig {
-    /// Use Metal on macOS, CUDA with an NVIDIA GPU, otherwise the CPU.
+    #[default]
+    #[cfg_attr(target_os = "macos", doc = "Use Metal.")]
+    #[cfg_attr(
+        all(feature = "cuda", any(windows, target_os = "linux")),
+        doc = "Prefer CUDA."
+    )]
+    #[cfg_attr(
+        all(
+            feature = "vulkan",
+            target_arch = "x86_64",
+            any(windows, target_os = "linux")
+        ),
+        doc = "Try Vulkan before CPU for prebuilt servers."
+    )]
+    #[cfg_attr(
+        all(
+            not(feature = "cuda"),
+            not(all(feature = "vulkan", target_arch = "x86_64")),
+            any(windows, target_os = "linux")
+        ),
+        doc = "Use CPU."
+    )]
     Default,
     /// Force a pure CPU server.
     #[cfg(any(windows, target_os = "linux"))]
     Cpu,
     /// Require CUDA – error out if no NVIDIA GPU is found.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     Cuda,
+    /// Require a Vulkan GPU and driver. Prebuilt or custom servers only.
+    #[cfg(all(
+        feature = "vulkan",
+        target_arch = "x86_64",
+        any(windows, target_os = "linux")
+    ))]
+    Vulkan,
 }
 
 impl ComputeBackendConfig {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     pub fn validate_cuda(mode: &LmcppBuildInstallMode) -> LmcppResult<ComputeBackend> {
         Self::Cuda.to_backend(mode)
     }
 
+    /// Check hardware and platform support without running a server.
+    /// [`LmcppToolChain::prepare`] also checks the server's device list, so automatic
+    /// selection can resolve to a different backend there.
     pub fn to_backend(self, mode: &LmcppBuildInstallMode) -> LmcppResult<ComputeBackend> {
-        ServerBackend::resolve(self, Some(*mode), None).map(ServerBackend::compute_backend)
-    }
-}
-
-impl Default for ComputeBackendConfig {
-    fn default() -> Self {
-        ComputeBackendConfig::Default
+        LmcppToolChain {
+            compute_cfg: self,
+            mode: *mode,
+            ..LmcppToolChain::default()
+        }
+        .with_runtime(|backend| Ok(backend.compute_backend()))
     }
 }
 
@@ -527,16 +726,32 @@ impl Default for ComputeBackendConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ComputeBackend {
     Cpu,
+    #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     Cuda,
+    #[cfg(target_os = "macos")]
     Metal,
+    #[cfg(all(
+        feature = "vulkan",
+        target_arch = "x86_64",
+        any(windows, target_os = "linux")
+    ))]
+    Vulkan,
 }
 
 impl std::fmt::Display for ComputeBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ComputeBackend::Cpu => write!(f, "CPU"),
+            #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
             ComputeBackend::Cuda => write!(f, "CUDA"),
+            #[cfg(target_os = "macos")]
             ComputeBackend::Metal => write!(f, "Metal"),
+            #[cfg(all(
+                feature = "vulkan",
+                target_arch = "x86_64",
+                any(windows, target_os = "linux")
+            ))]
+            ComputeBackend::Vulkan => write!(f, "Vulkan"),
         }
     }
 }
@@ -560,7 +775,7 @@ mod tests {
             .build()
             .expect("builder must succeed");
 
-        let actual: Vec<_> = chain.build_args.iter().cloned().collect();
+        let actual: Vec<_> = chain.source_args().iter().cloned().collect();
         let expected = vec![
             "-DGGML_RPC=OFF".to_string(),
             "-DLLAMA_OPENSSL=OFF".to_string(),
@@ -590,6 +805,31 @@ mod tests {
                 LmcppToolChain::builder()
                     .build_arg("")
                     .build_from_source()
+                    .build(),
+            ),
+            #[cfg(all(
+                feature = "vulkan",
+                target_arch = "x86_64",
+                any(windows, target_os = "linux")
+            ))]
+            (
+                "Vulkan source build",
+                LmcppToolChain::builder()
+                    .compute_backend(ComputeBackendConfig::Vulkan)
+                    .build_from_source()
+                    .build(),
+            ),
+            #[cfg(all(
+                feature = "cuda",
+                feature = "vulkan",
+                target_arch = "x86_64",
+                any(windows, target_os = "linux")
+            ))]
+            (
+                "CUDA version for Vulkan",
+                LmcppToolChain::builder()
+                    .compute_backend(ComputeBackendConfig::Vulkan)
+                    .cuda_version(CudaVersion::V12)
                     .build(),
             ),
         ];
@@ -630,7 +870,7 @@ mod tests {
         ];
 
         for s in scenarios {
-            let flags = &s.chain.build_args;
+            let flags = s.chain.source_args();
             assert!(
                 flags.contains(LmcppToolChain::OPENSSL_OFF),
                 "{}: OPENSSL_OFF missing",
@@ -677,8 +917,16 @@ mod tests {
     #[test]
     fn compute_backend_display_strings() {
         assert_eq!(ComputeBackend::Cpu.to_string(), "CPU");
+        #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
         assert_eq!(ComputeBackend::Cuda.to_string(), "CUDA");
+        #[cfg(target_os = "macos")]
         assert_eq!(ComputeBackend::Metal.to_string(), "Metal");
+        #[cfg(all(
+            feature = "vulkan",
+            target_arch = "x86_64",
+            any(windows, target_os = "linux")
+        ))]
+        assert_eq!(ComputeBackend::Vulkan.to_string(), "Vulkan");
     }
 
     #[cfg(any(windows, target_os = "linux"))]
