@@ -92,7 +92,16 @@ impl Machine {
             machine.push_str(", ");
             machine.push_str(&self.metal);
         }
-        for gpu in self.server.devices() {
+        // A CPU-only run still identifies the same machine as a default run.
+        let inventory = if self.server.outcome().compute_backend == ComputeBackend::Cpu {
+            LmcppToolChain::default()
+                .prepare()
+                .inspect_err(|e| eprintln!("Could not identify GPUs for the machine column: {e}"))
+                .ok()
+        } else {
+            None
+        };
+        for gpu in inventory.as_ref().unwrap_or(&self.server).devices() {
             // b13368 lists "name (total MiB, available MiB free)".
             let (name, memory) = gpu
                 .description
