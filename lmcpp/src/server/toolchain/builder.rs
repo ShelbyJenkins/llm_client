@@ -377,8 +377,6 @@ impl LmcppToolChain {
         // Older serialized configurations also stored this switch in build_args.
         if self.llguidance_enabled {
             args.insert(Self::LLGUIDANCE_ON.into());
-        } else {
-            args.remove(Self::LLGUIDANCE_ON);
         }
         args
     }
