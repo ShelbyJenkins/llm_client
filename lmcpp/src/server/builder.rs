@@ -175,8 +175,9 @@ impl PreparedServer {
         let backend = self.outcome().compute_backend;
         let Some(ids) = args.device.as_deref() else {
             let ids: Vec<_> = self.devices().iter().map(|d| d.id.as_str()).collect();
-            // A custom server may have several backends. Pin the prepared one.
-            if self.outcome().status == LmcppBuildInstallStatus::CustomBinPath || tensor {
+            // Pin the prepared backend if a custom server may have others. Don't do it otherwise:
+            // llama.cpp only leaves out integrated GPUs if no device is given.
+            if self.pin_devices || tensor {
                 args.device = Some(if ids.is_empty() {
                     "none".into()
                 } else {

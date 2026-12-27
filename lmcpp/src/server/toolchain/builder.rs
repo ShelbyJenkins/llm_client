@@ -208,17 +208,20 @@ impl LmcppToolChain {
     pub fn prepare(&self) -> LmcppResult<PreparedServer> {
         let mut custom_devices = None;
         self.with_runtime(|backend| {
-            let (outcome, devices) = if let Some(path) = &self.custom_bin_path {
+            let (outcome, devices, pin_devices) = if let Some(path) = &self.custom_bin_path {
                 let outcome = Self::validate_custom_bin_path(path, backend)?;
-                let devices = backend.check_listing(outcome.bin_path(), &mut custom_devices)?;
-                (outcome, devices)
+                let (devices, others) =
+                    backend.check_listing(outcome.bin_path(), &mut custom_devices)?;
+                (outcome, devices, others)
             } else {
-                self.recipe(backend, IfMissing::Create)?.run()?
+                let (outcome, devices) = self.recipe(backend, IfMissing::Create)?.run()?;
+                (outcome, devices, false)
             };
             Ok(PreparedServer {
                 outcome,
                 devices,
                 explicit: self.backend_policy() != ComputeBackendConfig::Default,
+                pin_devices,
                 #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
                 cuda_version: match backend {
                     ServerBackend::DownloadCuda(version) => Some(version),
@@ -567,6 +570,7 @@ pub struct PreparedServer {
     outcome: LmcppToolchainOutcome,
     devices: Vec<ServerDevice>,
     pub(in crate::server) explicit: bool,
+    pub(in crate::server) pin_devices: bool,
     #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     cuda_version: Option<CudaVersion>,
 }

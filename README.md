@@ -193,10 +193,11 @@ The corresponding CMake switches are reserved.
 `install` and startup require `llama-server --list-devices` to report a device
 for the selected CUDA or Vulkan backend. [`LmcppToolChain::prepare`] returns
 the validated binary and device list for reuse. For a custom binary, the
-launcher pins the selected CUDA or Vulkan devices or enforces explicit CPU.
-If automatic selection reaches CPU, the custom server handles device
-selection and receives your device arguments unchanged. Explicit GPU requests
-require a memory report confirming that the GPU holds model weights.
+launcher enforces explicit CPU and pins the selected CUDA or Vulkan devices if
+the binary also lists others. If automatic selection reaches CPU, the custom
+server handles device selection and receives your device arguments unchanged.
+Explicit GPU requests require a memory report confirming that the GPU holds
+model weights.
 `device("none")` requests CPU only. `gpu_layers(0)` disables weight offload
 but can still use GPU compute buffers. Both skip the weight check.
 

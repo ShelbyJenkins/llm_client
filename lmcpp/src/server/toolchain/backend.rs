@@ -171,19 +171,20 @@ impl ServerBackend {
     }
 
     pub fn check_devices(self, server: &Path) -> LmcppResult<Vec<ServerDevice>> {
-        self.check_listing(server, &mut None)
+        Ok(self.check_listing(server, &mut None)?.0)
     }
 
     // A custom server can satisfy either GPU choice with a single --list-devices call.
+    // Also tells whether the server may use devices of other backends.
     pub fn check_listing(
         self,
         _server: &Path,
         _listing: &mut Option<String>,
-    ) -> LmcppResult<Vec<ServerDevice>> {
+    ) -> LmcppResult<(Vec<ServerDevice>, bool)> {
         match self {
-            Self::Cpu => Ok(Vec::new()),
+            Self::Cpu => Ok((Vec::new(), true)),
             #[cfg(target_os = "macos")]
-            Self::Metal => Ok(Vec::new()),
+            Self::Metal => Ok((Vec::new(), false)),
             #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
             Self::LocalCuda | Self::DownloadCuda(_) => {
                 Self::probe(_server, "CUDA", Self::CUDA_PROBE_HINT, _listing)
@@ -206,7 +207,7 @@ impl ServerBackend {
         backend: &'static str,
         hint: &str,
         listing: &mut Option<String>,
-    ) -> LmcppResult<Vec<ServerDevice>> {
+    ) -> LmcppResult<(Vec<ServerDevice>, bool)> {
         let output = match listing {
             Some(output) => output,
             None => listing.insert(Self::list_devices(server, hint)?),
@@ -221,6 +222,7 @@ impl ServerBackend {
         }
         let mut listed = false;
         let mut devices = Vec::new();
+        let mut others = false;
         for row in lines.map_while(|line| line.strip_prefix(' ')) {
             let row = row.trim();
             if row == "(none)" {
@@ -240,10 +242,12 @@ impl ServerBackend {
                     id: id.to_owned(),
                     description: name.trim().to_owned(),
                 });
+            } else {
+                others = true;
             }
         }
         if !devices.is_empty() {
-            return Ok(devices);
+            return Ok((devices, others));
         }
         if !listed {
             return Err(LmcppError::ServerLaunch(format!(
