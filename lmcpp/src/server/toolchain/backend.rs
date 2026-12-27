@@ -63,9 +63,8 @@ impl ServerBackend {
                 let cuda_error = match Self::cuda(chain) {
                     Ok(Self::Cpu) => None,
                     Ok(cuda) => match try_backend(cuda) {
-                        // A custom executable may only provide Vulkan or CPU on an NVIDIA host.
                         Err(error @ LmcppError::BackendUnavailable { what: "CUDA", .. }) => {
-                            chain.custom_bin_path.is_none().then_some(error)
+                            Some(error)
                         }
                         result => return result,
                     },
