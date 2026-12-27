@@ -933,9 +933,19 @@ mod tests {
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn compute_backend_config_to_backend_cpu() {
-        let backend = ComputeBackendConfig::Cpu
-            .to_backend(&LmcppBuildInstallMode::default())
-            .expect("CPU backend must always be available");
-        assert_eq!(backend, ComputeBackend::Cpu);
+        let cpu = ComputeBackendConfig::Cpu;
+        assert_eq!(
+            cpu.to_backend(&LmcppBuildInstallMode::Build).unwrap(),
+            ComputeBackend::Cpu
+        );
+        let download = cpu.to_backend(&LmcppBuildInstallMode::Download);
+        if cfg!(target_arch = "x86_64") {
+            assert_eq!(download.unwrap(), ComputeBackend::Cpu);
+        } else {
+            assert!(matches!(
+                download,
+                Err(LmcppError::BackendUnavailable { .. })
+            ));
+        }
     }
 }
