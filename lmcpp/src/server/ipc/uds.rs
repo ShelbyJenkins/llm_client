@@ -3,7 +3,7 @@
 //!
 //! A tiny **HTTP-over-UDS** client for the server.
 //! It transparently handles platform differences (`UnixStream` vs `TcpStream` on
-//! Windows), opens a connection for each call, enforces read /
+//! Windows), keeps at most one idle connection, enforces read /
 //! write time-outs, and understands the subset of HTTP it needs
 //! (fixed-length, `chunked`, and `204/304` empty responses).
 //!
@@ -18,7 +18,7 @@ use std::os::{
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
-    sync::RwLock,
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
 #[cfg(windows)]
@@ -48,7 +48,7 @@ const UDS_MAX: usize = 91; //  108 incl. NUL byte,  104 on macOS
 /// **temporary Unix-domain socket**.
 ///
 /// The client:
-/// * opens a new connection for each call,
+/// * reuses a single idle connection without queuing other callers,
 /// * attaches read/write time-outs, see [`RequestTimeout`], and
 /// * limits chunked and error response bodies to **16 MiB** as a defence-in-depth measure.
 #[derive(Debug)]
@@ -59,12 +59,12 @@ pub struct UdsClient {
     timeout: Duration,
     /// Identifier for the server derived from the executable name, schema, and UUID.
     pid_id: String,
-    state: RwLock<SocketState>,
+    state: Arc<RwLock<SocketState>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum SocketState {
-    Active,
+    Active(Mutex<Option<(IpcStream, Instant)>>),
     CleanupPending,
     Released,
 }
@@ -93,13 +93,13 @@ impl UdsClient {
             base_url,
             timeout: timeout.0,
             pid_id,
-            state: RwLock::new(SocketState::Active),
+            state: Arc::new(RwLock::new(SocketState::Active(Mutex::new(None)))),
         };
         crate::trace!("Client created: {client}");
         Ok(client)
     }
 
-    /// Sends a request over a new connection and returns the body of the reply.
+    /// Sends a request and returns the body of the reply.
     fn send(
         &self,
         verb: &'static str,
@@ -109,7 +109,7 @@ impl UdsClient {
         timeout: Duration,
     ) -> Result<Vec<u8>> {
         let stream = self.open_stream(timeout)?;
-        match Self::send_inner(stream, verb, path, content_type, body) {
+        match self.send_inner(stream, verb, path, content_type, body) {
             Ok(result) => {
                 // Optional debug logging of the entire body.
                 #[cfg(debug_assertions)]
@@ -124,7 +124,7 @@ impl UdsClient {
         }
     }
 
-    /// Sends a request over a new connection and returns once the reply starts.
+    /// Sends a request and returns once the reply starts.
     fn send_for_lines(
         &self,
         verb: &'static str,
@@ -141,7 +141,11 @@ impl UdsClient {
                 return Err(ClientError::remote(reply.status, &body));
             }
             debug_assert!(reply.chunked, "the server streams in chunks");
-            Ok(BufReader::new(ChunkedBody::new(reply.reader)).lines())
+            Ok(BufReader::new(StreamingBody {
+                body: Some(ChunkedBody::new(reply.reader)),
+                pool: reply.reusable.then(|| Arc::clone(&self.state)),
+            })
+            .lines())
         };
         let lines = start().map_err(|e| e.or_timeout(timeout))?;
         Ok(Box::new(lines.map(move |line| {
@@ -171,7 +175,7 @@ impl UdsClient {
      Host: localhost{CRLF}\
      Content-Type: {content_type}{CRLF}\
      Content-Length: {len}{CRLF}\
-     Connection: close{CRLF}{CRLF}"
+     Connection: keep-alive{CRLF}{CRLF}"
             )?;
             if len > 0 {
                 writer.write_all(body)?; // copy payload bytes, if any
@@ -201,6 +205,7 @@ impl UdsClient {
                 reader.read_line(&mut line)?;
             }
         }
+        let mut reusable = line.starts_with("HTTP/1.1 ");
         let status: u16 = line
             .split_whitespace()
             .nth(1) // second token is the status code
@@ -225,9 +230,17 @@ impl UdsClient {
 
             let header = line.to_ascii_lowercase();
             if let Some(v) = header.strip_prefix("content-length:") {
-                content_len = v.trim().parse::<usize>().ok();
+                let length = v.trim().parse::<usize>().ok();
+                reusable &= content_len.is_none() && length.is_some();
+                content_len = length;
             } else if header.trim() == "transfer-encoding: chunked" {
                 chunked = true;
+            } else if let Some(v) = header.strip_prefix("connection:") {
+                if v.split(',').any(|t| t.trim() == "close") {
+                    reusable = false;
+                }
+            } else if header.starts_with("transfer-encoding:") {
+                reusable = false;
             }
         }
 
@@ -235,6 +248,7 @@ impl UdsClient {
         debug_assert!(!(chunked && content_len.is_some()));
 
         Ok(Reply {
+            reusable: reusable && (chunked ^ content_len.is_some()),
             status,
             content_len,
             chunked,
@@ -244,6 +258,7 @@ impl UdsClient {
 
     /// Core request/response state machine.  
     fn send_inner(
+        &self,
         stream: IpcStream,
         verb: &'static str,
         path: &str,
@@ -252,6 +267,7 @@ impl UdsClient {
     ) -> Result<Vec<u8>> {
         // Use an empty slice when the caller supplies no body.
         let Reply {
+            reusable,
             status,
             content_len,
             chunked,
@@ -264,21 +280,19 @@ impl UdsClient {
             return Err(ClientError::remote(status, &body));
         }
 
-        // Fast-return for bodies that must be empty.
-        if status == 204 || status == 304 || content_len == Some(0) {
-            return Ok(b"null".to_vec());
-        }
-        // When Content-Length is present, read exactly that many bytes.
-        if let Some(len) = content_len {
+        let response = if status == 204 || content_len == Some(0) {
+            b"null".to_vec()
+        } else if let Some(len) = content_len {
             let mut buf = vec![0; len];
-            reader.read_exact(&mut buf)?; //  reads exactly len bytes
-            return Ok(buf); //  hands raw bytes back
+            reader.read_exact(&mut buf)?;
+            buf
+        } else {
+            Self::read_body(&mut reader, chunked, content_len)?
+        };
+        if reusable && status != 204 {
+            Self::release(&self.state, reader);
         }
-
-        // Otherwise fall back to the capped, chunk-aware reader.
-        let body_buf = Self::read_body(&mut reader, chunked, content_len)?;
-
-        Ok(body_buf)
+        Ok(response)
     }
 
     /// Reads an HTTP body, honouring *either* `chunked` transfer encoding
@@ -398,19 +412,46 @@ impl UdsClient {
         })
     }
 
+    fn release(state: &RwLock<SocketState>, reader: BufReader<IpcStream>) {
+        if reader.buffer().is_empty()
+            && let SocketState::Active(idle) = &*state.read().unwrap()
+        {
+            let mut slot = idle.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some((reader.into_inner(), Instant::now()));
+            }
+        }
+    }
+
+    fn take_idle(idle: &Mutex<Option<(IpcStream, Instant)>>) -> Option<IpcStream> {
+        let (mut stream, since) = idle.lock().unwrap().take()?;
+        // Only a live, empty stream is reusable. No request is ever replayed.
+        if since.elapsed() < Duration::from_secs(4)
+            && stream.set_nonblocking(true).is_ok()
+            && matches!(stream.read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+            && stream.set_nonblocking(false).is_ok()
+        {
+            return Some(stream);
+        }
+        None
+    }
+
     fn open_stream(&self, timeout: Duration) -> io::Result<IpcStream> {
         let deadline = Instant::now() + timeout.min(Duration::from_secs(1));
         let s = loop {
             // Keep shutdown from releasing the path between the check and connect.
             let connection = {
                 let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-                if *state != SocketState::Active {
+                let SocketState::Active(idle) = &*state else {
                     return Err(io::Error::new(
                         io::ErrorKind::NotConnected,
                         "the server client has stopped",
                     ));
+                };
+                match Self::take_idle(idle) {
+                    Some(stream) => Ok(stream),
+                    None => self.connect_stream(),
                 }
-                self.connect_stream()
             };
             match connection {
                 // macOS also refuses connections while too many others wait to be accepted.
@@ -474,7 +515,7 @@ impl UdsClient {
             base_url: dummy_endpoint,
             timeout: RequestTimeout::default().0,
             pid_id: "dummy_uds_client".to_string(),
-            state: RwLock::new(SocketState::Active),
+            state: Arc::new(RwLock::new(SocketState::Active(Mutex::new(None)))),
         }
     }
 }
@@ -530,7 +571,7 @@ impl ServerClient for UdsClient {
 
     fn stop(&self) -> Result<()> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if *state == SocketState::Released {
+        if matches!(*state, SocketState::Released) {
             return Ok(());
         }
         *state = SocketState::CleanupPending;
@@ -558,10 +599,39 @@ impl ServerClient for UdsClient {
 
 /// A reply whose body is still to be read.
 struct Reply {
+    reusable: bool,
     status: u16,
     content_len: Option<usize>,
     chunked: bool,
     reader: BufReader<IpcStream>,
+}
+
+// Abandoning a partial stream or seeing an error discards that connection.
+struct StreamingBody {
+    body: Option<ChunkedBody<BufReader<IpcStream>>>,
+    pool: Option<Arc<RwLock<SocketState>>>,
+}
+
+impl Read for StreamingBody {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(body) = &mut self.body else {
+            return Ok(0);
+        };
+        let count = match body.read(buf) {
+            Ok(n) => n,
+            Err(e) => {
+                self.body = None;
+                return Err(e);
+            }
+        };
+        if body.left.is_none()
+            && let Some(done) = self.body.take()
+            && let Some(pool) = &self.pool
+        {
+            UdsClient::release(pool, done.reader);
+        }
+        Ok(count)
+    }
 }
 
 /// Decodes the `chunked` transfer encoding while the reply arrives.
@@ -594,7 +664,14 @@ impl<R: BufRead> Read for ChunkedBody<R> {
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             self.left = Some(size).filter(|size| *size > 0);
             if self.left.is_none() {
-                let _ = self.reader.read_line(&mut line); // consume trailing CRLF
+                line.clear();
+                self.reader.read_line(&mut line)?;
+                if line != CRLF {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "incomplete chunk terminator",
+                    ));
+                }
             }
         }
         let Some(left) = &mut self.left else {
