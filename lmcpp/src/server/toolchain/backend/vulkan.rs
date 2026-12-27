@@ -6,9 +6,31 @@ use ash::vk;
 
 use super::*;
 
+pub struct VulkanErr {
+    pub error: LmcppError,
+    /// Automatic selection must not hide this behind the CPU. Integrated GPUs alone don't count,
+    /// because many older computers have one that is too old for Vulkan.
+    pub gpu_expected: bool,
+}
+
+impl From<LmcppError> for VulkanErr {
+    fn from(error: LmcppError) -> Self {
+        Self {
+            error,
+            gpu_expected: false,
+        }
+    }
+}
+
+impl From<VulkanErr> for LmcppError {
+    fn from(error: VulkanErr) -> Self {
+        error.error
+    }
+}
+
 impl ServerBackend {
     pub const VULKAN_PROBE_HINT: &str =
-        "Check the Vulkan server, GPU driver and GGML_VK_VISIBLE_DEVICES.";
+        "Check the Vulkan server, GPU driver and GGML_VK_VISIBLE_DEVICES, or select CPU.";
 
     fn vulkan_unavailable(reason: impl Into<String>) -> LmcppError {
         LmcppError::BackendUnavailable {
@@ -19,7 +41,7 @@ impl ServerBackend {
         }
     }
 
-    pub fn check_vulkan() -> LmcppResult<()> {
+    pub fn check_vulkan() -> Result<(), VulkanErr> {
         let probe = VulkanProbe::new()?;
         let instance = &probe.instance;
         // SAFETY: All device handles below belong to this live instance and stay in this scope.
@@ -40,7 +62,8 @@ impl ServerBackend {
                     return Err(Self::vulkan_unavailable(format!(
                         "Invalid index {index:?} in GGML_VK_VISIBLE_DEVICES. Found {} devices.",
                         devices.len()
-                    )));
+                    ))
+                    .into());
                 };
                 // Two drivers can expose the same card at different indices.
                 let mut id = vk::PhysicalDeviceIDProperties::default();
@@ -55,7 +78,8 @@ impl ServerBackend {
                 }) {
                     return Err(Self::vulkan_unavailable(format!(
                         "Duplicate GPU at index {index:?} in GGML_VK_VISIBLE_DEVICES. List each GPU only once."
-                    )));
+                    ))
+                    .into());
                 }
                 ids.push(id);
                 visible.push(device);
@@ -65,10 +89,12 @@ impl ServerBackend {
         if devices.is_empty() {
             return Err(Self::vulkan_unavailable(
                 "No Vulkan devices are visible. Check the GPU driver and GGML_VK_VISIBLE_DEVICES.",
-            ));
+            )
+            .into());
         }
 
         let mut rejected = Vec::new();
+        let mut gpu_expected = false;
         for device in devices {
             // SAFETY: device was enumerated by this instance.
             let props = unsafe { instance.get_physical_device_properties(device) };
@@ -85,6 +111,7 @@ impl ServerBackend {
                 rejected.push(format!("{name} is not a GPU"));
                 continue;
             }
+            gpu_expected |= props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
             if props.api_version < vk::API_VERSION_1_2 {
                 rejected.push(format!("{name} lacks Vulkan 1.2"));
                 continue;
@@ -111,10 +138,13 @@ impl ServerBackend {
         if rejected.is_empty() {
             return Ok(());
         }
-        Err(Self::vulkan_unavailable(format!(
-            "Incompatible Vulkan device selection. {}. Update the GPU driver, check GGML_VK_VISIBLE_DEVICES or select CPU.",
-            rejected.join(", ")
-        )))
+        Err(VulkanErr {
+            error: Self::vulkan_unavailable(format!(
+                "Incompatible Vulkan device selection. {}. Update the GPU driver, check GGML_VK_VISIBLE_DEVICES or select CPU.",
+                rejected.join(", ")
+            )),
+            gpu_expected,
+        })
     }
 }
 

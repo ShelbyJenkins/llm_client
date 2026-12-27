@@ -158,6 +158,12 @@ reports the CUDA error if Vulkan is unavailable. Download, cache and process
 errors stop the operation. Set `CUDA_VISIBLE_DEVICES=-1` to skip CUDA during
 automatic selection.
 
+Without an NVIDIA GPU, or with CUDA skipped, automatic selection returns an error
+if Vulkan finds a discrete GPU it can't use, or if the downloaded server doesn't
+see the GPU. In other cases without working Vulkan, lmcpp warns and uses the CPU.
+A custom server then chooses its own device, also with a warning. Select CPU
+explicitly to avoid the error and the warnings.
+
 ```sh
 cargo run --bin lmcpp-toolchain-cli -- install --backend vulkan
 cargo run --bin lmcpp-server-cli -- --backend vulkan -m /path/to/local/model.gguf

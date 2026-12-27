@@ -15,6 +15,12 @@ mod vulkan;
 
 use std::path::Path;
 
+#[cfg(all(
+    feature = "vulkan",
+    target_arch = "x86_64",
+    any(windows, target_os = "linux")
+))]
+use self::vulkan::VulkanErr;
 use super::builder::*;
 use crate::error::{LmcppError, LmcppResult};
 
@@ -75,30 +81,40 @@ impl ServerBackend {
                 let cuda_error: Option<LmcppError> = None;
 
                 #[cfg(all(feature = "vulkan", target_arch = "x86_64"))]
-                if (chain.custom_bin_path.is_some()
-                    || chain.mode == LmcppBuildInstallMode::Download)
-                    && Self::check_vulkan()
-                        .inspect_err(|error| crate::debug!("{error}"))
-                        .is_ok()
+                if chain.custom_bin_path.is_some() || chain.mode == LmcppBuildInstallMode::Download
                 {
-                    if let Some(error) = &cuda_error {
-                        eprintln!("{error}\nTrying Vulkan instead.");
-                    }
-                    match try_backend(Self::Vulkan) {
-                        Err(error @ LmcppError::BackendUnavailable { what: "Vulkan", .. }) => {
-                            if let Some(cuda_error) = cuda_error {
-                                crate::debug!("{error}");
-                                return Err(cuda_error);
+                    let VulkanErr {
+                        error,
+                        gpu_expected,
+                    } = match Self::check_vulkan() {
+                        Ok(()) => {
+                            if let Some(error) = &cuda_error {
+                                eprintln!("{error}\nTrying Vulkan instead.");
                             }
-                            if chain.custom_bin_path.is_some() {
-                                eprintln!(
-                                    "{error}\nLeaving device selection to the custom server."
-                                );
-                            } else {
-                                eprintln!("{error}\nUsing CPU instead.");
+                            match try_backend(Self::Vulkan) {
+                                Err(
+                                    error @ LmcppError::BackendUnavailable {
+                                        what: "Vulkan", ..
+                                    },
+                                ) => VulkanErr {
+                                    error,
+                                    gpu_expected: true,
+                                },
+                                result => return result,
                             }
                         }
-                        result => return result,
+                        Err(error) => error,
+                    };
+                    if let Some(cuda_error) = cuda_error {
+                        crate::debug!("{error}");
+                        return Err(cuda_error);
+                    }
+                    if chain.custom_bin_path.is_some() {
+                        eprintln!("{error}\nLeaving device selection to the custom server.");
+                    } else if gpu_expected {
+                        return Err(error);
+                    } else {
+                        eprintln!("{error}\nUsing CPU instead.");
                     }
                 }
                 if let Some(error) = cuda_error {
