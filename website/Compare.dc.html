@@ -59,7 +59,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 <div style="max-width: 1200px; margin: 0 auto; padding: 0 clamp(20px, 4vw, 40px); display: flex; flex-direction: column; gap: 40px">
 <h1 style="margin: 0; font-size: clamp(30px, 3.6vw, 46px); line-height: 1.1; font-weight: 750; font-stretch: 112%; letter-spacing: -0.015em; text-wrap: balance">Start with how your app will ship</h1>
 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 24px 56px">
-<p style="margin: 0; text-wrap: pretty"><b>Against mistral.rs, shipping is easier.</b> One build of your program runs on PCs with and without NVIDIA cards, and lmcpp downloads the engine that fits. mistral.rs compiles the engine into your program. For NVIDIA cards that takes the CUDA toolkit, normally a second build, and NVIDIA’s libraries next to your program. On Macs and without a graphics card, though, it can be a single executable that downloads nothing, which lmcpp can’t offer.</p>
+<p style="margin: 0; text-wrap: pretty"><b>Against mistral.rs, shipping is easier.</b> One build of your program runs on PCs with NVIDIA, AMD, Intel or no graphics card, and lmcpp downloads the engine that fits. mistral.rs compiles the engine into your program. For NVIDIA cards that takes the CUDA toolkit, normally a second build, and NVIDIA’s libraries next to your program. On Macs and without a graphics card, though, it can be a single executable that downloads nothing, which lmcpp can’t offer.</p>
 <p style="margin: 0; text-wrap: pretty"><b>mistral.rs also runs fewer GGUF models.</b> lmcpp runs the GGUF models llama.cpp runs, and llama.cpp 1.2.0 names 187 model types in its source, helper models included. mistral.rs 0.9.5 documents 34 for GGUF. It also loads original Hugging Face files and counts more than 45 types in all. Qwen3.5 took it about a month longer than llama.cpp, while DiffusionGemma runs in mistral.rs but not in llama.cpp 1.2.0.</p>
 <p style="margin: 0; text-wrap: pretty"><b>Voice is a strength of llama.cpp.</b> It speaks with more than a dozen models, Qwen3-TTS and Kokoro among them, and takes audio input with more than 20 model types. mistral.rs speaks with one model, Dia. lmcpp has calls for text to speech and for speech to text.</p>
 <p style="margin: 0; text-wrap: pretty"><b>Against vLLM, it’s about who you serve.</b> vLLM 0.36.0 is made for GPU servers with many users. It needs Python and about 3.5 GB of packages, doesn’t run natively on Windows, and reads GGUF files only through an experimental plugin. lmcpp puts a model into your own program, on the computer it runs on.</p>
@@ -130,7 +130,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 </footer>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":3081}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":3111}}'>
 class Component extends DCLogic {
 state = { need: {} };
 renderVals() {
@@ -181,8 +181,8 @@ groups = [
 ['NVIDIA on Windows', [['y'], ['p', 'Source build with the CUDA toolkit'], ['y'], ['p', 'Through WSL or a community fork']]],
 ['NVIDIA on ARM Linux', [['p', 'Source build, untested'], ['p', 'DGX Spark yes, Jetson no'], ['y'], ['y', 'Jetson less tested']]],
 ['Apple silicon', [['y'], ['y'], ['y'], ['p', 'Separate plugin vllm-metal']]],
-['AMD graphics cards', [['n', 'Runs on the CPU'], ['n', 'Runs on the CPU'], ['y'], ['y', 'Linux only, RX 7900 or newer']]],
-['Intel graphics cards', [['n', 'Runs on the CPU'], ['n', 'Runs on the CPU'], ['y'], ['y', 'Linux only, Arc and data center']]],
+['AMD graphics cards', [['p', 'Through Vulkan, untested'], ['n', 'Runs on the CPU'], ['y'], ['y', 'Linux only, RX 7900 or newer']]],
+['Intel graphics cards', [['p', 'Through Vulkan, untested'], ['n', 'Runs on the CPU'], ['y'], ['y', 'Linux only, Arc and data center']]],
 ['CPU only, Linux or Windows x64', [['y'], ['y'], ['y'], ['p', 'Linux only']]],
 ['CPU only, ARM Linux', [['p', 'Source build, untested'], ['y'], ['y'], ['y']]],
 ['Windows on ARM', [['p', 'Source build, untested'], ['n'], ['y'], ['n', 'Only a community fork']]],

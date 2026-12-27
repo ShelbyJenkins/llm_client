@@ -96,7 +96,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 </div>
 </sc-for>
 <sc-if value="{{ none }}" hint-placeholder-val="{{ false }}"><p role="status" style="margin: 0; font-size: 21px; font-weight: 650">Nobody has measured that yet. You could be the first, see below.</p></sc-if>
-<p style="margin: 0; font-size: 16px; color: #465062; max-width: 58em; text-wrap: pretty">Marked numbers lead by 10% or more. Smaller differences mean little. Each number comes from one request after a short warm-up. The texts are shorter in the processor test, so don’t compare the two tables with each other. With several cards, llama.cpp splits the model by layer and mistral.rs splits every layer.</p>
+<p style="margin: 0; font-size: 16px; color: #465062; max-width: 58em; text-wrap: pretty">Marked numbers lead by 10% or more. Smaller differences mean little. Each number comes from one request after a short warm-up. The texts are shorter in the processor test, so don’t compare the two tables with each other. With several cards, llama.cpp splits the model by layer and mistral.rs splits every layer. The NVIDIA cards were measured with CUDA and again with Vulkan, and those second rows say so. With Vulkan they read 18 to 35% slower and wrote 5 to 14% slower. We have no results from AMD or Intel cards yet.</p>
 <p style="margin: 0; max-width: 46em; text-wrap: pretty"><b>We haven’t measured vLLM.</b> In <a href="https://computingforgeeks.com/ollama-vs-vllm-vs-llama-cpp/">a published test from October 2026</a> with a 27B model, it was 10 to 12% faster than llama.cpp for one request. With 32 requests at once, the two were level on an RTX 4090, and vLLM was 2.3 to 2.5 times as fast on two cards with more memory.</p>
 </div>
 </section>
@@ -112,7 +112,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 <pre tabindex="0" style="margin: 0; background: #11161f; color: #dfe5f0; border-radius: 6px; padding: 24px 28px; overflow-x: auto; font-family: 'JetBrains Mono', Menlo, monospace; font-size: 15px; line-height: 1.7">git clone --branch lmcpp-b13368 https://github.com/YOUR-NAME/llm_client
 cd llm_client
 cargo bench --bench throughput -- /full/path/to/Qwen3-4B-Q4_K_M.gguf</pre>
-<p style="margin: 0; max-width: 48em; text-wrap: pretty">To measure mistral.rs as well, put <code style="font-family: 'JetBrains Mono', Menlo, monospace; font-size: 0.88em">--mistralrs /full/path/to/mistralrs</code> before the model. Graphics cards are measured on Macs and with NVIDIA. Other computers add a processor row.</p>
+<p style="margin: 0; max-width: 48em; text-wrap: pretty">To measure mistral.rs as well, put <code style="font-family: 'JetBrains Mono', Menlo, monospace; font-size: 0.88em">--mistralrs /full/path/to/mistralrs</code> before the model. Graphics cards are measured through Metal on Macs, CUDA on NVIDIA and Vulkan on AMD and Intel. With Vulkan, mistral.rs is left out. Computers without a graphics card add only a processor row.</p>
 <p style="margin: 0; font-size: 16px; color: #465062; max-width: 54em; text-wrap: pretty">A row names your operating system, processor, memory, graphics cards and the model file. It doesn’t contain your name or folders.</p>
 </div>
 </section>
@@ -136,7 +136,7 @@ cargo bench --bench throughput -- /full/path/to/Qwen3-4B-Q4_K_M.gguf</pre>
 </footer>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":2627}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":2960}}'>
 class Component extends DCLogic {
 state = { find: '', system: '', model: '', sort: 'writing' };
 renderVals() {
@@ -205,6 +205,9 @@ results = `
 | Linux (Ubuntu 24.04), AMD Ryzen 9 3900X 12-Core Processor, 31 GiB, NVIDIA GeForce RTX 3090 24 GiB, NVIDIA GeForce RTX 3090 24 GiB | Qwen3-4B-Q4_K_M.gguf, 2.50 GB | CPU | about 508 in, 250 out | mistralrs 0.9.5 | 97.8 | 10.0 |
 | Windows 11 Pro, 13th Gen Intel(R) Core(TM) i5-13600K, 64 GiB, NVIDIA GeForce RTX 4080 16 GiB | Qwen3-4B-Q4_K_M.gguf, 2.50 GB | 1 GPU | about 4000 in, 1000 out | lmcpp 0.1.1, llama.cpp b13368 | 12261.2 | 163.9 |
 | Windows 11 Pro, 13th Gen Intel(R) Core(TM) i5-13600K, 64 GiB, NVIDIA GeForce RTX 4080 16 GiB | Qwen3-4B-Q4_K_M.gguf, 2.50 GB | CPU | about 508 in, 250 out | lmcpp 0.1.1, llama.cpp b13368 | 204.8 | 14.3 |
+| Windows 11 Pro, 13th Gen Intel(R) Core(TM) i5-13600K, 64 GiB, NVIDIA GeForce RTX 4080 16 GiB | Qwen3-4B-Q4_K_M.gguf, 2.50 GB | 1 GPU, Vulkan | about 4000 in, 1000 out | lmcpp 0.1.1, llama.cpp b13368 | 10044.9 | 156.1 |
+| Linux (Ubuntu 24.04), AMD Ryzen 9 3900X 12-Core Processor, 31 GiB, NVIDIA GeForce RTX 3090 24 GiB, NVIDIA GeForce RTX 3090 24 GiB | Qwen3-4B-Q4_K_M.gguf, 2.50 GB | 2 GPUs, split by layer, Vulkan | about 4000 in, 1000 out | lmcpp 0.1.1, llama.cpp b13368 | 8069.0 | 156.0 |
+| Linux (Ubuntu 24.04), AMD Ryzen 9 3900X 12-Core Processor, 31 GiB, NVIDIA GeForce RTX 3090 24 GiB, NVIDIA GeForce RTX 3090 24 GiB | Qwen3-4B-Q4_K_M.gguf, 2.50 GB | 1 GPU, Vulkan | about 4000 in, 1000 out | lmcpp 0.1.1, llama.cpp b13368 | 5550.7 | 145.4 |
 `;
 }
 </script>

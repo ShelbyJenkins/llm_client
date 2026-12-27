@@ -64,7 +64,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 <div style="display: flex; flex-direction: column; max-width: 860px">
 <div style="display: flex; gap: 28px"><span aria-hidden="true" style="flex: none; width: 6px; background: #3b4557"></span><div style="display: flex; flex-direction: column; gap: 6px; padding: 16px 0 22px"><h3 style="margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; color: #ffffff">Getting the right server</h3><p style="margin: 0; text-wrap: pretty">lmcpp downloads the official llama.cpp server that fits the computer and keeps it. With an NVIDIA card it also fetches NVIDIA’s library files if CUDA isn’t installed.</p></div></div>
 <div style="display: flex; gap: 28px"><span aria-hidden="true" style="flex: none; width: 6px; background: #3b4557"></span><div style="display: flex; flex-direction: column; gap: 6px; padding: 16px 0 22px"><h3 style="margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; color: #ffffff">Setting it up</h3><p style="margin: 0; text-wrap: pretty">193 settings are typed fields, so a misspelled one doesn’t compile. That covers most of llama-server’s options, not all.</p></div></div>
-<div style="display: flex; gap: 28px"><span aria-hidden="true" style="flex: none; width: 6px; background: #3b4557"></span><div style="display: flex; flex-direction: column; gap: 6px; padding: 16px 0 22px"><h3 style="margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; color: #ffffff">Checking the graphics card</h3><p style="margin: 0; text-wrap: pretty">With an NVIDIA card, a missing or outdated driver gives you an error that says so, not a quiet switch to the CPU.</p></div></div>
+<div style="display: flex; gap: 28px"><span aria-hidden="true" style="flex: none; width: 6px; background: #3b4557"></span><div style="display: flex; flex-direction: column; gap: 6px; padding: 16px 0 22px"><h3 style="margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; color: #ffffff">Checking the graphics card</h3><p style="margin: 0; text-wrap: pretty">If CUDA can’t run on an NVIDIA card, for example because the driver is outdated, lmcpp warns you and tries Vulkan. If Vulkan isn’t available either, you get an error that says why, not a quiet switch to the CPU. AMD and Intel cards need a working Vulkan driver, otherwise the model runs on the CPU.</p></div></div>
 <div style="display: flex; gap: 28px"><span aria-hidden="true" style="flex: none; width: 6px; background: #f0561d"></span><div style="display: flex; flex-direction: column; gap: 6px; padding: 16px 0 22px"><h3 style="margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; color: #ffffff">Waiting until it’s ready</h3><p style="margin: 0; text-wrap: pretty">You get the server once your model is loaded, along with how much of it is on each GPU. If the start fails, the error includes the end of the server’s own log.</p></div></div>
 <div style="display: flex; gap: 28px"><span aria-hidden="true" style="flex: none; width: 6px; background: #f0561d"></span><div style="display: flex; flex-direction: column; gap: 6px; padding: 16px 0 22px"><h3 style="margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; color: #ffffff">Talking to it</h3><p style="margin: 0; text-wrap: pretty">Streaming, several requests at once, embeddings, reranking, speech to text, text to speech and saved prompts. All of it goes over a private socket, so there’s no port to pick and nothing open to the network unless you ask for it.</p></div></div>
 <div style="display: flex; gap: 28px"><span aria-hidden="true" style="flex: none; width: 6px; background: #3b4557"></span><div style="display: flex; flex-direction: column; gap: 6px; padding: 16px 0 22px"><h3 style="margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; color: #ffffff">Stopping it</h3><p style="margin: 0; text-wrap: pretty">The server ends with the Rust value. It also ends if your program crashes or is killed, on Linux, macOS and Windows.</p></div></div>
@@ -80,7 +80,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 <table class="t w">
 <thead><tr><th scope="col">llama-server</th><th scope="col"><span style="color: #2438c4">With lmcpp</span></th></tr></thead>
 <tbody>
-<tr><th scope="row">Ready-made builds for AMD and Intel graphics cards</th><td>Runs on the CPU, unless you supply your own server build (untested)</td></tr>
+<tr><th scope="row">Ready-made ROCm, SYCL and OpenVINO builds for AMD and Intel</th><td>AMD and Intel cards run through Vulkan, or you supply one of these builds yourself (both untested)</td></tr>
 <tr><th scope="row">Ready-made builds for ARM Linux and Windows on ARM</th><td>A source build, untested and without the chat page</td></tr>
 <tr><th scope="row">Intel Macs, from conda-forge</th><td>Not supported, only Apple silicon</td></tr>
 <tr><th scope="row">Official Docker images</th><td>None, you put your own program in an image</td></tr>
@@ -120,7 +120,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 </footer>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":2315}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":2395}}'>
 class Component extends DCLogic {
 renderVals() { return {}; }
 }

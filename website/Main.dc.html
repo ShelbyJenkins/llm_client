@@ -102,10 +102,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 </tr></thead>
 <tbody>
 <tr><th scope="row">What you install to build</th><td>Rust and a C compiler</td><td>The same, plus NVIDIA’s CUDA toolkit to support NVIDIA cards</td></tr>
-<tr><th scope="row">Builds for Windows PCs</th><td>One, for PCs with and without an NVIDIA card</td><td>Normally two, because you choose the hardware when you compile</td></tr>
+<tr><th scope="row">Builds for Windows PCs</th><td>One, for PCs with NVIDIA, AMD, Intel or no graphics card</td><td>Normally two, because you choose the hardware when you compile</td></tr>
 <tr><th scope="row">What you ship</th><td>Your program</td><td>Your program with the engine inside, and with CUDA also NVIDIA’s libraries</td></tr>
 <tr><th scope="row">What NVIDIA users install</th><td>Only a recent driver. lmcpp downloads NVIDIA’s libraries if they’re missing</td><td>Only a recent driver, if you ship the libraries</td></tr>
-<tr><th scope="row">First start</th><td>Downloads the server: about 18 MB on a Mac, 27 MB on a PC without an NVIDIA card, up to 840 MB with one</td><td>No engine to download</td></tr>
+<tr><th scope="row">First start</th><td>Downloads the server: about 18 MB on a Mac, 30 MB on a PC without an NVIDIA card, up to 840 MB with one</td><td>No engine to download</td></tr>
 <tr><th scope="row">Without internet</th><td>Put the server in your installer and tell lmcpp where it is. You then choose the right one yourself</td><td>Works as it is</td></tr>
 <tr><th scope="row">The model</th><td>You ship or download the file yourself</td><td>Downloaded from Hugging Face, or shipped with your program</td></tr>
 </tbody>
