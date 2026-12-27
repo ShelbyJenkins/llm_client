@@ -143,6 +143,7 @@ impl UdsClient {
             debug_assert!(reply.chunked, "the server streams in chunks");
             Ok(BufReader::new(StreamingBody {
                 body: Some(ChunkedBody::new(reply.reader)),
+                since: Instant::now(),
                 pool: reply.reusable.then(|| Arc::clone(&self.state)),
             })
             .lines())
@@ -290,7 +291,7 @@ impl UdsClient {
             Self::read_body(&mut reader, chunked, content_len)?
         };
         if reusable && status != 204 {
-            Self::release(&self.state, reader);
+            Self::release(&self.state, reader, Instant::now());
         }
         Ok(response)
     }
@@ -412,13 +413,13 @@ impl UdsClient {
         })
     }
 
-    fn release(state: &RwLock<SocketState>, reader: BufReader<IpcStream>) {
+    fn release(state: &RwLock<SocketState>, reader: BufReader<IpcStream>, since: Instant) {
         if reader.buffer().is_empty()
             && let SocketState::Active(idle) = &*state.read().unwrap()
         {
             let mut slot = idle.lock().unwrap();
             if slot.is_none() {
-                *slot = Some((reader.into_inner(), Instant::now()));
+                *slot = Some((reader.into_inner(), since));
             }
         }
     }
@@ -609,6 +610,8 @@ struct Reply {
 // Abandoning a partial stream or seeing an error discards that connection.
 struct StreamingBody {
     body: Option<ChunkedBody<BufReader<IpcStream>>>,
+    /// Start of the reply. The server's idle time doesn't wait for a slow reader.
+    since: Instant,
     pool: Option<Arc<RwLock<SocketState>>>,
 }
 
@@ -628,7 +631,7 @@ impl Read for StreamingBody {
             && let Some(done) = self.body.take()
             && let Some(pool) = &self.pool
         {
-            UdsClient::release(pool, done.reader);
+            UdsClient::release(pool, done.reader, self.since);
         }
         Ok(count)
     }
