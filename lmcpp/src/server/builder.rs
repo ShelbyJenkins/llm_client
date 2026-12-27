@@ -114,7 +114,14 @@ impl PreparedServer {
         let outcome = self.outcome();
         let backend = outcome.compute_backend;
         let tensor = matches!(server_args.split_mode, Some(SplitMode::Tensor));
-        let selected = self.select_devices(&mut server_args, tensor)?;
+        let cpu_only = backend == ComputeBackend::Cpu
+            && (self.explicit || outcome.status != LmcppBuildInstallStatus::CustomBinPath);
+        let selected = if cpu_only || !self.devices().is_empty() {
+            self.select_devices(&mut server_args, tensor)?
+        } else {
+            // Metal and unrecognized custom backends handle device selection themselves.
+            Vec::new()
+        };
         let require_gpu =
             self.explicit && !selected.is_empty() && server_args.gpu_layers != Some(0);
         let client = UdsClient::new(
@@ -150,9 +157,7 @@ impl PreparedServer {
             let meta = tensor
                 && !selected.is_empty()
                 && (id == "Meta()" || id == format!("Meta({})", selected.join(",")));
-            if backend == ComputeBackend::Cpu
-                || (!self.devices().is_empty() && !selected.contains(&id) && !meta)
-            {
+            if cpu_only || (!self.devices().is_empty() && !selected.contains(&id) && !meta) {
                 return Err(LmcppError::ServerLaunch(format!(
                     "Unexpected model weights on {id} for {backend} with devices {selected:?}."
                 )));
@@ -163,10 +168,6 @@ impl PreparedServer {
 
     fn select_devices(&self, args: &mut ServerArgs, tensor: bool) -> LmcppResult<Vec<&str>> {
         let backend = self.outcome().compute_backend;
-        // Metal uses the platform default and has no device probe.
-        if backend != ComputeBackend::Cpu && self.devices().is_empty() {
-            return Ok(Vec::new());
-        }
         let Some(ids) = args.device.as_deref() else {
             let ids: Vec<_> = self.devices().iter().map(|d| d.id.as_str()).collect();
             // A custom server may have several backends. Pin the prepared one.

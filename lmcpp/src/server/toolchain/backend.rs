@@ -89,7 +89,13 @@ impl ServerBackend {
                                 crate::debug!("{error}");
                                 return Err(cuda_error);
                             }
-                            eprintln!("{error}\nUsing CPU instead.");
+                            if chain.custom_bin_path.is_some() {
+                                eprintln!(
+                                    "{error}\nLeaving device selection to the custom server."
+                                );
+                            } else {
+                                eprintln!("{error}\nUsing CPU instead.");
+                            }
                         }
                         result => return result,
                     }
