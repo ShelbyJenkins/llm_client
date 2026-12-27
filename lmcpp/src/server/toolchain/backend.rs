@@ -230,15 +230,11 @@ impl ServerBackend {
                 break;
             };
             let kind = id.trim_end_matches(|c: char| c.is_ascii_digit());
-            if kind.is_empty()
-                || kind == id
-                || id.contains(char::is_whitespace)
-                || name.trim().is_empty()
-            {
+            if kind.is_empty() || id.contains(char::is_whitespace) || name.trim().is_empty() {
                 continue;
             }
             listed = true;
-            if kind == backend {
+            if kind != id && kind == backend {
                 devices.push(ServerDevice {
                     id: id.to_owned(),
                     description: name.trim().to_owned(),
