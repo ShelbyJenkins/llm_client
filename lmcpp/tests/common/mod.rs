@@ -23,7 +23,10 @@ pub fn runtime_variants() -> Vec<(ComputeBackendConfig, LmcppBuildInstallMode)> 
                 cases.push((Cuda, mode));
             }
         }
-        cases.extend([(Cpu, Build), (Cpu, Download)]);
+        cases.push((Cpu, Build));
+        if cfg!(target_arch = "x86_64") {
+            cases.push((Cpu, Download));
+        }
     }
 
     #[cfg(target_os = "macos")]
