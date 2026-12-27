@@ -156,8 +156,13 @@ impl PreparedServer {
             // b13368 hides the individual GPU IDs in tensor mode, even on one GPU.
             let meta = tensor
                 && !selected.is_empty()
-                && (id == "Meta()" || id == format!("Meta({})", selected.join(",")));
-            if cpu_only || (!self.devices().is_empty() && !selected.contains(&id) && !meta) {
+                && (id.eq_ignore_ascii_case("Meta()")
+                    || id.eq_ignore_ascii_case(&format!("Meta({})", selected.join(","))));
+            if cpu_only
+                || (!self.devices().is_empty()
+                    && !selected.iter().any(|name| name.eq_ignore_ascii_case(id))
+                    && !meta)
+            {
                 return Err(LmcppError::ServerLaunch(format!(
                     "Unexpected model weights on {id} for {backend} with devices {selected:?}."
                 )));
@@ -183,7 +188,11 @@ impl PreparedServer {
         let mut selected = Vec::new();
         if ids != "none" {
             for id in ids.split(',') {
-                let Some(device) = self.devices().iter().find(|d| d.id == id) else {
+                let Some(device) = self
+                    .devices()
+                    .iter()
+                    .find(|d| d.id.eq_ignore_ascii_case(id))
+                else {
                     return Err(LmcppError::InvalidConfig {
                         field: "device",
                         reason: format!(
@@ -191,7 +200,7 @@ impl PreparedServer {
                         ),
                     });
                 };
-                if selected.contains(&id) {
+                if selected.contains(&device.id.as_str()) {
                     return Err(LmcppError::InvalidConfig {
                         field: "device",
                         reason: format!("device {id} was selected more than once"),
