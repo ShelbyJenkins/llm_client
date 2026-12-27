@@ -310,6 +310,7 @@ impl LmcppToolChain {
             any(windows, target_os = "linux")
         ))]
         if self.compute_cfg == ComputeBackendConfig::Vulkan
+            && self.custom_bin_path.is_none()
             && self.mode == LmcppBuildInstallMode::Build
         {
             return Err(LmcppError::InvalidConfig {
@@ -355,7 +356,7 @@ impl LmcppToolChain {
             }
         }
         // Serialized download configurations can include the automatic CMake flags.
-        if self.mode == LmcppBuildInstallMode::Download
+        if (self.custom_bin_path.is_some() || self.mode == LmcppBuildInstallMode::Download)
             && (self.llguidance_enabled
                 || self
                     .build_args
@@ -473,7 +474,9 @@ impl<S: State> LmcppToolChainBuilder<S> {
 impl<S: lmcpp_tool_chain_builder::IsComplete> LmcppToolChainBuilder<S> {
     pub fn build(self) -> LmcppResult<LmcppToolChain> {
         let mut chain = self.build_internal();
-        if chain.mode == LmcppBuildInstallMode::Download && !chain.build_args.is_empty() {
+        if (chain.custom_bin_path.is_some() || chain.mode == LmcppBuildInstallMode::Download)
+            && !chain.build_args.is_empty()
+        {
             return Err(LmcppError::InvalidConfig {
                 field: "build args",
                 reason: "omit CMake flags for prebuilt servers".into(),

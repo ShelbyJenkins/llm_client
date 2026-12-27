@@ -161,7 +161,8 @@ let server = LmcppServerLauncher::builder()
 ```
 
 Vulkan requires a prebuilt server, either the official download or a custom
-binary. Omit `--mode build` and `--cuda-version`. Compiling lmcpp needs no
+binary. Custom binaries ignore the build mode. For the official download,
+omit `--mode build` and `--cuda-version`. Compiling lmcpp needs no
 Vulkan SDK or driver. At runtime, the loader and GPU driver must support
 Vulkan 1.2 or newer. The GPU needs a compute queue and 16-bit storage buffer
 access. A software CPU device alone is insufficient. If a GPU is missing,

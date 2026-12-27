@@ -75,7 +75,8 @@ impl ServerBackend {
                 let cuda_error: Option<LmcppError> = None;
 
                 #[cfg(all(feature = "vulkan", target_arch = "x86_64"))]
-                if chain.mode == LmcppBuildInstallMode::Download
+                if (chain.custom_bin_path.is_some()
+                    || chain.mode == LmcppBuildInstallMode::Download)
                     && Self::check_vulkan()
                         .inspect_err(|error| crate::debug!("{error}"))
                         .is_ok()
