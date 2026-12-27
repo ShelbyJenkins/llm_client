@@ -27,7 +27,13 @@ use anyhow::{Context, anyhow, bail, ensure};
 use clap::{Parser, ValueEnum};
 use common::*;
 use lmcpp::{server::process::output::OutputTail, *};
+#[cfg(unix)]
+use nix::{
+    sys::signal::{Signal, killpg},
+    unistd::Pid as GroupId,
+};
 use serde_json::{Value, json};
+#[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
 use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System};
 
 mod common;
@@ -419,9 +425,14 @@ impl Server {
     }
 }
 
-/// Ctrl-C reaches it without this, because it stays in the process group of the benchmark.
+// The benchmark runs one server at a time. Ctrl-C must also stop its separate group.
+#[cfg(unix)]
+static MISTRAL_GROUP: std::sync::Mutex<Option<GroupId>> = std::sync::Mutex::new(None);
+
 struct MistralRs {
     child: Child,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
     address: String,
     agent: ureq::Agent,
     log: OutputTail,
@@ -481,8 +492,21 @@ impl MistralRs {
         let config = ureq::Agent::config_builder()
             .proxy(None)
             .timeout_global(Some(Workload::TIME_LIMIT));
+        #[cfg(unix)]
+        let child = {
+            use std::os::unix::process::CommandExt;
+            let mut group = MISTRAL_GROUP.lock().unwrap();
+            ensure!(group.is_none(), "mistral.rs is already running");
+            let child = command.process_group(0).spawn()?;
+            *group = Some(GroupId::from_raw(child.id() as i32));
+            child
+        };
+        #[cfg(windows)]
+        let (child, job) = Self::spawn_in_job(&mut command)?;
         let mut server = Self {
-            child: command.spawn()?,
+            child,
+            #[cfg(windows)]
+            job: Some(job),
             address: format!("http://{address}"),
             agent: config.build().into(),
             log: OutputTail::follow(log),
@@ -504,12 +528,82 @@ impl MistralRs {
         }
     }
 
+    #[cfg(windows)]
+    fn spawn_in_job(
+        command: &mut Command,
+    ) -> anyhow::Result<(Child, std::os::windows::io::OwnedHandle)> {
+        use std::os::windows::{
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+            process::{ChildExt, CommandExt},
+        };
+        use windows::Win32::{
+            Foundation::HANDLE,
+            System::{
+                JobObjects::*,
+                Threading::{CREATE_SUSPENDED, ResumeThread},
+            },
+        };
+
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: The unnamed job has a single owner. The buffer matches the information class.
+        let job = unsafe {
+            let handle = CreateJobObjectW(None, None)?;
+            let job = OwnedHandle::from_raw_handle(handle.0);
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as _,
+                std::mem::size_of_val(&limits) as _,
+            )?;
+            job
+        };
+        // A worker spawned before assignment would escape the job.
+        let mut child = command.creation_flags(CREATE_SUSPENDED.0).spawn()?;
+        // SAFETY: The job, process and suspended main thread stay alive throughout both calls.
+        let start = unsafe {
+            AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle()))
+                .and_then(|()| {
+                    if ResumeThread(HANDLE(child.main_thread_handle().as_raw_handle())) == u32::MAX
+                    {
+                        return Err(windows::core::Error::from_win32());
+                    }
+                    Ok(())
+                })
+        };
+        if let Err(error) = start {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.into());
+        }
+        Ok((child, job))
+    }
+
     fn wait_until_loaded(&mut self) -> anyhow::Result<()> {
         let start = Instant::now();
         let health = format!("{}/health", self.address);
         while self.agent.get(&health).call().is_err() {
+            #[cfg(windows)]
             if let Some(status) = self.child.try_wait()? {
                 bail!("mistral.rs ended ({status})");
+            }
+            #[cfg(unix)]
+            {
+                use nix::libc::{self, P_PID, WEXITED, WNOHANG, WNOWAIT};
+                // Keep the exited leader unreaped so its group ID cannot be reused before stop.
+                // SAFETY: waitid receives a writable, zeroed siginfo_t for this child only.
+                let exited = unsafe {
+                    let mut info = std::mem::zeroed();
+                    let flags = WEXITED | WNOHANG | WNOWAIT;
+                    if libc::waitid(P_PID, self.child.id(), &mut info, flags) < 0 {
+                        return Err(std::io::Error::last_os_error().into());
+                    }
+                    info.si_pid() != 0
+                };
+                if exited {
+                    self.stop();
+                    bail!("mistral.rs ended ({})", self.child.wait()?);
+                }
             }
             let in_time = start.elapsed() < Workload::TIME_LIMIT;
             ensure!(in_time, "mistral.rs didn't start in time");
@@ -557,6 +651,7 @@ impl MistralRs {
     }
 
     /// The server first, then its workers. A reused parent PID can point to a newer process.
+    #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     fn process_tree<'a>(&self, system: &'a mut System) -> Vec<&'a Process> {
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -582,18 +677,19 @@ impl MistralRs {
         tree
     }
 
+    #[cfg(unix)]
+    fn stop_group() {
+        if let Some(group) = MISTRAL_GROUP.lock().unwrap().take() {
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+    }
+
     fn stop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
-            return;
-        }
-        // Workers can outlive the server and lose their parent PID when it exits.
-        let mut system = System::new();
-        let tree = self.process_tree(&mut system);
-        let _ = self.child.kill();
+        #[cfg(unix)]
+        Self::stop_group();
+        #[cfg(windows)]
+        drop(self.job.take());
         let _ = self.child.wait();
-        for worker in tree.into_iter().skip(1) {
-            let _ = worker.kill_and_wait();
-        }
     }
 }
 
@@ -646,6 +742,11 @@ fn main() -> anyhow::Result<()> {
             "unset CUDA_VISIBLE_DEVICES for GPU comparisons with mistral.rs"
         );
         let version = MistralRs::version(&program)?;
+        #[cfg(unix)]
+        ctrlc::set_handler(|| {
+            MistralRs::stop_group();
+            std::process::exit(130);
+        })?;
         engines.push(Engine::MistralRs { program, version });
     }
     let mut cases = Vec::new();
