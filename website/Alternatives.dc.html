@@ -25,6 +25,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 .t thead th{border-bottom:2px solid #11161f;vertical-align:bottom;font-size:16px}
 .t tbody tr:last-child th,.t tbody tr:last-child td{border-bottom:0}
 .n td{font-variant-numeric:tabular-nums;font-size:17px}.n tbody th{font-size:16px}
+.f th,.f td{padding:7px 8px 7px 0}.f thead th{font-size:14px}.f tbody th{font-size:15px;font-weight:400}
 .k{display:inline-block;flex:none;box-sizing:border-box;width:15px;height:15px;border:2px solid #11161f}
 .s{table-layout:fixed}.s th,.s td{padding:1px 8px;vertical-align:middle}.s .a{width:25%}.s thead th{padding-top:8px;padding-bottom:6px}
 .c{display:flex;align-items:center;gap:8px;font-size:14px;line-height:1.15}
@@ -32,9 +33,13 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 .need input{flex:none;width:17px;height:17px;margin:0;accent-color:#2438c4}
 .w{table-layout:fixed}.w th,.w td{padding:6px 8px;font-size:15px}.w tbody th{font-weight:600}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.st{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr) minmax(0,7fr);gap:6px 40px;padding:18px 0 22px}.hd{display:flex;gap:28px}
+.who{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.slim{display:none;flex-direction:column;gap:24px}
 .ph{display:none;font-weight:400;font-size:14px;color:#465062}
 @media (pointer:coarse){.need{min-height:44px}}
-@media (max-width:760px){.s th,.s td{padding:4px 3px}.s .a{width:38%}.s thead th{font-size:12px;text-align:center}.nt{display:none}.c{justify-content:center}.ph{display:block}.need{font-size:15px;gap:8px;min-height:44px}}
+@media (max-width:960px){.st{gap:12px 40px;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}.st h2{grid-column:1/-1}.hd{display:none}.who{position:static;display:block;width:auto;height:auto;clip-path:none;font-size:15px;font-weight:650;color:#ffffff}}
+@media (max-width:760px){.wide{display:none}.slim{display:flex}.s th,.s td{padding:4px 3px}.s .a{width:38%}.s thead th{font-size:12px;text-align:center}.nt{display:none}.c{justify-content:center}.ph{display:block}.need{font-size:15px;gap:8px;min-height:44px}}
 @media (prefers-reduced-motion: reduce){.life{animation:none}}
 </style>
 </helmet>
