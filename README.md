@@ -176,7 +176,8 @@ let server = LmcppServerLauncher::builder()
 ```
 
 Vulkan requires a prebuilt server, either the official download or a custom
-binary. Omit `--mode build` and `--cuda-version`. Compiling lmcpp needs no
+binary. Custom binaries ignore the build mode. For the official download,
+omit `--mode build` and `--cuda-version`. Compiling lmcpp needs no
 Vulkan SDK or driver. At runtime, the loader and GPU driver must support
 Vulkan 1.2 or newer. The GPU needs a compute queue and 16-bit storage buffer
 access. A software CPU device alone is insufficient. If a GPU is missing,
@@ -191,8 +192,10 @@ The corresponding CMake switches are reserved.
 
 `install` and startup require `llama-server --list-devices` to report a device
 for the selected CUDA or Vulkan backend. [`LmcppToolChain::prepare`] returns
-the validated binary and device list for reuse. The launcher pins the main
-model to the selected backend for custom binaries. Explicit GPU requests
+the validated binary and device list for reuse. For a custom binary, the
+launcher pins the selected CUDA or Vulkan devices or enforces explicit CPU.
+If automatic selection reaches CPU, the custom server handles device
+selection and receives your device arguments unchanged. Explicit GPU requests
 require a memory report confirming that the GPU holds model weights.
 `device("none")` requests CPU only. `gpu_layers(0)` disables weight offload
 but can still use GPU compute buffers. Both skip the weight check.
