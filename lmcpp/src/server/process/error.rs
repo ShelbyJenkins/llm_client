@@ -1,5 +1,26 @@
 #[derive(serde::Serialize, Debug, thiserror::Error)]
 pub enum ProcessError {
+    #[error("the server registry is still in use or closing")]
+    RegistryInUse,
+
+    #[error("server registration failed: {source}")]
+    Registration {
+        #[source]
+        #[serde(serialize_with = "crate::error::std_io_error_to_string")]
+        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+    },
+
+    #[error("server endpoint {host:?} is already claimed")]
+    EndpointInUse { host: String },
+
+    #[error("server exited during startup ({status}, {source})\n{output}")]
+    Startup {
+        status: String,
+        output: String,
+        #[source]
+        source: Box<ProcessError>,
+    },
+
     /// OS rejected a spawn, kill, wait or similar operation.
     #[error("failed to {action} process: {source}")]
     CommandFailed {

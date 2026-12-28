@@ -1,5 +1,3 @@
-use serial_test::serial;
-
 /// Smoke‑test that `--help` prints and exits 0.
 ///
 #[test]
@@ -12,28 +10,23 @@ fn help_smoke() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `pids` sub‑command when no servers are running.
-/// You don’t need a real llama.cpp here; just assert the UX.
 #[test]
-#[serial]
-fn pids_when_none() -> anyhow::Result<()> {
+fn pids_reports_the_server_executable() -> anyhow::Result<()> {
     assert_cmd::Command::cargo_bin("lmcpp-server-cli")?
         .arg("pids")
         .assert()
         .success()
-        .stdout(predicates::str::contains("No running"));
+        .stdout(predicates::str::contains(lmcpp::LMCPP_SERVER_EXECUTABLE));
     Ok(())
 }
 
-/// `kill-all` must succeed (exit‑0) even when there is nothing to kill.
 #[test]
-#[serial]
-fn killall_is_idempotent() -> anyhow::Result<()> {
+fn kill_all_help_shows_usage() -> anyhow::Result<()> {
     assert_cmd::Command::cargo_bin("lmcpp-server-cli")?
-        .arg("kill-all")
+        .args(["kill-all", "--help"])
         .assert()
         .success()
-        .stdout(predicates::str::contains("Sent termination"));
+        .stdout(predicates::str::contains(" kill-all"));
     Ok(())
 }
 

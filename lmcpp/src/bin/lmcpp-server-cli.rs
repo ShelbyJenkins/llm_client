@@ -17,10 +17,7 @@
 //! $ lmcpp-server-cli kill-all  # send SIGTERM to all servers
 //! ```
 //!
-//! The binary is intentionally *stateless*: every invocation fully describes
-//! the desired outcome via flags and then runs until Ctrl‑C, or fails if the
-//! model does not load within the budget.  See the item‑level documentation below
-//! for semantics of each flag.
+//! After loading the model, the CLI waits for Ctrl-C or server exit.
 
 // cargo run --bin lmcpp-server-cli -- -m <path>
 
@@ -89,32 +86,66 @@ fn main() -> LmcppResult<()> {
         None => { /* fall through to normal launch path */ }
     }
 
-    let toolchain = cli.recipe.into_toolchain(None)?;
+    Cli::finish(cli.run(), lmcpp::shutdown())
+}
 
-    let model_path = cli
-        .local_model_path
-        .expect("clap requires the path unless a subcommand is given");
+impl Cli {
+    fn finish(result: LmcppResult<()>, cleanup: LmcppResult<()>) -> LmcppResult<()> {
+        match (result, cleanup) {
+            (Err(primary), Err(secondary)) => {
+                eprintln!("Cleanup also failed: {secondary}");
+                Err(primary)
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            _ => Ok(()),
+        }
+    }
 
-    let server = LmcppServerLauncher::builder()
-        .toolchain(toolchain)
-        .server_args(ServerArgs::builder().model(model_path)?.build())
-        .load_budget(LoadBudget(Duration::from_secs(
-            cli.timing.load_budget_secs.into(),
-        )))
-        .load()?;
+    fn run(self) -> LmcppResult<()> {
+        let toolchain = self.recipe.into_toolchain(None)?;
 
-    println!("✅ server running: {server}");
-    println!("Press Ctrl-C to stop.");
+        let model_path = self
+            .local_model_path
+            .expect("clap requires the path unless a subcommand is given");
 
-    let (tx, rx) = std::sync::mpsc::channel();
+        let server = LmcppServerLauncher::builder()
+            .toolchain(toolchain)
+            .server_args(ServerArgs::builder().model(model_path)?.build())
+            .load_budget(LoadBudget(Duration::from_secs(
+                self.timing.load_budget_secs.into(),
+            )))
+            .load()?;
 
-    ctrlc::set_handler(move || {
-        let _ = tx.send(());
-    })
-    .map_err(|e| LmcppError::Internal(format!("Failed to set Ctrl-C handler: {e}")))?;
+        println!("✅ server running: {server}");
+        println!("Press Ctrl-C to stop.");
 
-    let _ = rx.recv();
+        Self::finish(Self::wait_for_shutdown(&server), server.stop())?;
+        println!("🔻 server stopped");
+        Ok(())
+    }
 
-    println!("🔻 server stopped");
-    Ok(())
+    fn wait_for_shutdown(server: &LmcppServer) -> LmcppResult<()> {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+
+        let (tx, rx) = mpsc::channel();
+        ctrlc::set_handler(move || {
+            let _ = tx.send(());
+        })
+        .map_err(|e| LmcppError::Internal(format!("Failed to set Ctrl-C handler: {e}")))?;
+
+        // A crash or an external stop must also reach explicit cleanup.
+        while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_millis(250)) {
+            if let Some(status) = server.guard.exit_status()? {
+                if !status.success() {
+                    return Err(ProcessError::CommandFailed {
+                        action: "run server",
+                        source: format!("server exited with {status}").into(),
+                    }
+                    .into());
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
 }

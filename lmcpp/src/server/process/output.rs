@@ -21,6 +21,12 @@ impl OutputTail {
     const MAX_BYTES: usize = 8 * 1024;
 
     pub fn follow(output: impl Read + Send + 'static) -> Self {
+        Self::try_follow(output).expect("start output reader")
+    }
+
+    pub(in crate::server::process) fn try_follow(
+        output: impl Read + Send + 'static,
+    ) -> std::io::Result<Self> {
         // Not `Stderr`, because the caller may hold its lock while waiting for the program.
         #[cfg(unix)]
         let stderr = std::io::stderr().as_fd().try_clone_to_owned();
@@ -31,13 +37,16 @@ impl OutputTail {
 
     /// Drain a probe's output without printing it on successful launches.
     pub fn capture(output: impl Read + Send + 'static) -> Self {
-        Self::read(output, None)
+        Self::read(output, None).expect("start output reader")
     }
 
-    fn read(mut output: impl Read + Send + 'static, mut stderr: Option<File>) -> Self {
+    fn read(
+        mut output: impl Read + Send + 'static,
+        mut stderr: Option<File>,
+    ) -> std::io::Result<Self> {
         let tail = Arc::new(Mutex::new(Vec::new()));
         let kept = tail.clone();
-        let reader = std::thread::spawn(move || {
+        let reader = std::thread::Builder::new().spawn(move || {
             let mut buffer = [0; 4096];
             loop {
                 let chunk = match output.read(&mut buffer) {
@@ -55,8 +64,8 @@ impl OutputTail {
                 let excess = tail.len().saturating_sub(Self::MAX_BYTES);
                 tail.drain(..excess);
             }
-        });
-        Self { tail, reader }
+        })?;
+        Ok(Self { tail, reader })
     }
 
     /// The end of the output, without color codes. Call it when the program has ended.

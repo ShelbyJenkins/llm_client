@@ -11,27 +11,25 @@
 //! the code base can stay platform-agnostic.
 
 #[cfg(unix)]
-use std::os::{
-    fd::IntoRawFd,
-    unix::{io::FromRawFd, net::UnixStream},
-};
+use std::os::unix::net::UnixStream;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    path::PathBuf,
-    sync::{Arc, Mutex, RwLock},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, RwLock},
     time::{Duration, Instant},
 };
 #[cfg(windows)]
-use std::{
-    net::TcpStream,
-    os::windows::io::{FromRawSocket, IntoRawSocket},
-};
+use std::{net::TcpStream, os::windows::io::AsRawHandle};
 
 use socket2::{Domain, SockAddr, Socket, Type};
+#[cfg(windows)]
+use windows::Win32::{
+    Foundation::HANDLE, Storage::FileSystem as fs, System::SystemServices::IO_REPARSE_TAG_AF_UNIX,
+};
 
 pub use super::ServerClient;
 use super::{Form, Lines, error::*};
-use crate::server::handle::RequestTimeout;
+use crate::server::{handle::RequestTimeout, persistence::FileId};
 
 #[cfg(unix)]
 type IpcStream = UnixStream;
@@ -57,9 +55,8 @@ pub struct UdsClient {
     base_url: PathBuf,
     /// Default time-out of a call.
     timeout: Duration,
-    /// Identifier for the server derived from the executable name, schema, and UUID.
-    pid_id: String,
     state: Arc<RwLock<SocketState>>,
+    socket: OnceLock<SocketFile>,
 }
 
 #[derive(Debug)]
@@ -69,30 +66,243 @@ enum SocketState {
     Released,
 }
 
+/// Identity of the socket observed on a successful connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SocketId(pub(in crate::server) FileId);
+
+impl SocketId {
+    pub(in crate::server) fn endpoint_key(host: &str) -> io::Result<String> {
+        if !host.ends_with(".sock") {
+            return Ok(host.to_owned());
+        }
+        let key = Self::normalized(Path::new(host))?;
+        #[cfg(windows)]
+        let key = key.to_lowercase();
+        Ok(key)
+    }
+
+    // Only resolve the parent. The socket may not exist, and a symlink in its
+    // place must never redirect cleanup to somebody else's socket.
+    fn normalized(path: &Path) -> io::Result<String> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid socket path {path:?}"),
+            )
+        };
+        let absolute = std::path::absolute(path)?;
+        let parent = absolute.parent().ok_or_else(invalid)?.canonicalize()?;
+        let path = parent.join(absolute.file_name().ok_or_else(invalid)?);
+        let path = path.to_str().ok_or_else(invalid)?;
+        #[cfg(windows)]
+        let path = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{unc}")
+        } else {
+            path.strip_prefix(r"\\?\").unwrap_or(path).to_owned()
+        };
+        #[cfg(unix)]
+        let path = path.to_owned();
+        Ok(path)
+    }
+
+    pub(in crate::server) fn at(path: &Path) -> io::Result<Option<Self>> {
+        match SocketFile::open(path) {
+            Ok(file) => Ok(file.map(|f| f.id)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    // Only a matching, refused endpoint is eligible. Keep live listeners,
+    // replacements and indeterminate endpoints untouched.
+    pub(in crate::server) fn reclaim(self, path: &Path) -> io::Result<bool> {
+        let file = match SocketFile::open(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Ok(Some(file)) if file.id == self => file,
+            Ok(_) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let probe = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        match probe.connect_timeout(&SockAddr::unix(path)?, Duration::from_millis(250)) {
+            Ok(()) => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => file.remove(path),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SocketFile {
+    id: SocketId,
+    // Keep the inode allocated even on filesystems without a birth time.
+    #[cfg(target_os = "linux")]
+    _pin: std::fs::File,
+}
+
+impl SocketFile {
+    #[cfg(unix)]
+    fn open(path: &Path) -> io::Result<Option<Self>> {
+        use std::os::unix::fs::FileTypeExt;
+        #[cfg(target_os = "linux")]
+        let pin = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::File::options()
+                .read(true)
+                .custom_flags(nix::libc::O_PATH | nix::libc::O_NOFOLLOW)
+                .open(path)?
+        };
+        #[cfg(target_os = "linux")]
+        let metadata = pin.metadata()?;
+        #[cfg(not(target_os = "linux"))]
+        let metadata = path.symlink_metadata()?;
+        if !metadata.file_type().is_socket() {
+            return Ok(None);
+        }
+        let id = FileId::from_metadata(&metadata);
+        // Without a pin, an inode number alone can identify a replacement.
+        #[cfg(target_os = "macos")]
+        if !id.has_creation_time() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("cannot verify socket identity without a creation time at {path:?}"),
+            ));
+        }
+        Ok(Some(Self {
+            id: SocketId(id),
+            #[cfg(target_os = "linux")]
+            _pin: pin,
+        }))
+    }
+
+    #[cfg(unix)]
+    fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+        use nix::libc;
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let from = CString::new(from.as_os_str().as_bytes())?;
+        let to = CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: Both paths stay NUL-terminated and live through the call.
+        #[cfg(target_os = "linux")]
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    #[cfg(unix)]
+    fn remove(self, path: &Path) -> io::Result<bool> {
+        // Unix cannot unlink by handle. Move the entry to a unique name and
+        // check what actually moved before deleting it. Never replace a winner.
+        let moved = path.with_file_name(format!(".lmcpp-{}", uuid::Uuid::new_v4()));
+        if let Err(e) = Self::rename_exclusive(path, &moved) {
+            return if e.kind() == io::ErrorKind::NotFound {
+                Ok(true)
+            } else {
+                Err(e)
+            };
+        }
+        let observed = SocketId::at(&moved);
+        if matches!(observed, Ok(Some(id)) if id == self.id) {
+            std::fs::remove_file(&moved)?;
+            return Ok(true);
+        }
+        Self::rename_exclusive(&moved, path).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("could not restore {path:?}, preserved replacement at {moved:?}: {e}"),
+            )
+        })?;
+        observed.map(|_| false)
+    }
+
+    #[cfg(windows)]
+    fn open(path: &Path) -> io::Result<Option<Self>> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::File::options()
+            .access_mode(fs::FILE_READ_ATTRIBUTES.0)
+            .custom_flags(fs::FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)?;
+        Self::inspect(&file)
+    }
+
+    #[cfg(windows)]
+    fn inspect(file: &std::fs::File) -> io::Result<Option<Self>> {
+        let mut tag = fs::FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: The file owns the handle and the buffer matches FileAttributeTagInfo.
+        unsafe {
+            fs::GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                fs::FileAttributeTagInfo,
+                (&raw mut tag).cast(),
+                std::mem::size_of_val(&tag) as u32,
+            )?;
+        }
+        if tag.ReparseTag != IO_REPARSE_TAG_AF_UNIX {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            id: SocketId(FileId::from_file(file)?),
+        }))
+    }
+
+    #[cfg(windows)]
+    fn remove(self, path: &Path) -> io::Result<bool> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = match std::fs::File::options()
+            .access_mode(fs::FILE_READ_ATTRIBUTES.0 | fs::DELETE.0)
+            .custom_flags(fs::FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e),
+        };
+        if Self::inspect(&file)?.is_none_or(|current| current.id != self.id) {
+            return Ok(false);
+        }
+        let info = fs::FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: Delete the exact file we inspected using its owned handle
+        // and the required disposition buffer.
+        unsafe {
+            fs::SetFileInformationByHandle(
+                HANDLE(file.as_raw_handle()),
+                fs::FileDispositionInfo,
+                (&raw const info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )?;
+        }
+        Ok(true)
+    }
+}
+
 impl UdsClient {
     /// `host` is the path of the socket, by default a new one in the temp directory.
     pub fn new(executable_name: &str, host: Option<&str>, timeout: RequestTimeout) -> Result<Self> {
         debug_assert!(!executable_name.is_empty());
-        // The server takes any other ending for a network address, and commas for a list.
-        if let Some(host) = host.filter(|host| !host.ends_with(".sock") || host.contains(',')) {
-            return Err(ClientError::Setup {
-                reason: format!(
-                    "host {host:?} must be the path of a socket: ending in `.sock`, without commas"
-                ),
-            });
-        }
         if timeout.0.is_zero() {
             return Err(ClientError::Setup {
                 reason: "the request timeout must be longer than zero".into(),
             });
         }
-        let (base_url, pid_id) = Self::next_free_id(executable_name, host, 3)?;
-        debug_assert!(base_url.as_os_str().len() <= UDS_MAX);
+        let base_url = Self::endpoint(executable_name, host)?;
 
         let client = UdsClient {
             base_url,
             timeout: timeout.0,
-            pid_id,
+            socket: OnceLock::new(),
             state: Arc::new(RwLock::new(SocketState::Active(Mutex::new(None)))),
         };
         crate::trace!("Client created: {client}");
@@ -342,75 +552,33 @@ impl UdsClient {
         }
     }
 
-    /// Takes `host` or picks a unique socket path in the system temp directory, and
-    /// *pre-binds* it to check that nothing holds it. A `host` that already
-    /// exists is an error: the file may belong to someone else.
-    fn next_free_id(
-        executable_name: &str,
-        host: Option<&str>,
-        max_attempts: usize,
-    ) -> Result<(PathBuf, String)> {
-        debug_assert!(!executable_name.is_empty());
-        debug_assert!(max_attempts > 0);
-
-        // absolute, because the server runs in a different directory
-        let base_dir = std::path::absolute(std::env::temp_dir())?;
-
-        for _ in 0..max_attempts {
-            let uid = uuid::Uuid::new_v4().hyphenated().to_string();
-            let endsplit = uid
-                .rsplit('-')
-                .next()
-                .expect("UUID should have at least one part");
-            // Now get last part of the UID
-            // and append it to the executable name to create a unique socket path.
-            let pid_id = sanitize_filename::sanitize(
-                format!("{executable_name}_unix_{endsplit}").to_ascii_lowercase(),
-            );
-            if pid_id.len() > 240 {
-                return Err(ClientError::Setup {
-                    reason: format!("pid_id \"{pid_id}\" exceeds 240 characters"),
-                });
+    fn endpoint(executable_name: &str, host: Option<&str>) -> Result<PathBuf> {
+        // The registry must get a chance to reclaim a proven stale endpoint.
+        // Never bind and unlink a probe at a caller's socket path.
+        let path = match host {
+            Some(host) => SocketId::normalized(Path::new(host))?,
+            None => {
+                let suffix = uuid::Uuid::new_v4().as_u128() & 0xffff_ffff_ffff;
+                let name = format!("{executable_name}-{suffix:012x}.sock").to_ascii_lowercase();
+                SocketId::normalized(&std::env::temp_dir().join(name))?
             }
-            let path = match host {
-                Some(host) => std::path::absolute(host)?,
-                None => {
-                    base_dir.join(format!("{executable_name}-{endsplit}.sock").to_ascii_lowercase())
-                }
-            };
-
-            // fail if the path would overflow the platform limit
-            if path.as_os_str().len() > UDS_MAX {
-                return Err(ClientError::Setup {
-                    reason: format!(
-                        "UDS path length {} exceeds platform limit of {} bytes",
-                        path.as_os_str().len(),
-                        UDS_MAX
-                    ),
-                });
-            }
-
-            //  probe the path
-            let sock = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-            match sock.bind(&SockAddr::unix(&path)?) {
-                Ok(_) => {
-                    drop(sock); // close FD
-                    let _ = std::fs::remove_file(&path);
-                    return Ok((path, pid_id));
-                }
-                Err(ref e) if host.is_none() && e.kind() == io::ErrorKind::AddrInUse => {
-                    continue;
-                }
-                Err(e) => {
-                    return Err(ClientError::Setup {
-                        reason: format!("Failed to bind to UDS path {path:?}: {e}"),
-                    });
-                }
-            }
+        };
+        if !path.ends_with(".sock") || path.contains([',', '\0']) {
+            return Err(ClientError::Setup {
+                reason: format!(
+                    "host {path:?} must end in .sock and contain no commas or NUL bytes"
+                ),
+            });
         }
-        Err(ClientError::Setup {
-            reason: format!("could not reserve a free UDS endpoint after {max_attempts} attempts"),
-        })
+        if path.len() > UDS_MAX {
+            return Err(ClientError::Setup {
+                reason: format!(
+                    "UDS path length {} exceeds platform limit of {UDS_MAX} bytes",
+                    path.len()
+                ),
+            });
+        }
+        Ok(path.into())
     }
 
     fn release(state: &RwLock<SocketState>, reader: BufReader<IpcStream>, since: Instant) {
@@ -451,7 +619,7 @@ impl UdsClient {
                 };
                 match Self::take_idle(idle) {
                     Some(stream) => Ok(stream),
-                    None => self.connect_stream(),
+                    None => self.connect_stream(timeout),
                 }
             };
             match connection {
@@ -472,59 +640,33 @@ impl UdsClient {
         Ok(s)
     }
 
-    /// Platform-specific connector that turns a raw FD / SOCKET into an
-    /// `IpcStream` implementing `Read + Write`.
-    #[cfg(unix)]
-    fn connect_stream(&self) -> io::Result<IpcStream> {
+    fn connect_stream(&self, timeout: Duration) -> io::Result<IpcStream> {
+        let changed = || io::Error::new(io::ErrorKind::NotConnected, "server socket was replaced");
+        let file = SocketFile::open(&self.base_url)?.ok_or_else(changed)?;
+        let id = file.id;
+        if self.socket_id().is_some_and(|seen| seen != id) {
+            return Err(changed());
+        }
         let sock = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-        sock.connect(&SockAddr::unix(&self.base_url)?)?;
-
-        // Ensure the OS returned a valid (non-negative) file descriptor
-        assert!(
-            std::os::fd::AsRawFd::as_raw_fd(&sock) >= 0,
-            "connect_stream: received an invalid raw fd"
-        );
-
-        // SAFETY: we own the fd, and into_raw_fd hands it to the stream
-        Ok(unsafe { UnixStream::from_raw_fd(sock.into_raw_fd()) })
-    }
-
-    /// Platform-specific connector that turns a raw FD / SOCKET into an
-    /// `IpcStream` implementing `Read + Write`.
-    #[cfg(windows)]
-    fn connect_stream(&self) -> io::Result<IpcStream> {
-        use std::os::windows::io::AsRawSocket;
-
-        let sock = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-        sock.connect(&SockAddr::unix(&self.base_url)?)?;
-
-        // winsock uses all-bits-set (usize::MAX) as its INVALID_SOCKET value
-        assert!(
-            AsRawSocket::as_raw_socket(&sock) != u64::MAX,
-            "connect_stream: received an invalid raw socket"
-        );
-
-        // SAFETY: we own the SOCKET returned by `sock`; transferring ownership to `TcpStream`
-        // gives us a type that already implements `Read`, `Write`, and the timeout setters.
-        Ok(unsafe { TcpStream::from_raw_socket(sock.into_raw_socket()) })
+        sock.connect_timeout(&SockAddr::unix(&self.base_url)?, timeout)?;
+        // Reject replacement during connect and races between two first callers
+        // before allowing either to send a request through the wrong socket.
+        if SocketId::at(&self.base_url)? != Some(id) || self.socket.get_or_init(|| file).id != id {
+            return Err(changed());
+        }
+        #[cfg(unix)]
+        let sock = std::os::fd::OwnedFd::from(sock);
+        Ok(sock.into())
     }
 
     #[cfg(test)]
     pub fn dummy() -> Self {
-        let dummy_endpoint = std::env::temp_dir().join("dummy.sock");
+        let dummy_endpoint = std::env::temp_dir().join(format!("{}.sock", uuid::Uuid::new_v4()));
         Self {
             base_url: dummy_endpoint,
             timeout: RequestTimeout::default().0,
-            pid_id: "dummy_uds_client".to_string(),
+            socket: OnceLock::new(),
             state: Arc::new(RwLock::new(SocketState::Active(Mutex::new(None)))),
-        }
-    }
-}
-
-impl Drop for UdsClient {
-    fn drop(&mut self) {
-        if let Err(e) = self.stop() {
-            crate::error!("Failed to stop UdsClient during drop: {e}");
         }
     }
 }
@@ -571,30 +713,38 @@ impl ServerClient for UdsClient {
     }
 
     fn stop(&self) -> Result<()> {
+        // Only the server that acquired the endpoint calls stop. Dropping a
+        // client from a failed competing launch must leave the path alone.
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         if matches!(*state, SocketState::Released) {
             return Ok(());
         }
         *state = SocketState::CleanupPending;
-        // A live or missing socket ends our claim on the path, including on later drops.
-        if self
-            .connect_stream()
-            .is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
-            && let Err(e) = std::fs::remove_file(&self.base_url)
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            return Err(e.into());
+        if let Some(id) = self.socket_id() {
+            if !id.reclaim(&self.base_url)? && SocketId::at(&self.base_url)? == Some(id) {
+                return Err(ClientError::Setup {
+                    reason: format!("socket {:?} is still listening", self.base_url),
+                });
+            }
+        } else if SocketId::at(&self.base_url)?.is_some() {
+            *state = SocketState::Released;
+            return Err(ClientError::Setup {
+                reason: format!(
+                    "left socket {:?} in place because its ownership was never established",
+                    self.base_url
+                ),
+            });
         }
         *state = SocketState::Released;
         Ok(())
     }
 
-    fn host(&self) -> String {
-        self.base_url.to_string_lossy().to_string()
+    fn socket_id(&self) -> Option<SocketId> {
+        self.socket.get().map(|file| file.id)
     }
 
-    fn pid_id(&self) -> String {
-        self.pid_id.to_string()
+    fn host(&self) -> String {
+        self.base_url.to_string_lossy().to_string()
     }
 }
 
@@ -734,27 +884,89 @@ mod tests {
         })
     }
 
-    /* ───────────────────────── next_free_endpoint variants ───────────────────────── */
-
     #[test]
-    fn next_free_endpoint_variants() {
-        let cases: Vec<(String, bool)> = vec![
-            ("unit-core".into(), true),        // happy path
-            ("x".repeat(UDS_MAX + 64), false), // guaranteed overflow
-        ];
+    fn fixed_socket_recovery() {
+        assert!(UdsClient::endpoint(&"x".repeat(UDS_MAX + 1), None).is_err());
+        let path = UdsClient::endpoint("unit-core", None).unwrap();
+        let host = path.to_str().unwrap();
+        let client = || UdsClient::new("unit-core", Some(host), RequestTimeout::default()).unwrap();
+        let bind = || {
+            let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+            socket.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+            socket
+        };
+        let alias = path
+            .parent()
+            .unwrap()
+            .join(".")
+            .join(path.file_name().unwrap());
+        let key = SocketId::endpoint_key(host).unwrap();
+        assert_eq!(
+            SocketId::endpoint_key(alias.to_str().unwrap()).unwrap(),
+            key
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            SocketId::endpoint_key(&host.replace("unit-core", "UNIT-CORE")).unwrap(),
+            key
+        );
 
-        for (exe, should_succeed) in cases {
-            let res = UdsClient::next_free_id(&exe, None, 3);
-            if should_succeed {
-                let (path, _) = res.expect("expected Ok");
-                assert!(
-                    std::fs::metadata(&path).is_err(),
-                    "socket file should have been cleaned up"
-                );
-            } else {
-                assert!(res.is_err(), "expected Err for oversize path");
-            }
-        }
+        // A socket present before first contact may belong to someone else.
+        let losing = client();
+        let winner = bind();
+        drop(client());
+        assert!(
+            matches!(losing.stop(), Err(ClientError::Setup { reason }) if reason.contains("unit-core"))
+        );
+        drop(winner);
+        std::fs::remove_file(&path).expect("a competing client removed the winner's socket");
+
+        let listener = bind();
+        listener.listen(8).unwrap();
+        let owner = client();
+        drop(owner.open_stream(Duration::from_secs(1)).unwrap());
+        let id = owner.socket_id().unwrap();
+        assert!(matches!(owner.stop(), Err(ClientError::Setup { .. })));
+        drop(listener);
+        assert_eq!(SocketId::at(&path).unwrap(), Some(id));
+        owner.stop().unwrap();
+        assert!(!path.try_exists().unwrap());
+
+        let stopped_server = || {
+            let owner = client();
+            let listener = bind();
+            listener.listen(1).unwrap();
+            drop(owner.open_stream(Duration::from_secs(1)).unwrap());
+            owner
+        };
+        stopped_server().stop().unwrap();
+        assert!(!path.try_exists().unwrap(), "dead socket was left behind");
+
+        // A new owner has bound the path but may not yet be listening.
+        let old = stopped_server();
+        let previous = path.with_extension("old");
+        std::fs::rename(&path, &previous).unwrap();
+        let next = bind();
+        assert!(!old.socket_id().unwrap().reclaim(&path).unwrap());
+        next.listen(1).unwrap();
+        assert_eq!(
+            old.open_stream(Duration::from_secs(1)).unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        old.stop().unwrap();
+        drop(next);
+        std::fs::remove_file(&path).expect("old client removed the new socket");
+        std::fs::remove_file(previous).unwrap();
+
+        // Swap in an ordinary file after the probe, before the final removal.
+        let old = stopped_server();
+        let observed = SocketFile::open(&path).unwrap().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"replacement").unwrap();
+        assert!(!observed.remove(&path).unwrap());
+        old.stop().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        std::fs::remove_file(path).unwrap();
     }
 
     /* ───────────────────────── unified UDS response scenarios ─────────────────────── */
@@ -828,8 +1040,7 @@ mod tests {
         ];
 
         for case in cases {
-            let (sock_path, _) =
-                UdsClient::next_free_id(&case.name, None, 3).expect("should get a free path");
+            let sock_path = UdsClient::endpoint(&case.name, None).expect("should get a free path");
             let _srv = spawn_uds_server(&sock_path, case.http.as_bytes(), case.keep_open);
 
             let mut client = UdsClient::dummy();
@@ -863,7 +1074,10 @@ mod tests {
     fn client_error_paths() {
         // invalid address → connect_stream must error
         let dummy = UdsClient::dummy();
-        assert!(dummy.connect_stream().is_err(), "invalid path must error");
+        assert!(
+            dummy.connect_stream(Duration::from_secs(1)).is_err(),
+            "invalid path must error"
+        );
 
         // stop() is idempotent
         let c = UdsClient::dummy();

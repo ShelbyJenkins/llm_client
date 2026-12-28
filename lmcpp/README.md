@@ -43,9 +43,19 @@ fn main() -> LmcppResult<()> {
     )?;
 
     println!("Completion response: {:#?}", res.content);
-    Ok(())
+    server.stop()?;
+    lmcpp::shutdown()
 }
 ```
+
+Stop each server before calling `lmcpp::shutdown()` once at application exit.
+Dropping a server terminates its child and leaves registration cleanup to a later launch.
+A fixed socket can be recovered after a crash if lmcpp recorded its identity on connection.
+If the child exits before that point, lmcpp leaves the socket in place and reports the path.
+Verify that no listener owns it before removing it.
+
+The real-server tests use temporary toolchains and registries. Set `LMCPP_TEST_MODEL` to a local
+GGUF file and run `cargo test --features integration-tests --test process --test multiple --test workflow`.
 
 ```sh
 cargo run --bin lmcpp-server-cli -- -m /path/to/local/model.gguf

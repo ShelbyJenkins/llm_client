@@ -1,76 +1,16 @@
-//! Internal *recipe engine* for the **llama-cpp tool-chain**
-//! =========================================================
-//!
-//! This module holds the *state machine* that actually **builds**, **downloads**,
-//! **fingerprints**, and **publishes** a `llama-server` executable.  It is a
-//! **private implementation detail** – everything here is consumed by
-//! `builder.rs`, never by end-users.
-//!
-//! # Responsibilities
-//!
-//! 1. **Cache layout & paths**  
-//!    * Figures out the root directory (`resolve_root`) from an explicit
-//!      override, an environment variable (`LLAMA_CPP_INSTALL_DIR`),
-//!      or `directories::ProjectDirs`.
-//!    * Creates deterministic sub-directories
-//!      `…/<version>/working_dir` and `…/<version>/bin` on the **same file-system**
-//!      to allow atomic moves.
-//!
-//! 2. **Exclusive access**  
-//!    * Guards each `<version>` directory with **two** layers of locking:  
-//!       • an *in-process* `Mutex` (one per path, leaked for `'static`)  
-//!       • a *cross-process* advisory `flock` on `"<version>.lock"`  
-//!    The helper `lock_file` returns **both** guards to the caller, guaranteeing
-//!    that no competing thread or process can corrupt an ongoing build/install.
-//!
-//! 3. **Build / install pipelines**  
-//!    * `build_from_source`: source download → CMake configure → build.  
-//!    * `install_prebuilt`: download an official archive and extract it.  
-//!    Selection is driven by [`LmcppBuildInstallMode`].
-//!
-//! 4. **Fingerprinting & drift detection**  
-//!    * Persists [`LmcppToolchainState`] via `confy` (one `state.toml` per
-//!      `repo_tag × backend`) in the `<version>` directory.
-//!    * `fingerprint_matches` rejects stale binaries when the build args
-//!      or status no longer line up with the current request.
-//!
-//! 5. **Failure handling & self-healing**  
-//!    * Every attempt first empties the `working_dir` and `bin` directories, so
-//!      it starts from scratch.
-//!
-//! 6. **Finalisation**  
-//!    * Marks the fresh binary as executable (Unix).  
-//!    * Atomically replaces `bin/` with a single `rename`, so readers never see
-//!      a half-populated directory.  
-//!    * Resets `working_dir` to keep the cache tidy.
-//!
-//! # Why lock *twice*?
-//!
-//! *The mutex* protects against races inside **one** process (tests spawning
-//! multiple threads, for instance).  
-//! *The `flock`* extends the same guarantee to **other** processes that might
-//! share the cache (parallel CI jobs, multiple shells, etc.).  Holding the file
-//! handle open for the full lifetime of the guard prevents silent unlocks on
-//! Windows.
-//!
-//! # Error strategy
-//!
-//! All public helpers return `LmcppResult<T>`.  The outer caller
-//! (`LmcppToolChain`) decides whether to propagate or recover.
-//!
-//! **Never** import this module directly from application code; rely on
-//! `LmcppToolChain` instead.
+//! Installation records identify the two managed directories and published
+//! server. The per-version filesystem lock spans inspection and publication.
+//! Holobase transactions only persist transitions between these steps.
 
 use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError, Weak},
 };
 
 use fs4::fs_std::FileExt;
-use serde::{Deserialize, Serialize};
 
 use super::{
     backend::{ServerBackend, ServerCheck},
@@ -78,21 +18,24 @@ use super::{
 };
 use crate::{
     error::{LmcppError, LmcppResult},
-    server::types::file::{ValidDir, ValidFile},
+    server::{
+        persistence::{
+            FileId,
+            installations::{Backend, Installation, InstallationKey, InstallationRecord},
+        },
+        types::file::{ValidDir, ValidFile},
+    },
 };
-
-static IN_PROC_LOCKS: OnceLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> = OnceLock::new();
 
 pub struct LmcppRecipe {
     backend: ServerBackend,
-    pub cfg: LmcppToolchainState,
-    pub mode: LmcppBuildInstallMode,
-    pub expected_build_args: ArgSet,
-    pub root_dir: ValidDir,
-    pub working_dir: ValidDir,
-    pub bin_dir: ValidDir,
-    pub version: String,
-    pub state_file: PathBuf,
+    key: InstallationKey,
+    initial: Option<InstallationRecord>,
+    mode: LmcppBuildInstallMode,
+    expected_build_args: ArgSet,
+    root_dir: ValidDir,
+    version: String,
+    lock: Arc<Mutex<()>>,
 }
 
 impl LmcppRecipe {
@@ -137,85 +80,92 @@ impl LmcppRecipe {
             ServerBackend::DownloadCuda(cuda) => format!("{version}_{cuda}"),
             _ => version,
         };
-        let root_dir = Self::resolve_root(override_root.as_deref(), if_missing)?;
-        let working_dir = if_missing.dir(root_dir.join(&version).join("working_dir"))?;
-        let bin_dir = if_missing.dir(root_dir.join(&version).join("bin"))?;
-
-        // Ensure the working_dir and bin_dir exist inside root_dir, and all are on the same filesystem.
-        #[cfg(debug_assertions)]
-        {
-            debug_assert!(working_dir.starts_with(&root_dir), "must be in root_dir");
-            debug_assert!(bin_dir.starts_with(&root_dir), "must be in root_dir");
-            #[cfg(unix)] // Linux, macOS, *BSD
-            {
-                use std::os::unix::fs::MetadataExt;
-                let dev_root = std::fs::metadata(&root_dir).unwrap().dev();
-                debug_assert!(
-                    dev_root == std::fs::metadata(&working_dir).unwrap().dev()
-                        && dev_root == std::fs::metadata(&bin_dir).unwrap().dev(),
-                    "root_dir, working_dir and bin_dir must be on the same filesystem"
-                );
-            }
-
-            #[cfg(windows)]
-            {
-                // ── 1. Canonicalise once and keep the PathBufs alive ─────────────────────────
-                let root_canon = root_dir.canonicalize().unwrap();
-                let working_canon = working_dir.canonicalize().unwrap();
-                let bin_canon = bin_dir.canonicalize().unwrap();
-
-                // ── 2. Take the drive component from each canonical path ─────────────────────
-                let root_drive = root_canon.components().next().unwrap();
-                let working_drive = working_canon.components().next().unwrap();
-                let bin_drive = bin_canon.components().next().unwrap();
-
-                // ── 3. Assert they’re all the same ────────────────────────────────────────────
-                debug_assert!(
-                    root_drive == working_drive && root_drive == bin_drive,
-                    "root_dir, working_dir and bin_dir must be on the same drive"
-                );
-            }
+        if version.contains(['/', '\\']) {
+            return Err(LmcppError::InvalidConfig {
+                field: "repo_tag",
+                reason: "the installation must fit in a single directory name".into(),
+            });
         }
-
-        // Kept next to the build it describes.
-        let state_file = root_dir.join(&version).join("state.toml");
-        let cfg = Self::load_cfg(&state_file, repo_tag, compute_backend)?;
-
+        let key = InstallationKey {
+            repo_tag: repo_tag.to_owned(),
+            backend: match backend {
+                ServerBackend::Cpu => Backend::Cpu,
+                #[cfg(target_os = "macos")]
+                ServerBackend::Metal => Backend::Metal,
+                #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+                ServerBackend::LocalCuda => Backend::LocalCuda,
+                #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+                ServerBackend::DownloadCuda(version) => match version {
+                    CudaVersion::V12 => Backend::Cuda12,
+                    CudaVersion::V13 => Backend::Cuda13,
+                },
+                #[cfg(all(
+                    feature = "vulkan",
+                    target_arch = "x86_64",
+                    any(windows, target_os = "linux")
+                ))]
+                ServerBackend::Vulkan => Backend::Vulkan,
+            },
+        };
+        let root_dir = Self::resolve_root(override_root.as_deref(), if_missing)?;
+        // Only used to detect publication of a different configuration while waiting.
+        let initial = match if_missing {
+            IfMissing::Create => key.load(&root_dir)?,
+            IfMissing::Fail => None,
+        };
+        // Only recipes for the same version share the in-process lock.
+        static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
+            LazyLock::new(Mutex::default);
+        let lock = {
+            let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            locks.retain(|_, lock| lock.strong_count() != 0);
+            let slot = locks.entry(root_dir.join(&version)).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(Mutex::new(()));
+                *slot = Arc::downgrade(&lock);
+                lock
+            })
+        };
         Ok(Self {
+            lock,
             backend,
-            cfg,
+            initial,
             mode: *mode,
             root_dir,
-            working_dir,
-            bin_dir,
             version,
-            state_file,
+            key,
             expected_build_args,
         })
     }
 
-    pub fn run(&mut self) -> LmcppResult<(LmcppToolchainOutcome, Vec<ServerDevice>)> {
+    pub fn run(&self) -> LmcppResult<(LmcppToolchainOutcome, Vec<ServerDevice>)> {
         let t0 = std::time::Instant::now();
-
-        // Only installing something needs the lock.
-        if let Ok(mut outcome) = self.validate()
-            && let ServerCheck::Ready(devices) = self.backend.check_installation(&outcome)?
-        {
-            outcome.duration = t0.elapsed();
-            return Ok((outcome, devices));
-        }
-
-        let _lock = self.lock_file(IfHeld::Wait)?;
-        let mut outcome = self.run_locked()?;
+        let _lock = self.lock_file(Access::Install)?;
+        let stored = self.key.load(&self.root_dir)?;
+        let changed = stored != self.initial;
+        let dirs = self.directories(IfMissing::Create)?;
+        let mut record = dirs.inspect(stored)?;
+        let mut outcome = match self.outcome(&dirs, &record) {
+            Err(LmcppError::Fingerprint { .. })
+                if !changed || matches!(record.state, Installation::Incomplete(_)) =>
+            {
+                record = self.run_locked(&dirs, record)?;
+                self.outcome(&dirs, &record)?
+            }
+            outcome => outcome?,
+        };
         let devices = match self.backend.check_installation(&outcome)? {
             ServerCheck::Ready(devices) => devices,
             #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
             ServerCheck::MissingCudaRuntime(e) => {
-                self.install_cuda_runtime(&outcome).map_err(|cause| {
-                    LmcppError::ServerLaunch(format!(
-                        "{e}\nCould not install the CUDA runtime: {cause}"
-                    ))
-                })?;
+                self.invalidate(&record)?;
+                self.install_cuda_runtime(&dirs, &outcome)
+                    .map_err(|cause| {
+                        LmcppError::ServerLaunch(format!(
+                            "{e}\nCould not install the CUDA runtime: {cause}"
+                        ))
+                    })?;
+                self.key.store(&self.root_dir, Some(&record))?;
                 self.backend.check_devices(outcome.bin_path())?
             }
         };
@@ -223,81 +173,89 @@ impl LmcppRecipe {
         Ok((outcome, devices))
     }
 
-    fn run_locked(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
-        let t0 = std::time::Instant::now();
-        // Whoever held the lock may have installed what we need.
-        let stored = Self::load_cfg(
-            &self.state_file,
-            &self.cfg.repo_tag,
-            self.cfg.compute_backend,
-        )?;
-        let changed = stored != self.cfg;
-        self.cfg = stored;
-        match self.validate() {
-            Ok(outcome) => return Ok(outcome),
-            // It was installed just now with other settings, so somebody is about to use it.
-            Err(e @ LmcppError::Fingerprint { .. })
-                if changed && self.cfg.status != LmcppBuildInstallStatus::NotBuiltOrInstalled =>
-            {
-                return Err(e);
-            }
-            Err(_) => {}
-        }
-
-        self.reset_toolchain()?;
-        let working_dir = self.attempt_dir()?;
-        let bin_path = match self.mode {
+    fn run_locked(
+        &self,
+        dirs: &InstallationDirs,
+        current: InstallationRecord,
+    ) -> LmcppResult<InstallationRecord> {
+        self.reset_toolchain(dirs, &current)?;
+        let working_dir = dirs.attempt_dir()?;
+        match self.mode {
             LmcppBuildInstallMode::Download => self.install_prebuilt(&working_dir),
             LmcppBuildInstallMode::Build => self.build_from_source(&working_dir),
         }
-        .and_then(|src_binary| self.finalise(src_binary))
-        .inspect_err(|e| crate::error!("Failed to run recipe for {}: {e}", Self::RECIPE_NAME))?;
-
-        let duration = t0.elapsed();
-
-        crate::trace!(
-            "{} build/install completed in {:02}:{:02}:{:02}.{:03} for {}",
-            Self::RECIPE_NAME,
-            duration.as_secs() / 3600,
-            (duration.as_secs() % 3600) / 60,
-            duration.as_secs() % 60,
-            duration.subsec_millis(),
-            self.root_dir.display()
-        );
-
-        self.store_cfg()?;
-        Ok(self.outcome(bin_path, duration))
+        .and_then(|src_binary| self.finalise(dirs, current.working, src_binary))
+        .inspect_err(|e| crate::error!("Failed to run recipe for {}: {e}", Self::RECIPE_NAME))
     }
 
-    pub fn validate(&mut self) -> LmcppResult<LmcppToolchainOutcome> {
+    pub fn validate(&self) -> LmcppResult<LmcppToolchainOutcome> {
         let t0 = std::time::Instant::now();
-        let bin_path = ValidFile::find_specific_file(&self.bin_dir, LMCPP_SERVER_EXECUTABLE)?;
-
-        self.fingerprint_matches()?;
-        Ok(self.outcome(bin_path, t0.elapsed()))
+        let _lock = self.lock_file(Access::Validate)?;
+        let stored = self.key.read_existing(&self.root_dir)?;
+        let dirs = self.directories(IfMissing::Fail)?;
+        let record = dirs.inspect(stored)?;
+        let mut outcome = self.outcome(&dirs, &record)?;
+        outcome.duration = t0.elapsed();
+        Ok(outcome)
     }
 
-    fn outcome(&self, bin_path: ValidFile, duration: std::time::Duration) -> LmcppToolchainOutcome {
-        LmcppToolchainOutcome {
-            duration,
-            bin_path,
-            status: self.cfg.status.clone(),
-            repo_tag: self.cfg.repo_tag.clone(),
-            compute_backend: self.cfg.compute_backend,
+    fn outcome(
+        &self,
+        dirs: &InstallationDirs,
+        record: &InstallationRecord,
+    ) -> LmcppResult<LmcppToolchainOutcome> {
+        Ok(LmcppToolchainOutcome {
+            status: self.fingerprint_matches(&record.state)?,
+            bin_path: ValidFile::new(dirs.bin.join(LMCPP_SERVER_EXECUTABLE))?,
+            duration: std::time::Duration::ZERO,
+            repo_tag: self.key.repo_tag.clone(),
+            compute_backend: self.backend.compute_backend(),
             executable_name: LMCPP_SERVER_EXECUTABLE.to_string(),
+        })
+    }
+
+    pub fn remove(&self) -> LmcppResult<()> {
+        let _lock = self.lock_file(Access::Remove)?;
+        let stored = self.key.load(&self.root_dir)?;
+        let dirs = self.directories(IfMissing::Create)?;
+        let current = dirs.inspect(stored)?;
+        self.invalidate(&current)?;
+        dirs.working.remove()?;
+        dirs.bin.remove()?;
+        let dir = self.root_dir.join(&self.version);
+        if let Err(e) = std::fs::remove_dir(&dir)
+            && e.kind() != ErrorKind::DirectoryNotEmpty
+        {
+            return Err(LmcppError::file_system(
+                "remove installation directory",
+                dir,
+                e,
+            ));
         }
+        self.key.store(&self.root_dir, None)
     }
 
-    pub fn remove(&mut self) -> LmcppResult<()> {
-        // Make sure we are the only process touching this tree ──────────────
-        let _lock = self.lock_file(IfHeld::Fail)?;
-
-        // The root may hold other versions and files that are not ours.
-        ValidDir::new(self.root_dir.join(&self.version))?.remove()
+    fn directories(&self, if_missing: IfMissing) -> LmcppResult<InstallationDirs> {
+        // Resolve each component only while holding this version's filesystem lock.
+        let managed = |path: PathBuf| {
+            let dir = if_missing.dir(&path)?;
+            if dir.as_ref() != path {
+                return Err(LmcppError::InvalidConfig {
+                    field: "installation directory",
+                    reason: format!("{} resolves to {}", path.display(), dir.display()),
+                });
+            }
+            Ok(dir)
+        };
+        let version = managed(self.root_dir.join(&self.version))?;
+        Ok(InstallationDirs {
+            working: managed(version.join("working_dir"))?,
+            bin: managed(version.join("bin"))?,
+        })
     }
 
-    fn install_prebuilt(&mut self, working_dir: &ValidDir) -> LmcppResult<ValidFile> {
-        let repo_tag = &self.cfg.repo_tag;
+    fn install_prebuilt(&self, working_dir: &ValidDir) -> LmcppResult<ValidFile> {
+        let repo_tag = &self.key.repo_tag;
         let file = self.backend.archive()?;
         let url = format!(
             "{}/releases/download/{repo_tag}/llama-{repo_tag}-bin-{file}",
@@ -309,22 +267,23 @@ impl LmcppRecipe {
         } else {
             super::zip::download_and_extract_tar(&url, working_dir, "llama_cpp_binary", 0)?;
         }
-        let bin_path = ValidFile::find_specific_file(working_dir, LMCPP_SERVER_EXECUTABLE)?;
-        self.cfg.status = LmcppBuildInstallStatus::Installed;
-        self.cfg.actual_build_args = ArgSet::default();
-        Ok(bin_path)
+        ValidFile::find_specific_file(working_dir, LMCPP_SERVER_EXECUTABLE)
     }
 
     /// Puts NVIDIA's CUDA libraries next to the server.
     #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
-    fn install_cuda_runtime(&self, outcome: &LmcppToolchainOutcome) -> LmcppResult<()> {
+    fn install_cuda_runtime(
+        &self,
+        dirs: &InstallationDirs,
+        outcome: &LmcppToolchainOutcome,
+    ) -> LmcppResult<()> {
         let tag = &outcome.repo_tag;
         let release = format!("{}/releases/download/{tag}", Self::LLAMA_CPP_REPO_URL);
         let archive = self.backend.archive()?;
 
         // Unpacked elsewhere, so that a half-written file never gets next to the server.
-        let _ = self.working_dir.reset();
-        let unpacked = self.attempt_dir()?;
+        let _ = dirs.working.reset();
+        let unpacked = dirs.attempt_dir()?;
         if cfg!(windows) {
             let url = format!("{release}/cudart-llama-bin-{archive}");
             super::zip::download_and_extract_zip(&url, &unpacked, "cudart")?;
@@ -341,23 +300,16 @@ impl LmcppRecipe {
         };
         move_libraries()
             .map_err(|e| LmcppError::file_system("move the CUDA runtime", outcome.bin_dir(), e))?;
-        let _ = self.working_dir.reset();
+        let _ = dirs.working.reset();
         Ok(())
     }
 
-    /// A new folder in `working_dir`: if the last caller was killed, its compilers or `tar` may
-    /// still write to theirs.
-    fn attempt_dir(&self) -> LmcppResult<ValidDir> {
-        let attempt = uuid::Uuid::new_v4().simple().to_string();
-        ValidDir::new(self.working_dir.join(&attempt[..8]))
-    }
-
-    fn build_from_source(&mut self, working_dir: &ValidDir) -> LmcppResult<ValidFile> {
+    fn build_from_source(&self, working_dir: &ValidDir) -> LmcppResult<ValidFile> {
         super::cmake::cmake_is_available()?;
 
         let repo_url = Self::LLAMA_CPP_REPO_URL;
 
-        let url = format!("{repo_url}/archive/refs/tags/{}.zip", self.cfg.repo_tag);
+        let url = format!("{repo_url}/archive/refs/tags/{}.zip", self.key.repo_tag);
         let build_args: Vec<&str> = self
             .expected_build_args
             .iter()
@@ -367,10 +319,7 @@ impl LmcppRecipe {
         super::zip::download_and_extract_zip(&url, working_dir, "llama_cpp_repo")?;
         super::cmake::cmake_project_buildsystem(working_dir, &build_args)?;
         super::cmake::cmake_build_project(working_dir)?;
-        let bin_path = ValidFile::find_specific_file(working_dir, LMCPP_SERVER_EXECUTABLE)?;
-        self.cfg.status = LmcppBuildInstallStatus::Built;
-        self.cfg.actual_build_args = self.expected_build_args.clone();
-        Ok(bin_path)
+        ValidFile::find_specific_file(working_dir, LMCPP_SERVER_EXECUTABLE)
     }
 
     fn resolve_root(
@@ -414,202 +363,137 @@ impl LmcppRecipe {
         Ok(p)
     }
 
-    fn fingerprint_matches(&self) -> LmcppResult<()> {
-        let expected = match self.mode {
-            LmcppBuildInstallMode::Download => LmcppBuildInstallStatus::Installed,
-            LmcppBuildInstallMode::Build => LmcppBuildInstallStatus::Built,
-        };
-        if self.cfg.status != expected {
-            return Err(LmcppError::Fingerprint {
-                reason: format!("expected {expected:?}, found {:?}", self.cfg.status),
-            });
-        }
-        if self.mode == LmcppBuildInstallMode::Build
-            && self.expected_build_args != self.cfg.actual_build_args
-        {
-            return Err(LmcppError::Fingerprint {
+    fn fingerprint_matches(&self, state: &Installation) -> LmcppResult<LmcppBuildInstallStatus> {
+        match (self.mode, state) {
+            (LmcppBuildInstallMode::Download, Installation::Installed(_)) => {
+                Ok(LmcppBuildInstallStatus::Installed)
+            }
+            (LmcppBuildInstallMode::Build, Installation::Built(_, args)) => {
+                if self.expected_build_args.iter().ne(args) {
+                    return Err(LmcppError::Fingerprint {
+                        reason: format!(
+                            "expected build arguments {:?}, found {:?}",
+                            self.expected_build_args, args
+                        ),
+                    });
+                }
+                Ok(LmcppBuildInstallStatus::Built)
+            }
+            _ => Err(LmcppError::Fingerprint {
                 reason: format!(
-                    "expected build arguments {:?}, found {:?}",
-                    self.expected_build_args, self.cfg.actual_build_args
+                    "no complete {:?} installation for {}",
+                    self.mode, self.version
                 ),
-            });
+            }),
         }
-
-        Ok(())
     }
 
-    fn load_cfg(
-        state_file: &Path,
-        repo_tag: &str,
-        compute_backend: ComputeBackend,
-    ) -> LmcppResult<LmcppToolchainState> {
-        // `confy` would create the file, but only the holder of the lock may write it.
-        let exists = state_file
-            .try_exists()
-            .map_err(|e| LmcppError::file_system("loading toolchain state", state_file, e))?;
-        if !exists {
-            return Ok(LmcppToolchainState {
-                repo_tag: repo_tag.to_owned(),
-                compute_backend,
-                status: LmcppBuildInstallStatus::NotBuiltOrInstalled,
-                actual_build_args: ArgSet::default(),
-            });
-        }
-        // confy requires a default for a missing file. A stored state always has an identity.
-        let cfg: Option<LmcppToolchainState> = confy::load_path(state_file).map_err(|e| {
-            LmcppError::file_system(
-                "loading toolchain state",
-                state_file,
-                std::io::Error::other(e.to_string()),
-            )
-        })?;
-        cfg.filter(|cfg| cfg.repo_tag == repo_tag && cfg.compute_backend == compute_backend)
-            .ok_or_else(|| LmcppError::Fingerprint {
-                reason: format!(
-                    "cached tag or backend does not match {repo_tag} {compute_backend}"
-                ),
-            })
+    fn invalidate(&self, current: &InstallationRecord) -> LmcppResult<()> {
+        self.key.store(
+            &self.root_dir,
+            Some(&InstallationRecord {
+                state: Installation::Incomplete(current.binary()),
+                working: current.working,
+                bin: current.bin,
+            }),
+        )
     }
 
-    fn store_cfg(&self) -> LmcppResult<()> {
-        // Renamed into place, so that nobody reads a half-written file.
-        let new_file = self.state_file.with_extension("new");
-        confy::store_path(&new_file, &self.cfg)
-            .map_err(|e| std::io::Error::other(e.to_string()))
-            .and_then(|()| {
-                // Windows refuses to replace a file that a virus scanner has open.
-                std::fs::rename(&new_file, &self.state_file)
-                    .or_else(|_| std::fs::copy(&new_file, &self.state_file).map(|_| ()))
-            })
-            .map_err(|e| LmcppError::file_system("saving toolchain state", &self.state_file, e))
+    fn reset_toolchain(
+        &self,
+        dirs: &InstallationDirs,
+        current: &InstallationRecord,
+    ) -> LmcppResult<()> {
+        self.invalidate(current)?;
+        // Interrupted compilers can still have files open in their own attempt directory.
+        let _ = dirs.working.reset();
+        dirs.bin.reset()
     }
 
-    fn reset_toolchain(&mut self) -> LmcppResult<()> {
-        // Stored first, so that a half-emptied folder never counts as installed.
-        self.cfg.status = LmcppBuildInstallStatus::NotBuiltOrInstalled;
-        self.store_cfg()?;
-        // What cannot be deleted yet does no harm, and the next install deletes it.
-        let _ = self.working_dir.reset();
-        self.bin_dir.reset()
-    }
-
-    fn finalise(&self, src_binary: ValidFile) -> LmcppResult<ValidFile> {
-        self.fingerprint_matches()?;
-        // ── 1  Make the fresh binary executable (Unix only) ───────────────
+    fn finalise(
+        &self,
+        dirs: &InstallationDirs,
+        working: FileId,
+        src_binary: ValidFile,
+    ) -> LmcppResult<InstallationRecord> {
         src_binary.make_executable()?;
-
-        // ── 2  Atomically publish “bin/” inside root_dir ──────────────────
-        let src_dir = src_binary.parent().ok_or_else(|| LmcppError::FileSystem {
-            operation: "get src_dir from src_binary",
-            path: src_binary.to_path_buf(),
-            source: std::io::Error::new(
-                ErrorKind::Other,
-                "Failed to determine parent directory of the binary".to_string(),
-            ),
+        let src_dir = src_binary
+            .parent()
+            .expect("an absolute regular file has a parent");
+        let binary = InstallationDirs::identity(&src_binary)?;
+        let mut record = InstallationRecord {
+            working,
+            bin: InstallationDirs::identity(src_dir)?,
+            state: Installation::Incomplete(Some(binary)),
+        };
+        // A crash can leave either an empty destination or this exact directory
+        // at bin/. A different, nonempty directory is never ours to reset.
+        self.key.store(&self.root_dir, Some(&record))?;
+        std::fs::remove_dir(&dirs.bin).map_err(|e| {
+            LmcppError::file_system("remove empty bin directory", dirs.bin.as_ref(), e)
         })?;
-
-        if self.bin_dir.exists() {
-            self.bin_dir.remove()?;
+        std::fs::rename(src_dir, &dirs.bin).map_err(|e| {
+            LmcppError::file_system("move src_dir to bin_dir", dirs.bin.as_ref(), e)
+        })?;
+        let _ = dirs.working.reset();
+        if InstallationDirs::identity(&dirs.bin.join(LMCPP_SERVER_EXECUTABLE))? != binary {
+            return Err(LmcppError::Fingerprint {
+                reason: format!("server changed during publication of {}", self.version),
+            });
         }
-
-        std::fs::rename(src_dir, &self.bin_dir).map_err(|e| {
-            LmcppError::file_system("move src_dir to bin_dir", self.bin_dir.as_ref(), e)
-        })?;
-
-        // ── 3  Reset working_dir for next attempt ─────────────────────────
-        let _ = self.working_dir.reset();
-
-        // ── 4  Final integrity check ──────────────────────────────────────
-        ValidFile::find_specific_file(&self.bin_dir, LMCPP_SERVER_EXECUTABLE)
-    }
-
-    /// Acquire both an **in-process** (`Mutex`) and **cross-process**
-    /// (filesystem) lock for this tool-chain directory/version.
-    ///
-    /// Returns a tuple holding:
-    /// 1. `File`  – the open handle whose exclusive advisory lock keeps
-    ///               *other processes* out.
-    /// 2. `MutexGuard<'static, ()>` – the guard that keeps *other threads in
-    ///               this process* out.
-    ///
-    /// The guard’s `'static` lifetime is achieved by leaking one
-    /// `Mutex<()>` per unique lock-file path.  That lets us return a guard
-    /// that lives as long as the program, while never exposing the `Mutex`
-    /// itself to callers.
-    fn lock_file(&self, if_held: IfHeld) -> LmcppResult<(File, MutexGuard<'static, ()>)> {
-        let lock_path = self.root_dir.join(format!("{}.lock", self.version));
-
-        // ────────────────────────────────────────────────────────────────
-        // 1. In-process lock  (blocks other threads in *this* process)
-        // ────────────────────────────────────────────────────────────────
-        //
-        // We keep a global map   PathBuf → &'static Mutex<()>
-        // so every unique path gets its own process-wide mutex.
-        //
-        // • The OnceLock ensures the map is initialised exactly once.
-        // • We lock the map only long enough to look up / create the entry.
-        // • Box::leak turns the Mutex into a leaked ’static reference,
-        //   making guards valid for ’static and therefore returnable.
-        let guard = {
-            let mut map = IN_PROC_LOCKS
-                .get_or_init(|| Mutex::new(HashMap::new()))
-                .lock()
-                .unwrap();
-
-            // Fetch or create the leaked mutex for this path.
-            let m: &'static Mutex<()> = *map
-                .entry(lock_path.clone())
-                .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))));
-
-            // Waiting for this version must not hold up the others.
-            drop(map);
-
-            match if_held {
-                // If the holder panicked, `run` starts over, as it does after a killed process.
-                IfHeld::Wait => m.lock().unwrap_or_else(PoisonError::into_inner),
-                IfHeld::Fail => match m.try_lock() {
-                    Ok(guard) => guard,
-                    Err(TryLockError::Poisoned(e)) => e.into_inner(),
-                    Err(e) => {
-                        return Err(LmcppError::file_system(
-                            "tool-chain dir is already being modified by another thread",
-                            self.root_dir.as_ref(),
-                            std::io::Error::new(ErrorKind::Other, e.to_string()),
-                        ));
-                    }
-                },
+        record.state = match self.mode {
+            LmcppBuildInstallMode::Download => Installation::Installed(binary),
+            LmcppBuildInstallMode::Build => {
+                Installation::Built(binary, self.expected_build_args.iter().cloned().collect())
             }
         };
+        self.key.store(&self.root_dir, Some(&record))?;
+        Ok(record)
+    }
 
-        // ────────────────────────────────────────────────────────────────
-        // 2. Cross-process lock  (blocks other *processes*)
-        // ────────────────────────────────────────────────────────────────
-        //
-        // Create/open the lock file and request an exclusive advisory lock.
-        // The returned `File` must stay alive for the duration of the lock,
-        // so we return it to the caller.
+    fn lock_file(&self, access: Access) -> LmcppResult<(File, MutexGuard<'_, ()>)> {
+        let lock_path = self.root_dir.join(format!("{}.lock", self.version));
+        let guard = match access {
+            Access::Install | Access::Validate => {
+                self.lock.lock().unwrap_or_else(PoisonError::into_inner)
+            }
+            Access::Remove => match self.lock.try_lock() {
+                Ok(guard) => guard,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    return Err(LmcppError::file_system(
+                        "installation is in use by another thread",
+                        lock_path,
+                        std::io::Error::from(ErrorKind::WouldBlock),
+                    ));
+                }
+            },
+        };
+        // Validation must never create a lock file, even for a missing installation.
+        let read_only = matches!(access, Access::Validate);
         let file = OpenOptions::new()
             .read(true)
-            .write(true)
-            .create(true)
+            .write(!read_only)
+            .create(!read_only)
+            .truncate(false)
             .open(&lock_path)
             .map_err(|e| LmcppError::file_system("open lock file", &lock_path, e))?;
 
-        let locked = match if_held {
-            IfHeld::Wait => loop {
-                match file.lock_exclusive() {
-                    // A signal arrived; the lock is still held.
-                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                    locked => break locked.map(|()| true),
-                }
-            },
-            IfHeld::Fail => file.try_lock_exclusive(),
+        let locked = loop {
+            let result = match access {
+                Access::Validate => FileExt::lock_shared(&file).map(|()| true),
+                Access::Install => file.lock_exclusive().map(|()| true),
+                Access::Remove => file.try_lock_exclusive(),
+            };
+            match result {
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                result => break result,
+            }
         };
         match locked {
-            // Holding both `file` and `guard` now guarantees exclusive access.
             Ok(true) => Ok((file, guard)),
             Ok(false) => Err(LmcppError::file_system(
-                "tool-chain dir is already being modified by another *process*",
+                "installation is in use by another process",
                 lock_path,
                 std::io::Error::from(ErrorKind::WouldBlock),
             )),
@@ -622,12 +506,103 @@ impl LmcppRecipe {
     }
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Debug)]
-pub struct LmcppToolchainState {
-    repo_tag: String,
-    status: LmcppBuildInstallStatus,
-    compute_backend: ComputeBackend,
-    actual_build_args: ArgSet,
+struct InstallationDirs {
+    working: ValidDir,
+    bin: ValidDir,
+}
+
+impl InstallationDirs {
+    // A root-level record outlives a manually moved or replaced installation.
+    // Only empty directories can be adopted when ownership has changed.
+    fn inspect(&self, stored: Option<InstallationRecord>) -> LmcppResult<InstallationRecord> {
+        let working = Self::identity(&self.working)?;
+        let bin = Self::identity(&self.bin)?;
+        let mut changed = false;
+        for (dir, observed, expected) in [
+            (
+                &self.working,
+                working,
+                stored.as_ref().map(|row| row.working),
+            ),
+            (&self.bin, bin, stored.as_ref().map(|row| row.bin)),
+        ] {
+            if Some(observed) == expected {
+                continue;
+            }
+            changed = true;
+            let first = std::fs::read_dir(dir)
+                .and_then(|mut entries| entries.next().transpose())
+                .map_err(|e| LmcppError::file_system("inspect installation", dir.as_ref(), e))?;
+            if first.is_some() {
+                return Err(LmcppError::Fingerprint {
+                    reason: format!(
+                        "{} contains untracked files. Choose a new installation root or use the existing binary as a custom server.",
+                        dir.display()
+                    ),
+                });
+            }
+        }
+        let path = self.bin.join(LMCPP_SERVER_EXECUTABLE);
+        let binary = match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() => Some(Self::identity(&path)?),
+            Ok(_) => {
+                return Err(LmcppError::Fingerprint {
+                    reason: format!("{} is not a regular server file", path.display()),
+                });
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(LmcppError::file_system("inspect server", path, e)),
+        };
+        if binary.is_some() && binary != stored.as_ref().and_then(InstallationRecord::binary) {
+            return Err(LmcppError::Fingerprint {
+                reason: format!("{} is not the managed server binary", path.display()),
+            });
+        }
+        if !changed
+            && binary.is_some()
+            && let Some(record) = stored
+        {
+            return Ok(record);
+        }
+        Ok(InstallationRecord {
+            working,
+            bin,
+            state: Installation::Incomplete(binary),
+        })
+    }
+
+    fn identity(path: &Path) -> LmcppResult<FileId> {
+        #[cfg(unix)]
+        let id = path.symlink_metadata().and_then(|metadata| {
+            let id = FileId::from_metadata(&metadata);
+            // An inode alone can be reused after an installation is deleted.
+            if !id.has_creation_time() {
+                return Err(std::io::Error::new(
+                    ErrorKind::Unsupported,
+                    "the installation filesystem does not report creation times",
+                ));
+            }
+            Ok(id)
+        });
+        #[cfg(windows)]
+        let id = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            };
+            File::options()
+                .access_mode(FILE_READ_ATTRIBUTES.0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(path)
+                .and_then(|file| FileId::from_file(&file))
+        };
+        id.map_err(|e| LmcppError::file_system("identify installation artifact", path, e))
+    }
+
+    fn attempt_dir(&self) -> LmcppResult<ValidDir> {
+        let attempt = uuid::Uuid::new_v4().simple().to_string();
+        ValidDir::new(self.working.join(&attempt[..8]))
+    }
 }
 
 /// What to do about a folder that does not exist.
@@ -646,10 +621,10 @@ impl IfMissing {
     }
 }
 
-/// What to do while another thread or process holds the lock.
-enum IfHeld {
-    Wait,
-    Fail,
+enum Access {
+    Install,
+    Validate,
+    Remove,
 }
 
 #[cfg(test)]
@@ -658,256 +633,282 @@ mod tests {
 
     use super::*;
 
-    /* ────────────────────────────────────────────────────────────────
-     *  finalise() moves artefacts and validates fingerprint
-     * ───────────────────────────────────────────────────────────── */
-
-    #[test]
-    fn finalise_happy_path_moves_and_validates() -> LmcppResult<()> {
-        let tmp = tempdir().unwrap();
-        let override_root = Some(tmp.path().to_path_buf());
-
-        let mut recipe = LmcppRecipe::new(
-            &override_root,
+    fn recipe(
+        root: &Path,
+        mode: LmcppBuildInstallMode,
+        if_missing: IfMissing,
+    ) -> LmcppResult<LmcppRecipe> {
+        let mut args = ArgSet::default();
+        args.extend(["-DB=2".to_owned(), "-DA=1".to_owned(), "-DB=2".to_owned()]);
+        LmcppRecipe::new(
+            &Some(root.to_owned()),
             "v0",
             ServerBackend::Cpu,
-            &LmcppBuildInstallMode::Build, // fingerprint expects “Built”
-            ArgSet::default(),
+            &mode,
+            args,
+            if_missing,
+        )
+    }
+
+    fn publish(recipe: &LmcppRecipe) -> LmcppResult<InstallationDirs> {
+        let _lock = recipe.lock_file(Access::Install)?;
+        let dirs = recipe.directories(IfMissing::Create)?;
+        let current = dirs.inspect(recipe.key.load(&recipe.root_dir)?)?;
+        recipe.reset_toolchain(&dirs, &current)?;
+        let src = dirs.attempt_dir()?.join(LMCPP_SERVER_EXECUTABLE);
+        std::fs::write(&src, b"dummy").unwrap();
+        recipe.finalise(&dirs, current.working, ValidFile::new(src)?)?;
+        Ok(dirs)
+    }
+
+    #[test]
+    fn validation_rereads_the_fingerprint_without_mutating_the_cache() -> LmcppResult<()> {
+        let tmp = tempdir().unwrap();
+        let build = |if_missing| recipe(tmp.path(), LmcppBuildInstallMode::Build, if_missing);
+        let read_only = build(IfMissing::Fail)?;
+        assert!(read_only.validate().is_err());
+        assert!(read_only.key.read_existing(tmp.path())?.is_none());
+        assert!(std::fs::read_dir(tmp.path()).unwrap().next().is_none());
+
+        let first = build(IfMissing::Create)?;
+        let dirs = publish(&first)?;
+        let binary = dirs.bin.join(LMCPP_SERVER_EXECUTABLE);
+        let database = tmp.path().join(InstallationKey::FILE);
+        let before = std::fs::read(&database).unwrap();
+        assert_eq!(read_only.validate()?.bin_path(), binary);
+        assert_eq!(before, std::fs::read(&database).unwrap());
+        assert!(std::fs::read_dir(&dirs.working).unwrap().next().is_none());
+
+        // Both callers were prepared while the original matching binary was current.
+        let waiting = build(IfMissing::Create)?;
+        let stale = build(IfMissing::Fail)?;
+        let mut replacement = build(IfMissing::Create)?;
+        replacement.expected_build_args.insert("-DC=3".to_owned());
+        publish(&replacement)?;
+        assert!(matches!(
+            stale.validate(),
+            Err(LmcppError::Fingerprint { .. })
+        ));
+        assert!(matches!(waiting.run(), Err(LmcppError::Fingerprint { .. })));
+        replacement.validate()?;
+
+        let download = recipe(
+            tmp.path(),
+            LmcppBuildInstallMode::Download,
             IfMissing::Create,
         )?;
-
-        /* Make fingerprint consistent with a successful *build*. */
-        recipe.cfg.status = LmcppBuildInstallStatus::Built;
-
-        /* Seed bin/ with junk to ensure finalise wipes it. */
-        std::fs::create_dir_all(&recipe.bin_dir).unwrap();
-        std::fs::write(recipe.bin_dir.join("stale"), b"x").unwrap();
-
-        /* Produce a dummy `llama-server` inside working_dir/build_out/. */
-        let src_dir = recipe.working_dir.join("build_out");
-        std::fs::create_dir_all(&src_dir).unwrap();
-        let src_bin_path = src_dir.join(LMCPP_SERVER_EXECUTABLE);
-        std::fs::write(&src_bin_path, b"dummy-binary").unwrap();
-
-        // Convert path → ValidFile
-        let src_bin: ValidFile = src_bin_path.try_into()?;
-
-        recipe.cfg.actual_build_args = recipe.expected_build_args.clone();
-        /* Execute finalise(); it should
-         *   – chmod the binary
-         *   – move build_out/ → bin/
-         *   – empty working_dir/                                       */
-        let result = recipe.finalise(src_bin)?;
-
-        /*  ✅  Assertions                                               */
-        assert!(result.exists());
-        assert_eq!(
-            result.file_name().unwrap(),
-            std::ffi::OsStr::new(LMCPP_SERVER_EXECUTABLE)
-        );
-
-        // bin/ now contains **only** the fresh binary
-        let names: Vec<_> = std::fs::read_dir(&recipe.bin_dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(
-            names,
-            vec![std::ffi::OsString::from(LMCPP_SERVER_EXECUTABLE)]
-        );
-
-        // working_dir should be empty
-        assert!(
-            std::fs::read_dir(&recipe.working_dir)
-                .unwrap()
-                .next()
-                .is_none()
-        );
-
+        publish(&download)?;
+        assert!(matches!(
+            replacement.validate(),
+            Err(LmcppError::Fingerprint { .. })
+        ));
+        assert_eq!(download.run()?.0.status, LmcppBuildInstallStatus::Installed);
         Ok(())
     }
 
-    /// Create a minimal recipe rooted in a fresh temporary directory.
-    fn recipe_skeleton(mode: LmcppBuildInstallMode) -> LmcppRecipe {
-        let tmp_dir = tempfile::tempdir().unwrap();
-
-        let override_root = Some(tmp_dir.path().to_path_buf());
-
-        LmcppRecipe::new(
-            &override_root, // override_root
-            "test-tag",     // repo_tag
-            ServerBackend::Cpu,
-            &mode,
-            ArgSet::default(), // build_args
-            IfMissing::Create,
-        )
-        .expect("recipe construction must succeed")
+    #[test]
+    fn untracked_artifacts_survive_stale_or_missing_records() -> LmcppResult<()> {
+        for target in ["legacy", "bin", "working_dir", "binary"] {
+            let tmp = tempdir().unwrap();
+            let download = recipe(
+                tmp.path(),
+                LmcppBuildInstallMode::Download,
+                IfMissing::Create,
+            )?;
+            let dirs = if target == "legacy" {
+                let _lock = download.lock_file(Access::Install)?;
+                download.directories(IfMissing::Create)?
+            } else {
+                publish(&download)?
+            };
+            let binary = dirs.bin.join(LMCPP_SERVER_EXECUTABLE);
+            let untracked = match target {
+                "legacy" => binary,
+                "binary" => {
+                    std::fs::rename(&binary, tmp.path().join("old")).unwrap();
+                    binary
+                }
+                _ => {
+                    let dir = if target == "bin" {
+                        &dirs.bin
+                    } else {
+                        &dirs.working
+                    };
+                    if target == "working_dir" {
+                        let _lock = download.lock_file(Access::Install)?;
+                        download.invalidate(&download.key.load(tmp.path())?.unwrap())?;
+                    }
+                    std::fs::rename(dir, tmp.path().join("old")).unwrap();
+                    std::fs::create_dir(dir).unwrap();
+                    dir.join(LMCPP_SERVER_EXECUTABLE)
+                }
+            };
+            std::fs::write(&untracked, b"other").unwrap();
+            let reopened = recipe(
+                tmp.path(),
+                LmcppBuildInstallMode::Download,
+                IfMissing::Create,
+            )?;
+            assert!(matches!(
+                reopened.validate(),
+                Err(LmcppError::Fingerprint { .. })
+            ));
+            assert!(matches!(
+                reopened.run(),
+                Err(LmcppError::Fingerprint { .. })
+            ));
+            assert!(matches!(
+                reopened.remove(),
+                Err(LmcppError::Fingerprint { .. })
+            ));
+            assert_eq!(std::fs::read(untracked).unwrap(), b"other");
+        }
+        Ok(())
     }
-
-    /* ────────────────────────────────────────────
-     * Finger-print consistency checks
-     * ────────────────────────────────────────── */
 
     #[test]
-    fn detects_status_mismatch() {
-        let mut recipe = recipe_skeleton(LmcppBuildInstallMode::Build);
+    fn interrupted_publication_and_removal_can_resume_under_lock() -> LmcppResult<()> {
+        for renamed in [false, true] {
+            let tmp = tempdir().unwrap();
+            let download = || {
+                recipe(
+                    tmp.path(),
+                    LmcppBuildInstallMode::Download,
+                    IfMissing::Create,
+                )
+            };
+            let first = download()?;
+            let dirs = publish(&first)?;
+            let lock = first.lock_file(Access::Install)?;
+            let current = dirs.inspect(first.key.load(tmp.path())?)?;
+            first.reset_toolchain(&dirs, &current)?;
+            let stage = dirs.attempt_dir()?;
+            let binary = stage.join(LMCPP_SERVER_EXECUTABLE);
+            std::fs::write(&binary, b"unpublished").unwrap();
+            first.key.store(
+                tmp.path(),
+                Some(&InstallationRecord {
+                    working: current.working,
+                    bin: InstallationDirs::identity(&stage)?,
+                    state: Installation::Incomplete(Some(InstallationDirs::identity(&binary)?)),
+                }),
+            )?;
+            std::fs::remove_dir(&dirs.bin).unwrap();
+            // A new caller must not recreate bin while the publisher holds the lock.
+            let waiting = download()?;
+            assert!(!dirs.bin.exists());
+            if renamed {
+                std::fs::rename(&stage, &dirs.bin).unwrap();
+            }
+            drop(lock);
+            assert!(waiting.validate().is_err());
+            publish(&waiting)?;
+            waiting.validate()?;
 
-        // Pretend the binary was *installed* even though we are in Build mode.
-        recipe.cfg.status = LmcppBuildInstallStatus::Installed;
+            let waiter = download()?;
+            let sibling = tmp.path().join(&first.version).join("unrelated");
+            std::fs::write(&sibling, b"keep").unwrap();
+            waiting.remove()?;
+            assert!(!dirs.bin.exists() && !dirs.working.exists());
+            assert!(first.key.read_existing(tmp.path())?.is_none());
+            // This caller constructed its recipe before the other caller removed the tree.
+            publish(&waiter)?;
+            waiter.validate()?;
+            assert_eq!(std::fs::read(sibling).unwrap(), b"keep");
 
-        assert!(
-            recipe.fingerprint_matches().is_err(),
-            "status mismatch should be reported as an error"
-        );
+            // Retry a removal interrupted after deleting only the working directory.
+            let lock = waiter.lock_file(Access::Remove)?;
+            waiter.invalidate(&waiter.key.load(tmp.path())?.unwrap())?;
+            dirs.working.remove()?;
+            drop(lock);
+            download()?.remove()?;
+            assert!(first.key.read_existing(tmp.path())?.is_none());
+        }
+        Ok(())
     }
-
-    #[test]
-    fn install_then_build_invalidates_fingerprint() {
-        let tmp_dir = tempfile::tempdir().unwrap();
-        let root_dir = tmp_dir.path().to_path_buf();
-
-        /* ── 1. Simulate a successful *download* run ─────────────────── */
-        let mut install_recipe = LmcppRecipe::new(
-            &Some(root_dir.clone()),
-            "test-tag",
-            ServerBackend::Cpu,
-            &LmcppBuildInstallMode::Download,
-            ArgSet::default(),
-            IfMissing::Create,
-        )
-        .unwrap();
-
-        install_recipe.cfg.status = LmcppBuildInstallStatus::Installed;
-        install_recipe.store_cfg().unwrap(); // persist cache
-
-        /* ── 2. A new *build* invocation must see drift ──────────────── */
-        let build_recipe = LmcppRecipe::new(
-            &Some(root_dir),
-            "test-tag".into(),
-            ServerBackend::Cpu,
-            &LmcppBuildInstallMode::Build,
-            ArgSet::default(),
-            IfMissing::Create,
-        )
-        .unwrap();
-
-        assert!(
-            build_recipe.fingerprint_matches().is_err(),
-            "download cache must be invalid when switching to build mode"
-        );
-    }
-
-    /* ────────────────────────────────────────────
-     * In-process locking guarantees
-     * ────────────────────────────────────────── */
 
     #[test]
     fn in_process_lock_blocks_second_thread() {
-        // Temporary directory stays alive for the whole test.
-        let tmp_dir = tempfile::tempdir().unwrap();
-        let root_pb = tmp_dir.path().to_path_buf(); // clone the PathBuf
-
-        // Share the path between threads via Arc so every call can clone it.
-        let root_arc = std::sync::Arc::new(root_pb);
-
-        let new_recipe = {
-            // Move one Arc clone *into* the closure so it owns the path ('static).
-            let root_arc = root_arc.clone();
-            move || {
-                LmcppRecipe::new(
-                    &Some(root_arc.to_path_buf()),
-                    "v1",
-                    ServerBackend::Cpu,
-                    &LmcppBuildInstallMode::Build,
-                    ArgSet::default(),
-                    IfMissing::Create,
-                )
+        let tmp = tempdir().unwrap();
+        let build = || recipe(tmp.path(), LmcppBuildInstallMode::Build, IfMissing::Create).unwrap();
+        let first = build();
+        let _lock = first.lock_file(Access::Install).unwrap();
+        let recipe = build();
+        assert!(Arc::ptr_eq(&first.lock, &recipe.lock));
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            send.send(recipe.lock_file(Access::Remove).is_err())
+                .unwrap();
+        });
+        assert!(
+            receive
+                .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap()
-            }
-        };
-
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-
-        /* Thread A – acquires the lock and holds it briefly */
-        let barrier_a = barrier.clone();
-        let handle_a = std::thread::spawn({
-            let new_recipe = new_recipe.clone(); // only captures an `Arc`, therefore `Clone`
-            move || {
-                let recipe = new_recipe();
-                let _guard = recipe.lock_file(IfHeld::Fail).unwrap(); // owns both guards
-                barrier_a.wait(); // let B proceed
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-        });
-
-        /* Thread B – must fail with “already being modified by another thread” */
-        let barrier_b = barrier.clone();
-        let handle_b = std::thread::spawn(move || {
-            barrier_b.wait(); // wait for A
-            let recipe = new_recipe();
-            let err = recipe
-                .lock_file(IfHeld::Fail)
-                .expect_err("second thread should be blocked by in‑process mutex");
-
-            assert!(
-                err.to_string()
-                    .contains("already being modified by another thread"),
-                "unexpected error: {err}"
-            );
-        });
-
-        handle_a.join().unwrap();
-        handle_b.join().unwrap();
+        );
+        worker.join().unwrap();
     }
 
-    /* ────────────────────────────────────────────
-     * `resolve_root` precedence & permissions
-     * ────────────────────────────────────────── */
-
     #[test]
-    fn resolve_root_precedence_and_permissions() -> LmcppResult<()> {
-        let override_dir = tempfile::tempdir().unwrap();
-        let env_dir = tempfile::tempdir().unwrap();
+    fn resolve_root_precedence_across_processes() -> LmcppResult<()> {
+        use std::{process::Command, time::Duration};
 
-        let env_key = LmcppRecipe::LLAMA_CPP_ENV_OVERRIDE;
+        use wait_timeout::ChildExt;
 
-        /* 1️⃣  Explicit override wins over everything */
-        unsafe {
-            std::env::set_var(env_key, env_dir.path());
+        const CHILD: &str = "LMCPP_INSTALLATION_TEST_CHILD";
+        if let Ok(tag) = std::env::var(CHILD) {
+            let explicit = tempdir().unwrap();
+            let dir = LmcppRecipe::resolve_root(Some(explicit.path()), IfMissing::Fail)?;
+            assert_eq!(dir.as_ref(), explicit.path().canonicalize().unwrap());
+            let recipe = LmcppRecipe::new(
+                &None,
+                &tag,
+                ServerBackend::Cpu,
+                &LmcppBuildInstallMode::Download,
+                ArgSet::default(),
+                IfMissing::Create,
+            )?;
+            let _lock = recipe.lock_file(Access::Remove)?;
+            let dirs = recipe.directories(IfMissing::Create)?;
+            return recipe.invalidate(&dirs.inspect(None)?);
         }
 
-        let override_valid = ValidDir::new(override_dir.path())?;
-        let dir = LmcppRecipe::resolve_root(Some(&override_valid), IfMissing::Create)?;
-
-        // ── Canonicalise *both* sides before comparing ──
-        let expected = std::fs::canonicalize(override_dir.path()).unwrap();
-        assert_eq!(dir.as_ref(), expected);
-
-        /* 2️⃣  Environment variable wins when no override is given             */
-        let dir = LmcppRecipe::resolve_root(None, IfMissing::Create)?;
-        let expected = std::fs::canonicalize(env_dir.path()).unwrap();
-        assert_eq!(dir.as_ref(), expected);
-
-        /* 3️⃣  Platform data-dir is fallback when nothing is set               */
-        unsafe {
-            std::env::remove_var(env_key);
+        let root = tempdir().unwrap();
+        let tags = ["first", "second"];
+        let mut children = tags.map(|tag| {
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "server::toolchain::recipe::tests::resolve_root_precedence_across_processes",
+                ])
+                .env(CHILD, tag)
+                .env(LmcppRecipe::LLAMA_CPP_ENV_OVERRIDE, root.path())
+                .spawn()
+                .unwrap()
+        });
+        for child in &mut children {
+            if child
+                .wait_timeout(Duration::from_secs(30))
+                .unwrap()
+                .is_none()
+            {
+                let _ = child.kill();
+                child.wait().unwrap();
+            }
         }
-        let dir = LmcppRecipe::resolve_root(None, IfMissing::Create)?;
-        let proj_dirs =
-            directories::ProjectDirs::from("com", "llama_cpp_toolchain", "llama_cpp").unwrap();
-        assert_eq!(
-            dir.as_ref(),
-            std::fs::canonicalize(proj_dirs.data_dir()).unwrap()
-        );
-
-        /* 4️⃣  Unix: directory is chmod 755                                    */
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o755, "platform data dir should be chmod-ed to 755");
+        for (mut child, tag) in children.into_iter().zip(tags) {
+            assert!(child.wait().unwrap().success());
+            let key = InstallationKey {
+                repo_tag: tag.to_owned(),
+                backend: Backend::Cpu,
+            };
+            assert!(matches!(
+                key.read_existing(root.path())?,
+                Some(InstallationRecord {
+                    state: Installation::Incomplete(None),
+                    ..
+                })
+            ));
         }
-
         Ok(())
     }
 }

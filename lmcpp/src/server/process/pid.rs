@@ -1,153 +1,20 @@
-//! Server Process - PID
-//! =================================
+//! Server Process - Discovery and liveness
+//! =======================================
 //!
-//! A small collection of utilities for **PID‑file management** and **process
-//! discovery**.
-//!
-//! ```text
-//!  ┌─ disk • pidfile helpers ───────────────────────┐
-//!  │ create_pidfile()    → exclusive create (+chmod)│
-//!  │ pid_from_pidfile()  → read & parse u32         │
-//!  │ discover_pidfiles() → scan directory           │
-//!  └────────────────────────────────────────────────┘
-//!
-//!  ┌─ memory • process scanning ────────────────────┐
-//!  │ get_all_server_pids()     → by executable name │
-//!  │ get_server_pid_by_cmd_args() → by argv slices  │
-//!  └────────────────────────────────────────────────┘
-//!
-//!  ┌─ kernel • liveness probe ──────────────────────┐
-//!  │ pid_alive() → cross‑platform “is this pid up?” │
-//!  └────────────────────────────────────────────────┘
-//! ```
-//!
-//! These helpers are **synchronous, side‑effect free** (except
-//! `create_pidfile`) and meant for CLI start‑up / shutdown
-//! housekeeping rather than the performance‑critical path.
+//! The OS supplies live process identities. A database entry can outlive its child.
 
-use std::{
-    ffi::OsString,
-    fs::OpenOptions,
-    path::{Path, PathBuf},
-};
+use std::ffi::OsString;
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, UpdateKind};
 
 use super::error::*;
 
-pub fn create_pidfile(pidfile_path: &Path) -> Result<std::fs::File> {
-    if pidfile_path.exists() {
-        return Err(ProcessError::CommandFailed {
-            action: "check pidfile existence",
-            source: format!("pidfile {pidfile_path:?} already exists").into(),
-        });
-    }
-
-    match pidfile_path.parent() {
-        Some(parent) => {
-            if !parent.exists() {
-                match std::fs::create_dir_all(parent) {
-                    Ok(_) => (),
-                    Err(e) => {
-                        return Err(ProcessError::CommandFailed {
-                            action: "create pidfile parent directory",
-                            source: e.into(),
-                        });
-                    }
-                }
-            }
-        }
-        None => {
-            return Err(ProcessError::CommandFailed {
-                action: "determine pidfile parent directory",
-                source: std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "pidfile has no parent directory",
-                )
-                .into(),
-            });
-        }
-    }
-    let mut options = OpenOptions::new();
-
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        options.mode(0o644); // unix-only: sane perms
-    }
-
-    options
-        .write(true)
-        .create_new(true) // fail if already exists
-        .open(pidfile_path)
-        .map_err(|e| ProcessError::CommandFailed {
-            action: "create pidfile",
-            source: e.into(),
-        })
-}
-
-pub fn pid_from_pidfile(pidfile_path: &Path) -> Result<u32> {
-    let content =
-        std::fs::read_to_string(pidfile_path).map_err(|e| ProcessError::CommandFailed {
-            action: "read pidfile",
-            source: e.into(),
-        })?;
-    content
-        .trim()
-        .parse::<u32>()
-        .map_err(|e| ProcessError::CommandFailed {
-            action: "parse pid from pidfile",
-            source: e.into(),
-        })
-}
-
-pub fn discover_pidfiles(dir: &Path, executable_name: &str) -> Vec<(String, u32, PathBuf)> {
-    let prefix = format!("{executable_name}_");
-    let suffix = ".pid";
-
-    let mut out = Vec::new();
-
-    // `read_dir` may fail – return an empty vec in that case
-    let entries = match std::fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(_) => return out,
-    };
-
-    for entry_res in entries {
-        // skip individual IO errors
-        let entry = match entry_res {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-
-        let name_owned: String = entry.file_name().to_string_lossy().into_owned();
-        let file_str = name_owned.as_str();
-
-        if !(file_str.starts_with(&prefix) && file_str.ends_with(suffix)) {
-            continue;
-        }
-
-        let host = file_str[prefix.len()..file_str.len() - suffix.len()].to_owned();
-
-        let pid = std::fs::read_to_string(entry.path())
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok());
-
-        if let Some(pid) = pid {
-            out.push((host, pid, entry.path()));
-        }
-    }
-
-    out
-}
-
 pub fn get_all_server_pids(executable_name: &str) -> Vec<u32> {
     let sys = sysinfo::System::new_with_specifics(
         RefreshKind::nothing().with_processes(
-            sysinfo::ProcessRefreshKind::nothing()
+            ProcessRefreshKind::nothing()
                 .with_exe(UpdateKind::Always)
-                .without_tasks(), // Linux would list every thread as a process
+                .without_tasks(),
         ),
     );
 
@@ -159,361 +26,412 @@ pub fn get_all_server_pids(executable_name: &str) -> Vec<u32> {
 }
 
 fn runs_executable(process: &sysinfo::Process, executable_name: &str) -> bool {
-    // Linux keeps only the first 15 bytes of a name
     #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::ffi::OsStrExt;
-
-        process.name().as_bytes() == &executable_name.as_bytes()[..15.min(executable_name.len())]
+    if matches!(
+        process.status(),
+        sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+    ) {
+        return false;
     }
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        process.name() == executable_name
+    // Linux truncates the process name at 15 bytes. Compare the complete file name
+    // when a prefix match alone could identify a different executable.
+    #[cfg(target_os = "linux")]
+    if executable_name.len() >= 15 {
+        return process
+            .exe()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == executable_name);
     }
+    process.name() == executable_name
 }
 
-pub fn get_server_pid_by_cmd_args<'a>(
-    executable_name: &str,
-    patterns: &[&[&'a str]],
-) -> Option<u32> {
-    fn argv_contains_sequence(cmd: &[OsString], seq: &[&str]) -> bool {
-        // `--host` can list an IP address after the socket.
-        let matches = |(pat, arg): (&&str, &OsString)| {
-            arg.as_encoded_bytes()
-                .strip_prefix(pat.as_bytes())
-                .is_some_and(|rest| matches!(rest.first(), None | Some(b',')))
-        };
-        cmd.windows(seq.len())
-            .any(|args| seq.iter().zip(args).all(matches))
-    }
-
-    // ── gather process list ────────────────────────────────────────────────
-
+pub fn get_server_pid_by_cmd_args(executable_name: &str, patterns: &[&[&str]]) -> Option<u32> {
     let sys = sysinfo::System::new_with_specifics(
         RefreshKind::nothing().with_processes(
             ProcessRefreshKind::nothing()
                 .with_cmd(UpdateKind::Always)
                 .with_exe(UpdateKind::Always)
-                .without_tasks(), // as in get_all_server_pids
+                .without_tasks(),
         ),
     );
+    sys.processes()
+        .values()
+        .find(|p| {
+            runs_executable(p, executable_name)
+                && patterns
+                    .iter()
+                    .any(|pat| argv_contains_sequence(p.cmd(), pat))
+        })
+        .map(|p| p.pid().as_u32())
+}
 
-    // ── scan processes (no owner filtering) ────────────────────────────────
-    for p in sys.processes().values() {
-        if runs_executable(p, executable_name)
-            && patterns
+fn argv_contains_sequence(cmd: &[OsString], seq: &[&str]) -> bool {
+    // `--host` can list an IP address after the socket.
+    !seq.is_empty()
+        && cmd.windows(seq.len()).any(|args| {
+            seq.iter().zip(args).enumerate().all(|(i, (&pat, arg))| {
+                arg == pat
+                    || (i > 0
+                        && matches!(seq[i - 1], "--host" | "-h")
+                        && arg
+                            .as_encoded_bytes()
+                            .strip_prefix(pat.as_bytes())
+                            .is_some_and(|rest| rest.starts_with(b",")))
+            })
+        })
+}
+
+pub fn pid_alive(pid: u32) -> Result<bool> {
+    Ok(identity::ProcessIdentity::start(pid)?.is_some())
+}
+
+pub(in crate::server) mod identity {
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ProcessIdentity {
+        pub pid: NonZeroU32,
+        pub started: NonZeroU64,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum State {
+        Live,
+        Stale,
+        Unknown,
+    }
+
+    impl ProcessIdentity {
+        pub fn capture(pid: u32) -> Result<Self> {
+            let started = Self::start(pid)?.ok_or_else(|| ProcessError::NoSuchProcess {
+                query: format!("PID {pid}"),
+            })?;
+            Ok(Self {
+                pid: NonZeroU32::new(pid).expect("a live child has a nonzero PID"),
+                started: NonZeroU64::new(started).ok_or_else(|| ProcessError::CommandFailed {
+                    action: "identify",
+                    source: format!("no creation time for PID {pid}").into(),
+                })?,
+            })
+        }
+
+        pub fn state(&self) -> State {
+            match Self::start(self.pid.get()) {
+                Ok(Some(stamp)) if stamp == self.started.get() => State::Live,
+                Ok(_) => State::Stale,
+                Err(_) => State::Unknown,
+            }
+        }
+
+        // Recheck discovery criteria after capturing the timestamp. Otherwise a
+        // reused PID between discovery and capture could authorize another process.
+        pub fn target(pid: u32, executable: &str, host: Option<&str>) -> Result<Option<Self>> {
+            let identity = match Self::capture(pid) {
+                Err(ProcessError::NoSuchProcess { .. }) => return Ok(None),
+                other => other?,
+            };
+            let sys = Self::snapshot(pid);
+            let Some(process) = sys.process(sysinfo::Pid::from_u32(pid)) else {
+                if identity.state() == State::Stale {
+                    return Ok(None);
+                }
+                return Err(ProcessError::CommandFailed {
+                    action: "inspect",
+                    source: format!("no information for PID {pid}").into(),
+                });
+            };
+            Ok((runs_executable(process, executable)
+                && host.is_none_or(|host| Self::at_host(process, host)))
+            .then_some(identity))
+        }
+
+        fn snapshot(pid: u32) -> sysinfo::System {
+            let mut sys = sysinfo::System::new();
+            sys.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
+                true,
+                ProcessRefreshKind::nothing()
+                    .with_cmd(UpdateKind::Always)
+                    .with_exe(UpdateKind::Always)
+                    .without_tasks(),
+            );
+            sys
+        }
+
+        fn at_host(process: &sysinfo::Process, host: &str) -> bool {
+            ["--host", "-h"]
                 .iter()
-                .any(|pat| argv_contains_sequence(p.cmd(), pat))
-        {
-            return Some(p.pid().as_u32());
+                .any(|flag| argv_contains_sequence(process.cmd(), &[flag, host]))
         }
-    }
 
-    None
-}
-
-#[cfg(unix)]
-pub fn pid_alive(pid: u32) -> Result<bool> {
-    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
-
-    // ① Does the kernel still know this PID?
-    match kill(Pid::from_raw(pid as i32), None) {
-        Err(Errno::ESRCH) => return Ok(false), // completely gone
-        Err(Errno::EPERM) => {
-            return Err(ProcessError::PermissionDenied {
-                action: "probe process (signal 0)",
-                source: "operation not permitted".into(),
-            });
-        }
-        Err(e) => {
-            return Err(ProcessError::CommandFailed {
-                action: "probe process (signal 0)",
-                source: e.into(),
-            });
-        }
-        Ok(_) => (), // alive, or at least not dead
-    }
-
-    // ② On Linux: zombie == not alive
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
-            if status
-                .lines()
-                .find(|l| l.starts_with("State:"))
-                .and_then(|l| l.split_whitespace().nth(1))
-                == Some("Z")
-            {
-                return Ok(false); // defunct, will never run again
+        // Non-positive arguments to kill address a process group.
+        #[cfg(unix)]
+        pub fn unix_pid(pid: u32) -> Result<nix::unistd::Pid> {
+            if pid == 0 || pid > i32::MAX as u32 {
+                return Err(ProcessError::CommandFailed {
+                    action: "identify",
+                    source: format!("invalid PID {pid}").into(),
+                });
             }
+            Ok(nix::unistd::Pid::from_raw(pid as i32))
         }
-    }
 
-    // ② On macOS: the process list leaves zombies out
-    #[cfg(target_os = "macos")]
-    {
-        let pid = sysinfo::Pid::from_u32(pid);
-        let mut sys = sysinfo::System::new();
-        sys.refresh_processes_specifics(
-            sysinfo::ProcessesToUpdate::Some(&[pid]),
-            true,
-            ProcessRefreshKind::nothing(),
-        );
-        if sys.process(pid).is_none() {
-            return Ok(false); // defunct, will never run again
-        }
-    }
+        // sysinfo reports whole seconds, too coarse for a reused PID.
+        #[cfg(unix)]
+        pub fn start(pid: u32) -> Result<Option<u64>> {
+            use nix::{errno::Errno, sys::signal::kill};
 
-    // ③ Anything else (running, sleeping, unidentifiable) is considered alive
-    Ok(true)
-}
-
-#[cfg(windows)]
-pub fn pid_alive(pid: u32) -> Result<bool> {
-    use windows::{
-        Win32::{
-            Foundation::{
-                CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_FAILED,
-                WAIT_OBJECT_0, WAIT_TIMEOUT,
-            },
-            System::Threading::{
-                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-                WaitForSingleObject,
-            },
-        },
-        core::HRESULT,
-    };
-
-    // SAFETY: The handle returned by OpenProcess has synchronization rights
-    // and stays open until the wait result and any last error have been read.
-    unsafe {
-        match OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-            false,
-            pid,
-        ) {
-            Ok(handle) => {
-                let alive = match WaitForSingleObject(handle, 0) {
-                    WAIT_TIMEOUT => Ok(true),
-                    WAIT_OBJECT_0 => Ok(false),
-                    WAIT_FAILED => Err(ProcessError::CommandFailed {
-                        action: "probe process (WaitForSingleObject)",
-                        source: std::io::Error::last_os_error().into(),
-                    }),
-                    status => Err(ProcessError::CommandFailed {
-                        action: "probe process (WaitForSingleObject)",
-                        source: format!("unexpected wait status {status:?}").into(),
-                    }),
-                };
-                let _ = CloseHandle(handle);
-                alive
+            match kill(Self::unix_pid(pid)?, None) {
+                Err(Errno::ESRCH) => return Ok(None),
+                Err(Errno::EPERM) => {
+                    return Err(ProcessError::PermissionDenied {
+                        action: "probe process (signal 0)",
+                        source: Errno::EPERM.into(),
+                    });
+                }
+                Err(e) => {
+                    return Err(ProcessError::CommandFailed {
+                        action: "probe",
+                        source: e.into(),
+                    });
+                }
+                Ok(()) => {}
             }
-            Err(e) => match e.code() {
-                hr if hr == HRESULT::from(ERROR_INVALID_PARAMETER) => Ok(false),
-                hr if hr == HRESULT::from(ERROR_ACCESS_DENIED) => {
+            Self::birth(pid).map_err(|source| ProcessError::CommandFailed {
+                action: "read start time of",
+                source: source.into(),
+            })
+        }
+
+        #[cfg(target_os = "linux")]
+        fn birth(pid: u32) -> std::io::Result<Option<u64>> {
+            use std::io::{Error, ErrorKind};
+            let stat = std::fs::read(format!("/proc/{pid}/stat"))?;
+            // Field 2, the command, can contain spaces and closing parentheses.
+            let invalid = || Error::new(ErrorKind::InvalidData, "invalid process stat");
+            let close = stat.iter().rposition(|&b| b == b')').ok_or_else(invalid)?;
+            let data = &stat[close + 1..];
+            let mut fields = std::str::from_utf8(data)
+                .map_err(|_| invalid())?
+                .split_ascii_whitespace();
+            if matches!(fields.next(), Some("Z" | "X" | "x")) {
+                return Ok(None);
+            }
+            let ticks: u64 = fields
+                .nth(18)
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(invalid)?;
+            // Field 22 counts ticks since boot. Include the boot ID so a reboot
+            // does not make the same tick count identify an old server.
+            let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+            let id = uuid::Uuid::parse_str(boot.trim()).map_err(Error::other)?;
+            Ok(Some(id.as_u64_pair().0 ^ ticks))
+        }
+
+        #[cfg(target_os = "macos")]
+        fn birth(pid: u32) -> std::io::Result<Option<u64>> {
+            use nix::libc;
+            use std::mem::{MaybeUninit, size_of};
+            let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+            let size = size_of::<libc::proc_bsdinfo>() as i32;
+            // SAFETY: The buffer matches PROC_PIDTBSDINFO and is read only after
+            // the OS reports that it filled the entire structure.
+            let info = unsafe {
+                if libc::proc_pidinfo(
+                    pid as i32,
+                    libc::PROC_PIDTBSDINFO,
+                    0,
+                    info.as_mut_ptr().cast(),
+                    size,
+                ) != size
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                info.assume_init()
+            };
+            Ok((info.pbi_status != libc::SZOMB)
+                .then_some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec))
+        }
+
+        #[cfg(windows)]
+        pub fn start(pid: u32) -> Result<Option<u64>> {
+            use std::os::windows::io::{FromRawHandle, OwnedHandle};
+            use windows::Win32::{
+                Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER},
+                System::Threading::{
+                    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                },
+            };
+
+            // SAFETY: On success OpenProcess transfers one valid handle, closed
+            // by OwnedHandle after the wait and creation time query.
+            match unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    false,
+                    pid,
+                )
+            } {
+                Ok(handle) => {
+                    // SAFETY: This is the only owner of the fresh OpenProcess handle.
+                    let owned = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+                    Self::start_of(&owned)
+                }
+                Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => Ok(None),
+                Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
                     Err(ProcessError::PermissionDenied {
                         action: "probe process (OpenProcess)",
-                        source: Box::new(e),
+                        source: e.into(),
                     })
                 }
-                _ => Err(ProcessError::CommandFailed {
-                    action: "probe process (OpenProcess)",
-                    source: Box::new(e),
+                Err(e) => Err(ProcessError::CommandFailed {
+                    action: "probe",
+                    source: e.into(),
                 }),
-            },
+            }
+        }
+
+        #[cfg(windows)]
+        pub fn start_of(process: &std::os::windows::io::OwnedHandle) -> Result<Option<u64>> {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::{
+                Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+                System::Threading::{GetProcessTimes, WaitForSingleObject},
+            };
+            let handle = HANDLE(process.as_raw_handle());
+            let mut created = FILETIME::default();
+            // SAFETY: The borrowed process handle stays open for both calls.
+            // All four FILETIME outputs have distinct writable storage.
+            unsafe {
+                match WaitForSingleObject(handle, 0) {
+                    WAIT_OBJECT_0 => return Ok(None),
+                    WAIT_TIMEOUT => {}
+                    _ => {
+                        return Err(ProcessError::CommandFailed {
+                            action: "probe process (WaitForSingleObject)",
+                            source: std::io::Error::last_os_error().into(),
+                        });
+                    }
+                }
+                GetProcessTimes(
+                    handle,
+                    &mut created,
+                    &mut FILETIME::default(),
+                    &mut FILETIME::default(),
+                    &mut FILETIME::default(),
+                )
+                .map_err(|source| ProcessError::CommandFailed {
+                    action: "read start time of",
+                    source: source.into(),
+                })?;
+            }
+            Ok(Some(
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+            ))
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, thread, time::Duration};
-
-    use super::*;
+    use super::{
+        identity::{ProcessIdentity, State},
+        *,
+    };
     use crate::server::process::tests_helpers::*;
 
     #[test]
     fn get_all_server_pids_name_fallback() {
-        let mut child = long_cmd().spawn().unwrap();
-        let pid = child.id();
-
-        #[cfg(unix)]
-        let exe_name = "sleep";
-        #[cfg(windows)]
-        let exe_name = "timeout.exe";
-
-        let pids = super::get_all_server_pids(exe_name);
-        assert!(pids.contains(&pid));
-
+        let mut child = waiting_shell().spawn().unwrap();
+        let found = get_all_server_pids(SHELL).contains(&child.id());
         let _ = child.kill();
+        child.wait().unwrap();
+        assert!(found);
     }
 
     #[test]
     fn get_all_server_pids_canonical_path_match() {
         #[cfg(unix)]
-        {
-            let abs = Path::new("/bin/sleep");
-            if abs.exists() {
-                let mut child = std::process::Command::new(abs).arg("5").spawn().unwrap();
-                let pid = child.id();
-                assert!(super::get_all_server_pids("sleep").contains(&pid));
-                let _ = child.kill();
-            }
-        }
-
+        let path = std::path::PathBuf::from("/bin").join(SHELL);
         #[cfg(windows)]
-        {
-            let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-            let abs = Path::new(&root).join("System32").join("timeout.exe");
-            if abs.exists() {
-                let mut child = std::process::Command::new(&abs)
-                    .args(["/T", "5", "/NOBREAK"])
-                    .spawn()
-                    .unwrap();
-                let pid = child.id();
-                assert!(super::get_all_server_pids("timeout.exe").contains(&pid));
-                let _ = child.kill();
-            }
-        }
+        let path = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join(SHELL);
+        let mut child = std::process::Command::new(&path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let found =
+            get_all_server_pids(path.file_name().unwrap().to_str().unwrap()).contains(&child.id());
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(found);
     }
 
     #[test]
     fn test_get_server_pid_by_cmd_args_cases() {
-        // Helper process with `--foo bar`
-        #[cfg(target_os = "linux")]
-        let child1 = {
-            let mut c = std::process::Command::new("sh");
-            c.args(["-c", "sleep 5"]).arg("--foo").arg("bar").spawn()
-        };
-        #[cfg(target_os = "macos")]
-        let child1 = {
-            let mut c = std::process::Command::new(SHELL);
-            c.args([
-                "-c",
-                // A cheap infinite loop so the process survives long enough for the test.
-                "while true; do sleep 60; done",
-                "--", // <-- end‑of‑options marker
-                "--foo",
-                "bar", // <-- the two tokens you want to match
-            ])
+        let host = uuid::Uuid::new_v4().to_string();
+        let mut child = waiting_shell()
+            .args(["--host", &format!("{host},127.0.0.1"), "--foo", &host])
+            .arg(format!("--test-flag={host}"))
             .spawn()
-        };
-        #[cfg(windows)]
-        let child1 = std::process::Command::new("cmd")
-            .args("/C timeout /T 5 /NOBREAK &REM --foo bar".split(' '))
-            .spawn();
-        let mut child1 = child1.expect("spawn child1");
-        let pid1 = child1.id();
-        {
-            let sys = sysinfo::System::new_with_specifics(
-                RefreshKind::nothing().with_processes(ProcessRefreshKind::everything()),
-            );
-            if let Some(p) = sys.process(sysinfo::Pid::from_u32(pid1)) {
-                eprintln!("DEBUG argv = {:?}", p.cmd());
-            }
-        }
-
-        thread::sleep(Duration::from_millis(200));
-
+            .unwrap();
+        let pid = child.id();
         let cases: &[(&[&[&str]], Option<u32>)] = &[
-            (&[&["--unlikely-flag", "foo"]], None), // no match
-            (&[&["--foo", "bar"]], Some(pid1)),     // correct order
-            (&[&["bar", "--foo"]], None),           // wrong order
+            (&[&["--unlikely-flag", &host]], None),
+            (&[&["--foo", &host]], Some(pid)),
+            (&[&[&host, "--host"]], None),
+            (
+                &[&["--test-flag", &host], &[&format!("--test-flag={host}")]],
+                Some(pid),
+            ),
         ];
-        for (patterns, expect) in cases {
-            let found = super::get_server_pid_by_cmd_args(SHELL, patterns);
-            match expect {
-                Some(p) => assert_eq!(
-                    found,
-                    Some(*p),
-                    "Failed to find PID for patterns: {:?}",
-                    patterns
-                ),
-                None => assert!(found.is_none()),
-            }
+        for (patterns, expected) in cases {
+            assert_eq!(
+                get_server_pid_by_cmd_args(SHELL, patterns),
+                *expected,
+                "failed to find PID for patterns {patterns:?}"
+            );
         }
-        let _ = child1.kill();
-
-        // Helper process for "--test-flag" (equals vs space)
-        #[cfg(target_os = "linux")]
-        let child2 = {
-            let mut c = std::process::Command::new("sh");
-            c.args(["-c", "sleep 5"]).arg("--test-flag=value").spawn()
-        };
-        #[cfg(target_os = "macos")]
-        let child2 = {
-            let mut c = std::process::Command::new(SHELL);
-            c.args([
-                "-c",
-                // A cheap infinite loop so the process survives long enough for the test.
-                "while true; do sleep 60; done",
-                "--", // <-- end‑of‑options marker
-                "--test-flag",
-                "value", // <-- the two tokens you want to match
-            ])
-            .spawn()
-        };
-        #[cfg(windows)]
-        let child2 = {
-            let mut c = std::process::Command::new("cmd");
-            c.args("/C timeout /T 5 /NOBREAK &REM --test-flag=value".split(' '))
-                .spawn()
-        };
-        let mut child2 = child2.expect("spawn child2");
-        let pid2 = child2.id();
-        thread::sleep(Duration::from_millis(200));
-
-        let patterns: &[&[&str]] = &[&["--test-flag", "value"], &["--test-flag=value"]];
+        let identity = ProcessIdentity::capture(pid).unwrap();
+        assert_eq!(identity.state(), State::Live);
         assert_eq!(
-            super::get_server_pid_by_cmd_args(SHELL, patterns),
-            Some(pid2)
+            ProcessIdentity::target(pid, SHELL, Some("missing")).unwrap(),
+            None
         );
-
-        let _ = child2.kill();
-    }
-
-    #[test]
-    fn test_discover_pidfiles_cases() {
-        let exe = "svc";
-        let bogus = Path::new("/tmp/definitely-missing-dir-xyz");
-        assert!(super::discover_pidfiles(bogus, exe).is_empty());
-
-        let td = tempfile::tempdir().unwrap();
-
-        let good = td.path().join(format!("{exe}_good.pid"));
-        std::fs::write(&good, "12345").unwrap(); // valid
-
-        let bad = td.path().join(format!("{exe}_bad.pid"));
-        std::fs::write(&bad, "NA").unwrap();
-        std::fs::write(td.path().join("foo-host.pid"), "3").unwrap();
-        std::fs::write(td.path().join("svc-host.txt"), "4").unwrap();
-
-        let results = super::discover_pidfiles(td.path(), exe);
-
-        // always expect the valid “good” entry
-        assert!(results.iter().any(|t| t.1 == 12345));
+        let previous = ProcessIdentity {
+            started: identity.started.checked_add(1).unwrap(),
+            ..identity
+        };
+        assert_eq!(previous.state(), State::Stale);
+        assert!(child.try_wait().unwrap().is_none());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(identity.state(), State::Stale);
     }
 
     #[test]
     fn test_pid_alive_states() -> Result<()> {
-        let mut child = short_cmd().spawn().unwrap();
+        let mut child = waiting_shell().spawn().unwrap();
         let pid = child.id();
-        assert!(pid_alive(pid)?);
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(!pid_alive(pid)?);
-
+        let alive = pid_alive(pid);
+        child.kill().unwrap();
         #[cfg(target_os = "linux")]
-        {
-            let ch = std::process::Command::new("sh")
-                .args(["-c", "exit 0"])
-                .spawn()
-                .unwrap();
-            let zpid = ch.id();
-            drop(ch);
-            thread::sleep(Duration::from_millis(100)); // allow /proc to update
-            assert!(!pid_alive(zpid).unwrap());
-        }
+        let zombie = {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while matches!(pid_alive(pid), Ok(true)) && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            (pid_alive(pid), get_all_server_pids(SHELL).contains(&pid))
+        };
+        child.wait().unwrap();
+        assert!(alive?);
+        #[cfg(target_os = "linux")]
+        assert!(!zombie.0? && !zombie.1, "a zombie is no longer running");
+        assert!(!pid_alive(pid)?);
         Ok(())
     }
 }

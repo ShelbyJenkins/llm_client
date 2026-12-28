@@ -20,54 +20,58 @@ mod common;
 #[test]
 #[serial]
 fn workflow_variants_windows() -> LmcppResult<()> {
-    let variants = common::runtime_variants();
-    for (case_idx, (backend, mode)) in variants.into_iter().enumerate() {
-        println!("🛠️  case {case_idx}  -  {backend:?} / {mode:?}");
+    common::isolated(|root| {
+        let variants = common::runtime_variants();
+        for (case_idx, (backend, mode)) in variants.into_iter().enumerate() {
+            println!("🛠️  case {case_idx}  -  {backend:?} / {mode:?}");
 
-        /* ── Build or install tool-chain ─────────────────────────── */
-        let tmp_root = tempfile::TempDir::new().expect("cannot create tmp dir");
+            /* ── Build or install tool-chain ─────────────────────────── */
+            let tmp_root = root.join(case_idx.to_string());
 
-        let toolchain = LmcppToolChain::builder()
-            .compute_backend(backend)
-            .build_install_mode(mode)
-            .override_root(tmp_root.path())
-            .unwrap()
-            .build()
-            .unwrap();
+            let toolchain = LmcppToolChain::builder()
+                .compute_backend(backend)
+                .build_install_mode(mode)
+                .override_root(tmp_root)
+                .unwrap()
+                .build()
+                .unwrap();
 
-        let outcome = toolchain.run().expect("tool-chain workflow failed");
-        let expected_status = match mode {
-            LmcppBuildInstallMode::Download => LmcppBuildInstallStatus::Installed,
-            LmcppBuildInstallMode::Build => LmcppBuildInstallStatus::Built,
-        };
-        assert_eq!(
-            outcome.status, expected_status,
-            "unexpected tool-chain status"
-        );
-
-        /* ── Launch & exercise endpoints ─────────────────────────── */
-        let server = LmcppServerLauncher::builder()
-            .toolchain(toolchain)
-            .server_args(common::server_args()?)
-            .load()
-            .expect(&format!("launch failed in case {case_idx}"));
-
-        #[cfg(all(
-            feature = "vulkan",
-            target_arch = "x86_64",
-            any(windows, target_os = "linux")
-        ))]
-        if backend == ComputeBackendConfig::Vulkan {
-            assert!(
-                server.memory.is_some(),
-                "missing Vulkan model memory report"
+            let outcome = toolchain.run().expect("tool-chain workflow failed");
+            let expected_status = match mode {
+                LmcppBuildInstallMode::Download => LmcppBuildInstallStatus::Installed,
+                LmcppBuildInstallMode::Build => LmcppBuildInstallStatus::Built,
+            };
+            assert_eq!(
+                outcome.status, expected_status,
+                "unexpected tool-chain status"
             );
+            let cached = toolchain.validate()?;
+            assert_eq!(cached.status, expected_status);
+            assert_eq!(cached.bin_path(), outcome.bin_path());
+
+            /* ── Launch & exercise endpoints ─────────────────────────── */
+            let server = LmcppServerLauncher::builder()
+                .toolchain(toolchain)
+                .server_args(common::server_args()?)
+                .load()?;
+
+            #[cfg(all(
+                feature = "vulkan",
+                target_arch = "x86_64",
+                any(windows, target_os = "linux")
+            ))]
+            if backend == ComputeBackendConfig::Vulkan {
+                assert!(
+                    server.memory.is_some(),
+                    "missing Vulkan model memory report"
+                );
+            }
+            common::endpoints::exercise_all(&server)?;
+            let pid = server.pid();
+            assert!(pid_alive(pid)?);
+            server.stop()?;
+            assert!(!pid_alive(pid)?);
         }
-        common::endpoints::exercise_all(&server)
-            .expect(&format!("endpoints failed in case {case_idx}"));
-        let pid = pid_from_pidfile(&server.pidfile_path).expect("failed to read pid");
-        server.stop()?;
-        assert!(!pid_alive(pid).expect("failed to check pid liveness"));
-    }
-    Ok(())
+        Ok(())
+    })
 }

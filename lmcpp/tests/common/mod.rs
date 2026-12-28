@@ -3,6 +3,8 @@
 
 pub mod endpoints;
 
+use std::path::Path;
+
 use lmcpp::*;
 
 /// Supported installation modes for the available hardware.
@@ -61,7 +63,16 @@ pub fn server_args() -> LmcppResult<ServerArgs> {
         .build())
 }
 
-pub fn make_server() -> LmcppResult<LmcppServer> {
+// The caller is serialized. All its servers drop before the registry closes.
+pub fn isolated(run: impl FnOnce(&Path) -> LmcppResult<()>) -> LmcppResult<()> {
+    let root = tempfile::tempdir().unwrap();
+    server::open_test_registry(root.path())?;
+    let result = run(root.path());
+    let closed = shutdown();
+    result.and(closed)
+}
+
+pub fn make_server(root: &Path) -> LmcppResult<LmcppServer> {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let backend = ComputeBackendConfig::Cpu;
     #[cfg(target_os = "macos")]
@@ -69,6 +80,7 @@ pub fn make_server() -> LmcppResult<LmcppServer> {
     let server = LmcppServerLauncher::builder()
         .toolchain(
             LmcppToolChain::builder()
+                .override_root(root)?
                 .compute_backend(backend)
                 .build_install_mode(LmcppBuildInstallMode::Build)
                 .build()?,

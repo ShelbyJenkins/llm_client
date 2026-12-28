@@ -16,7 +16,7 @@
 //! Dropping [`LmcppServer`] stops the external process automatically.
 
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -25,7 +25,7 @@ use crate::{
     error::{LmcppError, LmcppResult},
     server::{
         ipc::{ResponseStream, ServerClient, error::ClientError},
-        process::{guard::ServerProcessGuard, pid::pid_alive},
+        process::{ProcessError, guard::ServerProcessGuard},
         types::{memory::ModelMemory, start_args::ServerArgs},
     },
 };
@@ -101,8 +101,7 @@ impl From<std::time::Duration> for RequestTimeout {
 /// [`ServerClient`] to talk to it.
 ///
 /// # Equality & Hashing
-/// Two handles compare equal (and hash alike) when they refer to the same
-/// client `pid_id` **and** the same `model_name`, irrespective of other fields.
+/// Two handles compare equal when they have the same launch ID and model name.
 #[derive(Debug)]
 pub struct LmcppServer {
     /// Guarantees the external process is killed when the handle is dropped.
@@ -114,7 +113,6 @@ pub struct LmcppServer {
     /// How much of the model is on the GPU. `None` if the server didn't tell: it is another
     /// version of llama.cpp, or it already went to sleep.
     pub memory: Option<ModelMemory>,
-    pub pidfile_path: PathBuf,
 }
 
 impl LmcppServer {
@@ -140,28 +138,12 @@ impl LmcppServer {
         retry_delay: RetryDelay,
         client: Box<dyn ServerClient>,
     ) -> LmcppResult<Self> {
-        debug_assert!(
-            server_args.host.is_some(),
-            "Host should be set in LmcppServerBuilder."
-        );
-
-        let pid_id = client.pid_id();
-        debug_assert!(!pid_id.is_empty(), "PID ID must not be empty");
-        let pidfile = format!("{pid_id}.pid");
-        debug_assert!(
-            pidfile.len() <= 240,
-            "PID ID must not exceed 240 characters"
-        );
-        debug_assert!(sanitize_filename::is_sanitized(&pidfile));
-        // Next to the socket, because the folder of the server can be read-only.
-        let pidfile_path = Path::new(&client.host()).with_file_name(pidfile);
-        let executable_name = bin_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| LmcppError::InvalidConfig {
-                field: "bin_path",
-                reason: format!("Server path `{}` has no filename", bin_path.display()),
-            })?;
+        if server_args.host.as_deref() != Some(client.host().as_str()) {
+            return Err(LmcppError::InvalidConfig {
+                field: "host",
+                reason: "server and client must use the same endpoint".into(),
+            });
+        }
 
         let model_name = if let Some(path) = &server_args.model {
             path.0
@@ -197,64 +179,57 @@ impl LmcppServer {
             .map(|http| Self::reserve_http_launch((http.ip, http.port.get()).into()))
             .transpose()?;
 
-        // A single try, because normally nobody answers yet.
-        match Self::server_status(
-            &client,
-            Duration::ZERO,
-            Duration::from_millis(500),
-            retry_delay.0,
-        ) {
-            ServerStatus::Loading => {
-                crate::error!(
-                    "The client at that address is already loading a model. This shouldn't happen. Attempting to kill it before starting LmcppServer with correct model."
-                );
-                crate::server::process::kill::kill_by_client(
-                    executable_name,
-                    &pidfile_path,
-                    &client.host(),
-                )?;
+        // Probing before socket reservation could bind this client to the previous server.
+        if !client.host().ends_with(".sock")
+            && matches!(
+                Self::server_status(
+                    &client,
+                    Duration::ZERO,
+                    Duration::from_millis(500),
+                    retry_delay.0
+                ),
+                ServerStatus::Loading | ServerStatus::RunningModel(_)
+            )
+        {
+            return Err(ProcessError::EndpointInUse {
+                host: client.host(),
             }
-            ServerStatus::RunningModel(running_model_name) => {
-                crate::error!(
-                    "The client at that address is already running a model. This shouldn't happen. Expected: {}, got: {} Attempting to kill it before starting LmcppServer with correct model.",
-                    model_name,
-                    running_model_name
-                );
-                crate::server::process::kill::kill_by_client(
-                    executable_name,
-                    &pidfile_path,
-                    &client.host(),
-                )?;
-            }
-            ServerStatus::ErrorOrOffline(_) => (), // Expected
-        };
+            .into());
+        }
 
-        let mut guard = ServerProcessGuard::new(&bin_path, &bin_dir, &pidfile_path, &server_args)?;
-
-        let started =
-            Self::start_up_loop(&client, &mut guard, load_budget, retry_delay, &model_name)
-                .and_then(|()| match server_args.http {
-                    Some(http) if http.web_ui => Self::check_web_ui(client.as_ref()),
-                    _ => Ok(()),
-                })
-                .and_then(|()| Self::model_memory(client.as_ref()));
-        let memory = match started {
-            Ok(memory) => memory,
-            Err(e) => {
-                crate::error!("Failed to start LmcppServer: {e}");
-                return Err(e);
-            }
-        };
-
-        let server = Self {
-            guard,
+        let mut server = Self {
+            guard: ServerProcessGuard::new(&bin_path, &bin_dir, &server_args)?,
             client,
             model_name,
-            memory,
-            pidfile_path,
+            memory: None,
         };
+        let started = server
+            .start_up_loop(load_budget, retry_delay)
+            .and_then(|()| match server_args.http {
+                Some(http) if http.web_ui => Self::check_web_ui(server.client.as_ref()),
+                _ => Ok(()),
+            })
+            .and_then(|()| Self::model_memory(server.client.as_ref()));
+        match started {
+            Ok(memory) => server.memory = memory,
+            Err(error) => return Err(server.failed_start(error)),
+        }
         crate::trace!("Started LmcppServer: {server}");
         Ok(server)
+    }
+
+    pub(in crate::server) fn failed_start(&self, mut error: LmcppError) -> LmcppError {
+        let cleanup = self.stop();
+        if let LmcppError::ServerLaunch(reason) = &mut error {
+            if let Err(e) = cleanup {
+                reason.push_str(&format!("\nServer cleanup also failed: {e}"));
+            }
+            reason.push_str("\nThe end of the server's log:\n");
+            reason.push_str(&self.guard.last_output());
+        } else if let Err(e) = cleanup {
+            crate::error!("Server cleanup also failed: {e}");
+        }
+        error
     }
 
     #[cfg(windows)]
@@ -303,63 +278,49 @@ impl LmcppServer {
     /// server is **healthy and running the expected model** or a hard error
     /// occurs.
     fn start_up_loop(
-        client: &Box<dyn ServerClient>,
-        guard: &mut ServerProcessGuard,
+        &mut self,
         load_budget: LoadBudget,
         retry_delay: RetryDelay,
-        model_name: &str,
     ) -> LmcppResult<()> {
+        let client = &self.client;
+        let guard = &mut self.guard;
+        let model_name = &self.model_name;
         let overall_budget = load_budget.0;
         let retry_delay = retry_delay.0;
         let deadline = Instant::now() + overall_budget;
+        let mut recorded = false;
         loop {
-            // A single try, because this loop repeats it.
-            match Self::server_status(&client, Duration::ZERO, Duration::from_secs(3), retry_delay)
-            {
-                ServerStatus::RunningModel(_) if !pid_alive(guard.pid())? => {
-                    guard.stop()?;
-                    return Err(LmcppError::ServerLaunch(format!(
-                        "Another server already uses the address {}",
-                        client.host()
-                    )));
-                }
-
+            let status =
+                Self::server_status(client, Duration::ZERO, Duration::from_secs(3), retry_delay);
+            if let Some(exit) = guard.exit_status()? {
+                return Err(LmcppError::ServerLaunch(format!(
+                    "Server failed to start ({exit})"
+                )));
+            }
+            if !recorded && let Some(id) = client.socket_id() {
+                guard.record_socket(id)?;
+                recorded = true;
+            }
+            match status {
                 ServerStatus::RunningModel(running_model_name)
-                    if model_ids_match(&running_model_name, &model_name) =>
+                    if model_ids_match(&running_model_name, model_name) =>
                 {
                     return Ok(());
                 }
 
                 ServerStatus::RunningModel(other) => {
-                    guard.stop()?;
                     return Err(LmcppError::ServerLaunch(format!(
                         "Server started with wrong model. Expected {}, got {}",
                         model_name, other
                     )));
                 }
 
-                // still loading the correct model → wait and retry
-                ServerStatus::Loading => (),
-
-                ServerStatus::ErrorOrOffline(_) => match guard.exit_status()? {
-                    // the socket can open late, e.g. while Metal compiles its shaders
-                    None => (),
-
-                    // this should fail instantly
-                    Some(exit_status) => {
-                        guard.stop()?;
-                        return Err(LmcppError::ServerLaunch(format!(
-                            "Server failed to start ({exit_status}). The end of its log:\n{}",
-                            guard.last_output()
-                        )));
-                    }
-                },
+                // The socket may open late while Metal compiles shaders.
+                ServerStatus::Loading | ServerStatus::ErrorOrOffline(_) => (),
             }
             if Instant::now() >= deadline {
-                guard.stop()?;
                 return Err(LmcppError::ServerLaunch(format!(
-                    "Timed out after {overall_budget:?} waiting for model to load. The end of the server's log:\n{}",
-                    guard.last_output()
+                    "Timed out after {overall_budget:?} waiting for model to load"
                 )));
             }
             sleep(retry_delay);
@@ -400,10 +361,15 @@ impl LmcppServer {
     /// Stop the process and release its socket before returning.
     /// Further requests through this handle fail even if another server reuses the path.
     ///
-    /// Safe to call multiple times; idempotent after the first success.
+    /// A busy writer defers registration cleanup. The first stop can wait for disk I/O
+    /// or internal database synchronization. Drop only shuts down the child and socket.
     pub fn stop(&self) -> LmcppResult<()> {
-        self.guard.stop()?;
+        let claim = self.guard.terminate()?;
+        // Keep recovery evidence if the socket could not be released.
         self.client.stop()?;
+        if let Some(claim) = claim {
+            claim.release()?;
+        }
         Ok(())
     }
 
@@ -530,16 +496,17 @@ impl LmcppServer {
             client: Box::new(super::ipc::uds::UdsClient::dummy()),
             model_name: "dummy_model".into(),
             memory: None,
-            pidfile_path: PathBuf::from("/tmp/dummy.pid"),
         }
     }
 }
 
 impl Drop for LmcppServer {
     fn drop(&mut self) {
-        if let Err(e) = self.stop() {
-            // Never panic inside Drop; just record the problem.
-            crate::error!("Failed to stop LmcppServer during drop: {e}");
+        // Never call stop() here. The database may be unavailable.
+        if self.guard.terminate().is_ok()
+            && let Err(e) = self.client.stop()
+        {
+            crate::error!("Failed to release server socket: {e}");
         }
     }
 }
@@ -547,7 +514,7 @@ impl Drop for LmcppServer {
 impl PartialEq for LmcppServer {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.client.pid_id() == other.client.pid_id() && self.model_name == other.model_name
+        self.guard.launch_id() == other.guard.launch_id() && self.model_name == other.model_name
     }
 }
 
@@ -556,7 +523,7 @@ impl Eq for LmcppServer {}
 impl std::hash::Hash for LmcppServer {
     #[inline]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.client.pid_id().hash(state);
+        self.guard.launch_id().hash(state);
         self.model_name.hash(state);
     }
 }

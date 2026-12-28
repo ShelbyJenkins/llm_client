@@ -41,9 +41,13 @@
 //!     )?;
 //!
 //!     println!("Completion response: {:#?}", res.content);
-//!     Ok(())
+//!     server.stop()?;
+//!     lmcpp::shutdown()
 //! }
 //! ```
+//!
+//! Stop each server before calling `lmcpp::shutdown()` once at application exit.
+//! Dropping a server terminates its child and leaves registration cleanup to a later launch.
 //!
 //! ```sh
 //! cargo run --bin lmcpp-server-cli -- -m /path/to/local/model.gguf
@@ -240,4 +244,6 @@ pub use client::{
     types::{completion::*, generation_settings::*},
 };
 pub use error::{LmcppError, LmcppResult};
-pub use server::{builder::*, handle::*, ipc::ResponseStream, process::*, toolchain::*, types::*};
+pub use server::{
+    builder::*, handle::*, ipc::ResponseStream, process::*, shutdown, toolchain::*, types::*,
+};

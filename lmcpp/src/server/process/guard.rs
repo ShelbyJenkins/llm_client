@@ -1,78 +1,46 @@
-//! Server Process - Guard
-//! ====================
-//!
-//! Launches and supervises a *single* instance of the inference‑server
-//! binary, guaranteeing robust clean‑up across Linux, macOS and
-//! Windows.
-//!
-//! Key responsibilities  
-//! --------------------
-//! * **Spawn** the server with validated command‑line arguments.  
-//! * **Persist** a unique *pid‑file*.  
-//! * **Contain** the server process (`PDEATHSIG` on Linux, a terminal of its
-//!   own on macOS, a job object on Windows).  
-//! * **Clean up** gracefully (`SIGTERM`/`Kill` → timeout → force kill)
-//!   and delete artefacts on [`stop`](ServerProcessGuard::stop) or on `Drop`.
-//!
-//! The implementation favours **RAII** over global state.
+//! Process ownership and containment for one server.
 
 use std::{
-    io::Write,
-    num::NonZeroU64,
-    path::{Path, PathBuf},
+    num::{NonZeroU32, NonZeroU64, NonZeroU128},
+    path::Path,
     process::{Child, Command, ExitStatus, Stdio},
+    sync::Mutex,
     time::Duration,
 };
 
 use wait_timeout::ChildExt;
 
-use super::{error::*, kill::*, output::OutputTail, pid::*, *};
-use crate::server::types::start_args::ServerArgs;
+use super::{error::*, output::OutputTail, *};
+use crate::server::{ipc::uds::SocketId, persistence::Registration, types::start_args::ServerArgs};
 
-/// RAII handle owning a running server instance.
-///
-/// Dropping the guard (or calling [`stop`](Self::stop)) kills the server process
-/// and removes the pid‑file, regardless of the platform‑specific containment method.
-///
-/// **Platform notes**
-/// | OS | Containment method | Extra field |
-/// |----|--------------------|-------------|
-/// | Linux | Process‑group + `prctl(PDEATHSIG)` | `_life` |
-/// | macOS | Own terminal, which hangs up when the guard or the program is gone | `_life` |
-/// | Windows | NT Job object (*kill‑on‑close*) | `_job` |
+/// Drop terminates the child. Call [`Self::stop`] for immediate registration cleanup.
 #[derive(Debug)]
 pub struct ServerProcessGuard {
-    process: std::sync::RwLock<ProcessState>,
-    /// Absolute path to the pid‑file created on successful launch.
-    pidfile: PathBuf,
-    /// What the server writes to stderr; `None` if that isn’t piped.
+    pid: NonZeroU32,
+    launch_id: NonZeroU128,
+    process: Mutex<ProcessState>,
     output: Option<OutputTail>,
-    /// Windows‑only: RAII wrapper around the Job object.
-    _job: attach::JobGuard,
-    /// macOS: our end of the server’s terminal. Linux: keeps the launching thread alive.
-    _life: attach::Lifeline,
 }
 
 #[derive(Debug)]
 enum ProcessState {
-    Attached(Child),
-    Stopped { pid: u32, status: ExitStatus },
+    Attached {
+        child: Child,
+        registration: Registration,
+        _life: attach::Lifeline,
+    },
+    Stopped(ExitStatus),
 }
 
 impl ServerProcessGuard {
-    #[must_use]
-    pub fn new(
-        bin_path: &Path,
-        bin_dir: &Path,
-        pidfile_path: &Path,
-        server_args: &ServerArgs,
-    ) -> Result<Self> {
-        debug_assert!(bin_path.is_file(), "Server binary path must be a file");
-        debug_assert!(
-            bin_dir.is_dir(),
-            "Server binary directory must be a directory"
-        );
-
+    pub fn new(bin_path: &Path, bin_dir: &Path, server_args: &ServerArgs) -> Result<Self> {
+        let host = server_args
+            .host
+            .as_deref()
+            .ok_or_else(|| ProcessError::CommandFailed {
+                action: "register server",
+                source: "missing server host".into(),
+            })?;
         let mut cmd = Command::new(bin_path);
         cmd.current_dir(bin_dir);
 
@@ -80,118 +48,152 @@ impl ServerProcessGuard {
         // Always passed, because the server's default is four requests that share one context.
         let parallel = server_args.parallel.unwrap_or(NonZeroU64::MIN).to_string();
         cmd.args(server_args.command().get_args());
-        // A second `--host` would replace the first, so one value lists both addresses.
-        let ip = server_args.http.map(|http| http.ip.to_string());
-        let hosts: Vec<_> = server_args.host.clone().into_iter().chain(ip).collect();
-        if !hosts.is_empty() {
-            cmd.args(["--host", &hosts.join(",")]);
-        }
         cmd.args(["--parallel", &parallel]);
         if let Some(http) = server_args.http {
+            // A second `--host` would replace the first, so one value lists both addresses.
             // `localhost` refuses requests from other websites.
-            cmd.args(["--port", &http.port.to_string()])
+            cmd.args(["--host", &format!("{host},{}", http.ip)])
+                .args(["--port", &http.port.to_string()])
                 .args(["--cors-origins", "localhost"]);
+        } else {
+            cmd.args(["--host", host]);
         }
         let web_ui = server_args.http.is_some_and(|http| http.web_ui);
         cmd.arg(if web_ui { "--webui" } else { "--no-webui" })
             .stderr(Stdio::piped());
 
-        let mut pidfile_handle = create_pidfile(&pidfile_path)?;
+        Self::launch(cmd, host)
+    }
 
-        let guard = match Self::new_inner(cmd, pidfile_path.to_path_buf()) {
-            Ok(g) => g,
-            Err(e) => {
-                // start-up failed → remove the empty pid-file we just created
-                let _ = std::fs::remove_file(&pidfile_path);
-                return Err(e);
+    pub(in crate::server) fn launch(cmd: Command, host: &str) -> Result<Self> {
+        let registration = Registration::reserve(host)?;
+        let (child, life) = match attach::spawn(cmd) {
+            Ok(attached) => attached,
+            Err(error) => {
+                Self::rollback(registration);
+                return Err(error);
             }
         };
-        let pid = guard.pid();
-        if let Err(e) = writeln!(&mut pidfile_handle, "{}", pid) {
-            let _ = std::fs::remove_file(&pidfile_path); // rollback on failure
-            return Err(ProcessError::CommandFailed {
-                action: "write pidfile",
-                source: e.into(),
-            });
+        // Own the child before any other fallible setup, including stderr capture.
+        let mut guard = Self {
+            pid: NonZeroU32::new(child.id()).expect("spawn returned a nonzero child PID"),
+            launch_id: registration.owner,
+            process: Mutex::new(ProcessState::Attached {
+                child,
+                registration,
+                _life: life,
+            }),
+            output: None,
+        };
+        if let Err(error) = guard.publish() {
+            let exited = guard.exit_status().ok().flatten();
+            match guard.terminate() {
+                Ok(Some(claim)) => Self::rollback(claim),
+                Ok(None) => unreachable!("a failed launch still owns its child"),
+                Err(termination) => {
+                    crate::error!("Server startup failed: {error}");
+                    return Err(termination);
+                }
+            }
+            if let Some(status) = exited {
+                return Err(ProcessError::Startup {
+                    status: status.to_string(),
+                    output: guard.last_output(),
+                    source: Box::new(error),
+                });
+            }
+            return Err(error);
         }
-
-        // The kernel never gives PID 0 to user processes; catching a hypothetical failure from spawn early costs nothing in release builds.
-        debug_assert!(pid > 0, "OS returned an invalid PID (0)");
-
-        debug_assert!(
-            matches!(
-                std::fs::read_to_string(&guard.pidfile),
-                Ok(ref contents) if contents.trim() == pid.to_string()
-            ),
-            "pid-file was not created or contains the wrong PID"
-        );
-
         Ok(guard)
     }
 
-    fn new_inner(cmd: Command, pidfile: PathBuf) -> Result<Self> {
-        crate::info!("Starting ServerProcessGuard with command: {:?}", cmd);
-        let guard = attach::attach(cmd, pidfile)?;
-        Ok(guard)
-    }
-
-    /// Attempt a best‑effort, idempotent shutdown:
-    /// 1. *Polite* → send `SIGTERM` / `TerminateProcess`.  
-    /// 2. Wait up to `POLITE_WAIT`.  
-    /// 3. *Force* → `kill(‑9)` / `TerminateProcess`.  
-    /// 4. Delete the pid‑file (ignoring permissions errors).
-    ///
-    /// Logging is performed at **info** level for graceful exits and at
-    /// **error** level for failures.
-    pub fn stop(&self) -> Result<()> {
-        let mut process = self.process.write().expect("Failed to acquire write lock");
-        let ProcessState::Attached(child) = &mut *process else {
-            return Ok(());
+    fn publish(&mut self) -> Result<()> {
+        let ProcessState::Attached {
+            child,
+            registration,
+            _life,
+        } = self.process.get_mut().expect("fresh process lock")
+        else {
+            unreachable!("only a newly spawned server can be published");
         };
-        match Self::kill_child(child) {
-            Ok(status) => {
-                let pid = child.id();
-                *process = ProcessState::Stopped { pid, status };
-                // Waits until the rest of the log is shown.
-                self.last_output();
-                // Leave a pid-file that holds another PID.
-                if std::fs::read_to_string(&self.pidfile)
-                    .is_ok_and(|s| s.trim().parse::<u32>().is_ok_and(|other| other != pid))
-                {
-                    return Ok(());
-                }
-                match std::fs::remove_file(&self.pidfile) {
-                    Ok(()) => {
-                        debug_assert!(
-                            !self.pidfile.exists(),
-                            "pid-file should be gone after successful remove_file"
-                        );
-                    }
-                    Err(e) => {
-                        crate::error!("Failed to remove pidfile {:?}: {}", self.pidfile, e);
-                    }
-                }
-
-                Ok(())
+        // A very short-lived child may exit before Windows can assign the job.
+        // Drain its stderr before reporting the failed assignment.
+        #[cfg(windows)]
+        let assignment = attach::assign_job(_life, child);
+        let output = child.stderr.take().map(OutputTail::try_follow).transpose();
+        #[cfg(windows)]
+        if let Err(error) = assignment {
+            match output {
+                Ok(reader) => self.output = reader,
+                Err(e) => crate::error!("Failed to start stderr reader: {e}"),
             }
-            Err(e) => {
-                crate::error!("Failed to stop server process: {}", e);
-                Err(e)
+            return Err(error);
+        }
+        self.output = output.map_err(|source| ProcessError::CommandFailed {
+            action: "start stderr reader for",
+            source: source.into(),
+        })?;
+        registration.publish(self.pid.get())
+    }
+
+    fn rollback(registration: Registration) {
+        if let Err(e) = registration.cancel_launch() {
+            crate::error!("Failed to roll back server registration: {e}");
+        }
+    }
+
+    pub(in crate::server) fn launch_id(&self) -> NonZeroU128 {
+        self.launch_id
+    }
+
+    pub(in crate::server) fn record_socket(&mut self, id: SocketId) -> Result<()> {
+        let ProcessState::Attached { registration, .. } =
+            self.process.get_mut().expect("fresh process lock")
+        else {
+            unreachable!("only a newly spawned server records its socket");
+        };
+        registration.record_socket(id)
+    }
+
+    /// Wait for the owned child to exit before trying to release its registration.
+    /// A busy writer defers cleanup to a later launch. Disk I/O and internal
+    /// synchronization can still block, including a suspended lock query on Windows.
+    pub fn stop(&self) -> Result<()> {
+        if let Some(claim) = self.terminate()? {
+            claim.release()?;
+        }
+        Ok(())
+    }
+
+    // Only the caller that establishes exit can initiate registration cleanup.
+    pub(in crate::server) fn terminate(&self) -> Result<Option<Registration>> {
+        let mut process = self
+            .process
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let ProcessState::Attached { child, .. } = &mut *process else {
+            return Ok(None);
+        };
+        let status = Self::kill_child(child)?;
+        match std::mem::replace(&mut *process, ProcessState::Stopped(status)) {
+            ProcessState::Attached { registration, .. } => Ok(Some(registration)),
+            ProcessState::Stopped(_) => {
+                unreachable!("the process lock protects the attached child")
             }
         }
     }
 
     /// `None` while the server runs. The exit status remains available after `stop()`.
     pub fn exit_status(&self) -> Result<Option<ExitStatus>> {
-        let mut process = self.process.write().expect("Failed to acquire write lock");
+        let mut process = self.process.lock().expect("process state lock");
         match &mut *process {
-            ProcessState::Attached(child) => {
+            ProcessState::Attached { child, .. } => {
                 child.try_wait().map_err(|e| ProcessError::CommandFailed {
                     action: "get exit status",
                     source: e.into(),
                 })
             }
-            ProcessState::Stopped { status, .. } => Ok(Some(*status)),
+            ProcessState::Stopped(status) => Ok(Some(*status)),
         }
     }
 
@@ -211,8 +213,14 @@ impl ServerProcessGuard {
             return Ok(status);
         }
 
-        if let Err(e) = kill_pid(child.id() as u32) {
+        #[cfg(unix)]
+        if let Err(e) = kill_pid(child.id()) {
             crate::error!("Failed to send TERM to PID {}: {}", child.id(), e);
+        }
+        // Terminate through the original Windows handle, even if the PID was reused.
+        #[cfg(windows)]
+        if let Err(e) = child.kill() {
+            crate::error!("Failed to terminate PID {}: {}", child.id(), e);
         }
 
         if let Some(status) =
@@ -258,120 +266,79 @@ impl ServerProcessGuard {
 
     /// The original child PID. The OS can reuse it after the child exits.
     pub fn pid(&self) -> u32 {
-        match &*self.process.read().expect("Failed to acquire read lock") {
-            ProcessState::Attached(child) => child.id(),
-            ProcessState::Stopped { pid, .. } => *pid,
-        }
+        self.pid.get()
     }
 
     #[cfg(test)]
     pub fn dummy() -> Self {
         Self {
-            process: ProcessState::Stopped {
-                pid: 0,
-                status: ExitStatus::default(),
-            }
-            .into(),
-            pidfile: PathBuf::from("/dummy/path"),
+            pid: NonZeroU32::MAX,
+            launch_id: NonZeroU128::MIN,
+            process: Mutex::new(ProcessState::Stopped(ExitStatus::default())),
             output: None,
-            #[cfg(unix)]
-            _job: (),
-            #[cfg(windows)]
-            _job: attach::JobGuard(None),
-            #[cfg(all(unix, not(target_os = "macos")))]
-            _life: std::sync::mpsc::channel().0,
-            #[cfg(target_os = "macos")]
-            _life: attach::Lifeline(None),
-            #[cfg(windows)]
-            _life: (),
         }
     }
 }
 
 impl Drop for ServerProcessGuard {
     fn drop(&mut self) {
-        match self.stop() {
-            Ok(()) => (),
-            Err(e) => crate::error!("Failed to stop server process: {}", e),
+        if let Err(e) = self.terminate() {
+            crate::error!("Failed to stop server process: {e}");
         }
     }
 }
 
-// Linux ────────────────────────────
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
 mod attach {
-    //! Platform glue for `ServerProcessGuard`
-    //!
-    //! Each sub‑module provides:
-    //! * a platform‑specific `attach` function that spawns the child and
-    //!   returns a fully‑initialised [`ServerProcessGuard`], and
-    //! * minimal helper types (`JobGuard`, `Lifeline`) whose sole purpose is
-    //!   to automate resource release via `Drop`.
-
-    use std::os::unix::process::CommandExt;
-
     use nix::{
         sys::{prctl::set_pdeathsig, signal::Signal},
-        unistd::{Pid, setpgid},
+        unistd::{Pid, getpid, getppid, setpgid},
     };
+    use std::os::unix::process::CommandExt;
 
     use super::*;
 
-    pub type JobGuard = ();
-
-    /// Dropping it ends the thread that launched the server.
+    // PDEATHSIG tracks the launching thread, which must live as long as the child.
     pub type Lifeline = std::sync::mpsc::Sender<()>;
 
-    pub fn attach(mut cmd: Command, pidfile: PathBuf) -> Result<ServerProcessGuard> {
-        // Put the child in its own PGID **and** arm the parent-death signal.
+    pub fn spawn(mut cmd: Command) -> Result<(Child, Lifeline)> {
+        let parent = getpid();
+        // SAFETY: Only async-signal-safe process setup runs between fork and exec.
         unsafe {
-            cmd.pre_exec(|| {
-                // Child becomes leader of a new process-group (PGID = its PID)
-                setpgid(Pid::from_raw(0), Pid::from_raw(0))
-                    .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
-
-                // Ensure the kernel delivers SIGTERM to the child if the parent dies
+            cmd.pre_exec(move || {
+                setpgid(Pid::from_raw(0), Pid::from_raw(0))?;
                 set_pdeathsig(Some(Signal::SIGTERM))?;
-
+                // No signal is delivered if the parent died before prctl.
+                if getppid() != parent {
+                    return Err(std::io::Error::from_raw_os_error(nix::libc::ESRCH));
+                }
                 Ok(())
             })
         };
-        // The signal is sent when the launching *thread* ends, not the program,
-        // so launch from a thread that lives as long as the guard.
         let (life, guard_dropped) = std::sync::mpsc::channel();
         let (result, launched) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = result.send(cmd.spawn());
-            let _ = guard_dropped.recv();
-        });
-        let launched = launched
+        std::thread::Builder::new()
+            .spawn(move || {
+                let _ = result.send(cmd.spawn());
+                let _ = guard_dropped.recv();
+            })
+            .map_err(|e| ProcessError::CommandFailed {
+                action: "start launcher thread for",
+                source: e.into(),
+            })?;
+        let child = launched
             .recv()
-            .expect("the launching thread sends its result");
-        let mut child = launched.map_err(|e| ProcessError::CommandFailed {
-            action: "spawn child process",
-            source: e.into(),
-        })?;
-        Ok(ServerProcessGuard {
-            output: child.stderr.take().map(OutputTail::follow),
-            process: ProcessState::Attached(child).into(),
-            pidfile,
-            _job: (),
-            _life: life,
-        })
+            .expect("the launching thread sends its result")
+            .map_err(|e| ProcessError::CommandFailed {
+                action: "spawn",
+                source: e.into(),
+            })?;
+        Ok((child, life))
     }
 }
 
-// macOS ──────────────────────────────────────────────────
 #[cfg(target_os = "macos")]
 mod attach {
-    //! Platform glue for `ServerProcessGuard`
-    //!
-    //! Each sub‑module provides:
-    //! * a platform‑specific `attach` function that spawns the child and
-    //!   returns a fully‑initialised [`ServerProcessGuard`], and
-    //! * minimal helper types (`JobGuard`, `Lifeline`) whose sole purpose is
-    //!   to automate resource release via `Drop`.
-
     use std::os::{fd::OwnedFd, unix::process::CommandExt};
 
     use nix::{
@@ -385,71 +352,43 @@ mod attach {
 
     use super::*;
 
-    #[derive(Debug)]
-    #[allow(dead_code)]
-    pub struct Lifeline(pub Option<OwnedFd>);
+    // Closing the master end sends the child a SIGHUP.
+    pub type Lifeline = OwnedFd;
 
-    // No manual Drop needed - OwnedFd handles it automatically!
-
-    pub type JobGuard = (); // no job object on mac
-
-    pub fn attach(mut cmd: Command, pidfile: PathBuf) -> Result<ServerProcessGuard> {
-        // The server gets a terminal of its own. However this program ends, macOS closes
-        // our end, which sends the server SIGHUP, like closing a terminal window.
+    pub fn spawn(mut cmd: Command) -> Result<(Child, Lifeline)> {
         let terminal = openpty(None, None)
-            // Rarely fails when another thread or program opens one at the same moment.
             .or_else(|_| openpty(None, None))
             .map_err(|e| ProcessError::CommandFailed {
                 action: "open a terminal for the server",
                 source: e.into(),
             })?;
-        // A child that inherits our end would keep it open.
         fcntl(&terminal.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(|e| {
             ProcessError::CommandFailed {
                 action: "set terminal flags",
                 source: e.into(),
             }
         })?;
-
         cmd.stdin(terminal.slave);
+        // SAFETY: The child owns its terminal on fd 0. Only signal and terminal
+        // setup runs here, without allocation or shared Rust state.
         unsafe {
             cmd.pre_exec(|| {
-                // Ignored in programs started with `nohup`, and inherited from them.
                 signal(Signal::SIGHUP, SigHandler::SigDfl)?;
-
-                // Only the leader of a new session can take over a terminal.
                 setsid()?;
                 Errno::result(ioctl(0, TIOCSCTTY.into(), 0))?;
-
                 Ok(())
             })
         };
-        let mut child = cmd.spawn().map_err(|e| ProcessError::CommandFailed {
+        let child = cmd.spawn().map_err(|e| ProcessError::CommandFailed {
             action: "spawn",
-            source: Box::new(e),
+            source: e.into(),
         })?;
-
-        Ok(ServerProcessGuard {
-            output: child.stderr.take().map(OutputTail::follow),
-            process: ProcessState::Attached(child).into(),
-            pidfile,
-            _job: (),
-            _life: Lifeline(Some(terminal.master)),
-        })
+        Ok((child, terminal.master))
     }
 }
 
-// Windows ────────────────────────────────────────────────
 #[cfg(windows)]
 mod attach {
-    //! Platform glue for `ServerProcessGuard`
-    //!
-    //! Each sub‑module provides:
-    //! * a platform‑specific `attach` function that spawns the child and
-    //!   returns a fully‑initialised [`ServerProcessGuard`], and
-    //! * minimal helper types (`JobGuard`, `Lifeline`) whose sole purpose is
-    //!   to automate resource release via `Drop`.
-
     use std::os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
@@ -462,83 +401,50 @@ mod attach {
 
     use super::*;
 
-    #[derive(Debug)]
-    #[allow(dead_code)]
-    pub struct JobGuard(pub Option<OwnedHandle>);
+    pub type Lifeline = OwnedHandle;
 
-    // No manual Drop needed - OwnedHandle closes the job by itself.
-
-    pub type Lifeline = (); // no lifeline on Windows
-
-    pub fn attach(mut cmd: Command, pidfile: PathBuf) -> Result<ServerProcessGuard> {
-        // ── 1. Create a job object ─────────────────────────────────────
-        let hjob = unsafe {
-            CreateJobObjectW(None, None).map_err(|e| ProcessError::CommandFailed {
+    pub fn spawn(mut cmd: Command) -> Result<(Child, Lifeline)> {
+        // SAFETY: No security descriptor or job name. Success transfers an owned handle.
+        let handle =
+            unsafe { CreateJobObjectW(None, None) }.map_err(|e| ProcessError::CommandFailed {
                 action: "CreateJobObjectW",
-                source: Box::new(e),
-            })?
-        };
-
-        // Job handle validity
-        debug_assert!(!hjob.is_invalid(), "CreateJobObjectW returned NULL handle");
-
-        // SAFETY: the handle was just created and nothing else closes it.
-        let mut job_guard = JobGuard(Some(unsafe { OwnedHandle::from_raw_handle(hjob.0) }));
-
-        // ── 2. Set “kill on job close” so dropping the handle nukes the tree ──
+                source: e.into(),
+            })?;
+        // SAFETY: The new job has no other owner.
+        let job = unsafe { OwnedHandle::from_raw_handle(handle.0) };
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-
+        // SAFETY: The job remains open and the buffer matches the information class.
         unsafe {
             SetInformationJobObject(
-                hjob,
+                handle,
                 JobObjectExtendedLimitInformation,
-                &info as *const _ as _,
-                std::mem::size_of_val(&info) as _,
+                (&raw const info).cast(),
+                std::mem::size_of_val(&info) as u32,
             )
-            .map_err(|e| ProcessError::CommandFailed {
-                action: "SetInformationJobObject",
-                source: Box::new(e),
-            })?;
         }
-
-        // ── 3. Spawn the child process normally ───────────────────────────────
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP.0);
-        let mut child = cmd.spawn().map_err(|e| ProcessError::CommandFailed {
-            action: "spawn",
-            source: Box::new(e),
+        .map_err(|e| ProcessError::CommandFailed {
+            action: "SetInformationJobObject",
+            source: e.into(),
         })?;
+        let child = cmd
+            .creation_flags(CREATE_NEW_PROCESS_GROUP.0)
+            .spawn()
+            .map_err(|e| ProcessError::CommandFailed {
+                action: "spawn",
+                source: e.into(),
+            })?;
+        Ok((child, job))
+    }
 
-        // ── 4. Put the child into the job ─────────
-        let assign_res = unsafe { AssignProcessToJobObject(hjob, HANDLE(child.as_raw_handle())) };
-
-        if let Err(e) = assign_res {
-            if let Err(kill_err) = child.kill() {
-                crate::error!(
-                    "Failed to kill PID {} after AssignProcessToJobObject failed: {kill_err}",
-                    child.id()
-                );
-            }
-            drop(job_guard);
-            return Err(ProcessError::CommandFailed {
-                action: "AssignProcessToJobObject",
-                source: Box::new(e),
-            });
+    pub fn assign_job(job: &Lifeline, child: &Child) -> Result<()> {
+        // SAFETY: The guard owns both handles for the duration of the call.
+        unsafe {
+            AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle()))
         }
-
-        // ── 5. Success! Transfer ownership of the job handle ──────────────────────
-        // Extract the handle without dropping it
-        let hjob = job_guard
-            .0
-            .take()
-            .expect("job handle should still be present");
-
-        Ok(ServerProcessGuard {
-            output: child.stderr.take().map(OutputTail::follow),
-            process: ProcessState::Attached(child).into(),
-            pidfile,
-            _job: JobGuard(Some(hjob)), // RAII: handle closed (and tree killed) on Drop
-            _life: (),                  // no lifeline semantics needed on Windows
+        .map_err(|e| ProcessError::CommandFailed {
+            action: "AssignProcessToJobObject",
+            source: e.into(),
         })
     }
 }
@@ -546,160 +452,23 @@ mod attach {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::{
-        process::{error::ProcessError, tests_helpers::*},
-        types::start_args::ServerArgs,
-    };
-    /// Cross-platform helper: make a directory read-only so that, on Unix, a
-    /// subsequent `std::fs::remove_file` call in it fails.
-    fn make_dir_read_only(path: &std::path::Path) -> std::io::Result<()> {
-        let meta = std::fs::metadata(path)?;
-        let mut perms = meta.permissions();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            perms.set_mode(0o555);
-        }
-        #[cfg(windows)]
-        {
-            perms.set_readonly(true);
-        }
-        std::fs::set_permissions(path, perms)
-    }
+    use crate::server::process::tests_helpers::*;
 
-    // ───────────────────────── Consolidated happy- / sad-paths ─────────────
-
-    /// Exercises shutdown after a natural exit and while the child is running.
     #[test]
     fn stop_variants() {
-        // ── 1. Child has already exited ────────────────────────────────────
-        {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let cmd = std::process::Command::new("true");
-            #[cfg(target_os = "windows")]
-            let cmd = {
-                let mut c = std::process::Command::new("cmd");
-                c.args(["/C", "exit", "0"]);
-                c
-            };
-
-            let pf = tempfile::NamedTempFile::new().expect("tmp pidfile");
-            let g = attach::attach(cmd, pf.path().into()).unwrap();
-            let status = {
-                let mut process = g.process.write().unwrap();
-                let ProcessState::Attached(child) = &mut *process else {
-                    panic!("expected a newly attached child");
-                };
-                child.wait().unwrap()
-            };
-            assert!(g.stop().is_ok(), "stop() should succeed after exit");
-            assert_eq!(g.exit_status().unwrap(), Some(status));
-        }
-
-        // ── 2. Child still running; must be killed once ───────────────────
-        {
-            let td = tempfile::tempdir().unwrap();
-            let pf = td.path().join("pid");
-            let g = attach::attach(long_cmd(), pf).unwrap();
-            assert!(g.stop().is_ok(), "stop() should succeed for live child");
-            assert!(g.stop().is_ok(), "stop() should succeed twice");
-        }
-    }
-
-    // ───────────────────────── Stand-alone negative paths ──────────────────
-
-    #[test]
-    fn attach_invalid_bin_path_errors() {
-        let cmd = std::process::Command::new("definitely-does-not-exist-xyz");
-        let td = tempfile::tempdir().unwrap();
-        let pf = td.path().join("pid");
-        assert!(crate::server::process::guard::attach::attach(cmd, pf).is_err());
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn new_guard_writes_pidfile() {
-        let td = tempfile::tempdir().unwrap();
-        let bin_dir = td.path();
-        #[cfg(target_os = "macos")]
-        let bin_path = Path::new("/usr/bin/true");
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let bin_path = Path::new("/bin/true");
-        let pf = td.path().join(format!("true_write_test.pid"));
-
-        let guard = ServerProcessGuard::new(
-            bin_path,
-            bin_dir,
-            &pf,
-            &ServerArgs::builder()
-                .model(bin_path.to_path_buf())
-                .unwrap()
-                .build(),
-        )
-        .unwrap();
-
-        assert!(pf.exists(), "new() must create pid-file");
-        let _ = guard.stop();
-    }
-
-    #[test]
-    fn guard_drop_cleans_up() {
-        let td = tempfile::tempdir().unwrap();
-        let pf = td.path().join(TEST_EXE).join("drop-test");
-        let pid = {
-            let guard = attach::attach(long_cmd(), pf.clone()).unwrap();
-            guard.pid()
-        };
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        assert!(!pf.exists(), "pid-file should be gone after Drop");
-        assert!(!pid_alive(pid).unwrap());
-    }
-
-    #[test]
-    fn stop_pidfile_removal_failure_is_ok() {
-        let td = tempfile::tempdir().unwrap();
-        let ro_dir = td.path().join("ro");
-        std::fs::create_dir(&ro_dir).unwrap();
-        let pf = ro_dir.join("pid");
-        std::fs::write(&pf, "").unwrap(); // ensure remove_file will be attempted
-        make_dir_read_only(&ro_dir).unwrap();
-
-        let guard = attach::attach(long_cmd(), pf).unwrap();
-        assert!(
-            guard.stop().is_ok(),
-            "stop() should ignore remove_file errors and still return Ok"
-        );
-    }
-
-    #[test]
-    fn new_guard_refuses_stale_pidfile() {
-        let td = tempfile::tempdir().unwrap();
-        let bin_dir = td.path();
-        #[cfg(target_os = "macos")]
-        let bin_path = Path::new("/usr/bin/true");
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let bin_path = Path::new("/bin/true");
-        #[cfg(windows)]
-        let bin_path = std::env::current_exe().unwrap();
-        let pf = bin_dir.join("stale.pid");
-        std::fs::write(&pf, "9999").unwrap(); // simulate stale file
-
-        let err = ServerProcessGuard::new(
-            &bin_path,
-            bin_dir,
-            &pf,
-            &ServerArgs::builder()
-                .model(bin_path.to_path_buf())
-                .unwrap()
-                .build(),
-        )
-        .expect_err("should fail when pid-file already exists");
-
-        match err {
-            ProcessError::CommandFailed { action, .. } => {
-                assert_eq!(action, "check pidfile existence");
+        let bad = Command::new("definitely-does-not-exist-xyz");
+        assert!(matches!(
+            attach::spawn(bad),
+            Err(ProcessError::CommandFailed { .. })
+        ));
+        for exited in [true, false] {
+            let (mut child, _life) = attach::spawn(long_cmd()).unwrap();
+            if exited {
+                child.kill().unwrap();
+                child.wait().unwrap();
             }
-            _ => panic!("unexpected error variant: {err:?}"),
+            let status = ServerProcessGuard::kill_child(&mut child).unwrap();
+            assert_eq!(child.try_wait().unwrap(), Some(status));
         }
     }
 }

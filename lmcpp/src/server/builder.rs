@@ -147,9 +147,9 @@ impl PreparedServer {
             .filter(|d| matches!(d.kind, DeviceKind::Gpu { .. }) && d.model > 0)
             .peekable();
         if require_gpu && weights.peek().is_none() {
-            return Err(LmcppError::ServerLaunch(format!(
+            return Err(server.failed_start(LmcppError::ServerLaunch(format!(
                 "Could not confirm model weights on {backend}. Check the server's memory report, selected devices and offload settings."
-            )));
+            ))));
         }
         for device in weights {
             let id = device.name.as_str();
@@ -163,9 +163,9 @@ impl PreparedServer {
                     && !selected.iter().any(|name| name.eq_ignore_ascii_case(id))
                     && !meta)
             {
-                return Err(LmcppError::ServerLaunch(format!(
+                return Err(server.failed_start(LmcppError::ServerLaunch(format!(
                     "Unexpected model weights on {id} for {backend} with devices {selected:?}."
-                )));
+                ))));
             }
         }
         Ok(server)

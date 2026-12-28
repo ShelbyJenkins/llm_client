@@ -1,158 +1,90 @@
-//! Server Process - Kill
-//! =====================
+//! Server Process - Termination
+//! ============================
 //!
-//! Cross-platform helpers for terminating *server instances* started by this
-//! crate.  The public surface consists of two primary entry points:
-//!
-//! * [`kill_by_client`] – shut down **exactly one** instance that was launched
-//!   with `--host <host>`, or `--host <host>,<ip>`.
-//! * [`kill_all_servers`] – blanket kill for **all** running copies of the same
-//!   executable.
-//!
-//! Internally the module follows a three-step escalation ladder:
-//!
-//! 1. **Command-line scan** – [`kill_by_client`] searches the process list for an
-//!    argument pair matching exactly `--host <host>` or `-h <host>`. The value is
-//!    compared only up to the first comma, because an IP address can follow the
-//!    socket. It doesn't use the PID in the PID-file, which can belong to another
-//!    server by now.  
-//! 2. **Polite signal** – `SIGTERM`, or the platform equivalent.  
-//! 3. **Force-kill escalation** – If the target is still alive after the
-//!    *grace period* (`POLITE_WAIT`) we deliver an unconditional
-//!    kill (`SIGKILL` / `TerminateProcess`).  
-//!
-//! The helper returns **as soon as every targeted PID is gone** or the
-//! force-kill timeout elapses, whichever happens first.  Any stubborn PIDs are
-//! propagated back in a [`ProcessError::TerminationTimeout`], or as the system's
-//! error if it refused to stop one, so that higher layers can decide whether to
-//! retry, log, or treat it as fatal.
-//!
-//! ## Error semantics
-//!
-//! *All* public functions return [`crate::server::process::error::Result`].  The
-//! errors are designed to be actionable; for instance, [`ProcessError::PermissionDenied`]
-//! will not be silently swallowed.
-//!
-//! ## Constants
-//!
-//! Timing knobs such as `POLITE_WAIT`, `POLL_INTERVAL_MS`, and
-//! `FORCE_KILL_TIMEOUT_SECS` live in the *parent* module so that they are shared
-//! across all process-control utilities.  They are referenced here but not
-//! re-exported.
-//!
-//! ## Thread safety
-//!
-//! The functions perform blocking I/O (`std::fs`, `nix`, Win32 API) and sleep
-//! loops.  They are therefore *synchronous* and expected to run on a dedicated
-//! management thread or as part of a CLI command—not in an async runtime.
+//! Discovery uses executable names and, for a single client, its socket argument.
+//! Linux and Windows bind signals to native process handles. On macOS a PID
+//! can still be reused between checking the creation time and sending the signal.
 
-use core::str;
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use super::{error::*, pid::*, *};
+use super::{error::*, pid::identity::ProcessIdentity, *};
 
-pub fn kill_by_client(executable_name: &str, pidfile_path: &Path, host: &str) -> Result<()> {
-    let pidfile = std::fs::read(pidfile_path).ok();
+/// Stop the process running this executable with the given socket as its host.
+pub fn kill_by_client(executable_name: &str, host: &str) -> Result<()> {
     let patterns: &[&[&str]] = &[&["--host", host], &["-h", host]];
-    let pid = get_server_pid_by_cmd_args(executable_name, patterns);
-
-    if let Some(pid) = pid {
-        crate::info!("Killing server at {host} (PID {pid})");
-        kill_pids(&[pid], POLITE_WAIT)?;
-    }
-
-    // A replacement server may have claimed the same host during shutdown.
-    if let Some(original) = pidfile
-        && std::fs::read(pidfile_path).is_ok_and(|file| file == original)
-        && let Err(e) = std::fs::remove_file(pidfile_path)
-    {
-        crate::warn!("Failed to remove pid-file for host {host}: {e}");
-    }
-
-    match pid {
-        Some(_) => Ok(()),
-        None => Err(ProcessError::NoSuchProcess {
-            query: format!("host={host}"),
-        }),
-    }
+    let missing = || ProcessError::NoSuchProcess {
+        query: format!("executable={executable_name} host={host}"),
+    };
+    let pid = get_server_pid_by_cmd_args(executable_name, patterns).ok_or_else(missing)?;
+    let target = ProcessIdentity::target(pid, executable_name, Some(host))?.ok_or_else(missing)?;
+    crate::info!("Killing server at {host} (PID {pid})");
+    kill_pids(&[target], POLITE_WAIT)
 }
 
+/// Stop all processes discovered by executable name, including unmanaged servers.
 pub fn kill_all_servers(executable_name: &str) -> Result<()> {
     crate::info!("Killing all {executable_name} processes");
-
-    // ── 1 ▪ kill by name ────────────────
-    let pids = get_all_server_pids(executable_name);
-    let mut errors = Vec::new();
-
-    if !pids.is_empty() {
-        if let Err(e) = kill_pids(&pids, POLITE_WAIT) {
-            errors.push(e);
+    let mut targets = Vec::new();
+    let mut failure = None;
+    for pid in get_all_server_pids(executable_name) {
+        match ProcessIdentity::target(pid, executable_name, None) {
+            Ok(Some(target)) => targets.push(target),
+            Ok(None) => (),
+            Err(e) => {
+                crate::warn!("Could not identify PID {pid}: {e}");
+                failure.get_or_insert(e);
+            }
         }
     }
-
-    // ── 2 ▪ check that the PIDs are gone ────────────────
-    for pid in pids {
-        match pid_alive(pid) {
-            Ok(false) => crate::info!("PID {pid} shut down"),
-            Ok(true) => crate::warn!("PID {pid} still alive, but we tried to kill it"),
-            Err(e) => crate::warn!("Could not probe PID {pid}: {e}"),
-        }
-    }
-
-    // ── 3 ▪ summarise result ───────────────────────────────────
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        // bubble up the first error but log the rest
-        for e in &errors[1..] {
-            crate::warn!("Additional error while killing servers: {e}");
-        }
-        Err(errors.remove(0))
-    }
+    kill_pids(&targets, POLITE_WAIT)?;
+    failure.map_or(Ok(()), Err)
 }
 
-fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
-    let mut seen = std::collections::HashSet::with_capacity(pids.len());
-    let mut pending: Vec<_> = pids
+fn kill_pids(targets: &[ProcessIdentity], polite_wait: Duration) -> Result<()> {
+    let mut seen = std::collections::HashSet::with_capacity(targets.len());
+    let mut pending: Vec<_> = targets
         .iter()
         .copied()
-        .filter(|pid| seen.insert(*pid))
-        .map(|pid| (pid, None))
+        .filter(|target| seen.insert(target.pid))
+        .map(|target| (target, None))
         .collect();
     let start = Instant::now();
     let force_wait = Duration::from_secs(FORCE_KILL_TIMEOUT_SECS);
     let poll_interval = Duration::from_millis(POLL_INTERVAL_MS);
 
-    for (stop, wait) in [
-        (kill_pid as fn(u32) -> Result<()>, polite_wait),
-        (force_kill_pid, force_wait),
-    ] {
-        pending.retain_mut(|(pid, failure)| {
-            *failure = match pid_alive(*pid) {
-                Ok(false) => return false,
-                Ok(true) => stop(*pid).err(),
-                Err(e) => Some(e),
-            };
+    #[cfg(unix)]
+    let stages = [
+        (nix::sys::signal::Signal::SIGTERM, polite_wait),
+        (nix::sys::signal::Signal::SIGKILL, force_wait),
+    ];
+    #[cfg(windows)]
+    let stages = [((), polite_wait), ((), force_wait)];
+    for (_signal, wait) in stages {
+        for (target, failure) in &mut pending {
+            let pid = target.pid.get();
+            let started = Some(target.started.get());
+            #[cfg(windows)]
+            let result = terminate(pid, started);
+            #[cfg(unix)]
+            let result = signal_pid(pid, _signal, started);
+            *failure = result.err();
             if let Some(e) = failure {
                 crate::error!("Failed to stop PID {pid}: {e}");
             }
-            true
-        });
+        }
 
         let deadline = Instant::now() + wait;
         loop {
             let expired = Instant::now() >= deadline;
-            // Never escalate a PID after observing its exit. It may have been reused.
-            pending.retain_mut(|(pid, failure)| match pid_alive(*pid) {
-                Ok(alive) => alive,
-                Err(e) => {
-                    if expired && failure.is_none() {
-                        *failure = Some(e);
+            pending.retain_mut(|(target, failure)| {
+                match ProcessIdentity::start(target.pid.get()) {
+                    Ok(current) => current == Some(target.started.get()),
+                    Err(e) => {
+                        if expired && failure.is_none() {
+                            *failure = Some(e);
+                        }
+                        true
                     }
-                    true
                 }
             });
             if pending.is_empty() {
@@ -167,11 +99,11 @@ fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
     }
 
     let mut leftovers = Vec::with_capacity(pending.len());
-    for (pid, failure) in pending {
+    for (target, failure) in pending {
         if let Some(e) = failure {
             return Err(e);
         }
-        leftovers.push(pid);
+        leftovers.push(target.pid.get());
     }
     Err(ProcessError::TerminationTimeout {
         operation: "kill_pids",
@@ -180,45 +112,73 @@ fn kill_pids(pids: &[u32], polite_wait: Duration) -> Result<()> {
     })
 }
 
+/// Send a polite termination signal to the process identified by the caller.
 #[cfg(unix)]
 pub fn kill_pid(pid: u32) -> Result<()> {
-    use nix::{
-        errno::Errno,
-        sys::signal::{Signal, kill},
-        unistd::Pid,
-    };
-    match kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
-        Ok(_) | Err(Errno::ESRCH) => Ok(()), // gone already → success
-
-        Err(Errno::EPERM) => Err(ProcessError::PermissionDenied {
-            action: "send SIGTERM",
-            source: "operation not permitted".into(),
-        }),
-
-        Err(e) => Err(ProcessError::CommandFailed {
-            action: "send SIGTERM",
-            source: e.into(),
-        }),
-    }
+    signal_pid(pid, nix::sys::signal::Signal::SIGTERM, None)
 }
 
 #[cfg(unix)]
-fn force_kill_pid(pid: u32) -> Result<()> {
-    use nix::{
-        errno::Errno,
-        sys::signal::{Signal, kill},
-        unistd::Pid,
+fn signal_pid(pid: u32, signal: nix::sys::signal::Signal, expected: Option<u64>) -> Result<()> {
+    use nix::errno::Errno;
+    let target = ProcessIdentity::unix_pid(pid)?;
+
+    #[cfg(target_os = "linux")]
+    let descriptor = {
+        use nix::libc;
+        use std::os::fd::{FromRawFd, OwnedFd};
+
+        // SAFETY: pidfd_open takes a positive PID and zero flags. Success
+        // returns a fresh descriptor, transferred once into OwnedFd.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, target.as_raw(), 0u32) };
+        if fd < 0 {
+            return match Errno::last() {
+                Errno::ESRCH => Ok(()),
+                e => Err(ProcessError::CommandFailed {
+                    action: "open pidfd for",
+                    source: e.into(),
+                }),
+            };
+        }
+        // SAFETY: The successful syscall returned a new, nonnegative file descriptor.
+        unsafe { OwnedFd::from_raw_fd(fd as i32) }
     };
-    match kill(Pid::from_raw(pid as i32), Signal::SIGKILL) {
-        Ok(_) | Err(Errno::ESRCH) => Ok(()),
 
+    // On Linux the pidfd must be acquired before rechecking identity. A
+    // subsequent PID reuse cannot redirect this signal to another process.
+    if expected.is_some() && ProcessIdentity::start(pid)? != expected {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    let result = {
+        use nix::libc;
+        use std::os::fd::AsRawFd;
+        // SAFETY: The pidfd is held for the call, the signal is valid and
+        // a null siginfo requests the kernel-generated sender information.
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                descriptor.as_raw_fd(),
+                signal as libc::c_int,
+                std::ptr::null::<libc::siginfo_t>(),
+                0u32,
+            )
+        };
+        Errno::result(sent).map(|_| ())
+    };
+    // Darwin only exposes a numeric signal target. Keep the identity check adjacent.
+    #[cfg(target_os = "macos")]
+    let result = nix::sys::signal::kill(target, signal);
+
+    match result {
+        Ok(()) | Err(Errno::ESRCH) => Ok(()),
         Err(Errno::EPERM) => Err(ProcessError::PermissionDenied {
-            action: "send SIGKILL",
-            source: "operation not permitted".into(),
+            action: "signal process",
+            source: Errno::EPERM.into(),
         }),
-
         Err(e) => Err(ProcessError::CommandFailed {
-            action: "send SIGKILL",
+            action: "signal",
             source: e.into(),
         }),
     }
@@ -226,55 +186,46 @@ fn force_kill_pid(pid: u32) -> Result<()> {
 
 #[cfg(windows)]
 pub fn kill_pid(pid: u32) -> Result<()> {
-    use windows::Win32::{
-        Foundation::{CloseHandle, ERROR_ACCESS_DENIED},
-        System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
-    };
-
-    // SAFETY: OpenProcess gives us a handle with termination rights. We close it
-    // exactly once after TerminateProcess, including on failure.
-    unsafe {
-        let handle = match OpenProcess(PROCESS_TERMINATE, false, pid) {
-            Ok(handle) => handle,
-            Err(e) => return check_termination_failure(pid, "OpenProcess", e),
-        };
-
-        let result = TerminateProcess(handle, 1);
-        let _ = CloseHandle(handle);
-        match result {
-            Ok(()) => Ok(()),
-            // A second TerminateProcess can be denied before the process signals exit.
-            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Ok(()),
-            Err(e) => check_termination_failure(pid, "TerminateProcess", e),
-        }
-    }
+    terminate(pid, None)
 }
 
 #[cfg(windows)]
 pub fn force_kill_pid(pid: u32) -> Result<()> {
+    terminate(pid, None)
+}
+
+#[cfg(windows)]
+fn terminate(pid: u32, expected_start: Option<u64>) -> Result<()> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows::Win32::{
-        Foundation::{CloseHandle, ERROR_ACCESS_DENIED},
-        System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+        Foundation::ERROR_ACCESS_DENIED,
+        System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+            TerminateProcess,
+        },
     };
 
-    // SAFETY: OpenProcess gives us a handle with termination rights. We close it
-    // exactly once after TerminateProcess, including on failure.
-    unsafe {
-        let handle = match OpenProcess(PROCESS_TERMINATE, false, pid) {
-            Ok(handle) => handle,
-            Err(e) => return check_termination_failure(pid, "force-kill (OpenProcess)", e),
-        };
-
-        let result = TerminateProcess(handle, 1);
-        let closed = CloseHandle(handle);
-        match result {
-            Ok(()) => closed.map_err(|e| ProcessError::CommandFailed {
-                action: "force-kill (CloseHandle)",
-                source: e.into(),
-            }),
-            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Ok(()),
-            Err(e) => check_termination_failure(pid, "force-kill (TerminateProcess)", e),
-        }
+    let mut access = PROCESS_TERMINATE;
+    if expected_start.is_some() {
+        access |= PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    }
+    // SAFETY: The successful open transfers ownership to OwnedHandle, which
+    // keeps this exact process object alive through the query and termination.
+    let handle = match unsafe { OpenProcess(access, false, pid) } {
+        Ok(handle) => handle,
+        Err(e) => return check_termination_failure(pid, "OpenProcess", e),
+    };
+    // SAFETY: OpenProcess returned a fresh handle with no other owners.
+    let process = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    if expected_start.is_some() && ProcessIdentity::start_of(&process)? != expected_start {
+        return Ok(());
+    }
+    // SAFETY: The owned handle is still open and has PROCESS_TERMINATE access.
+    match unsafe { TerminateProcess(handle, 1) } {
+        Ok(()) => Ok(()),
+        // A second TerminateProcess can be denied before the process signals exit.
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Ok(()),
+        Err(e) => check_termination_failure(pid, "TerminateProcess", e),
     }
 }
 
@@ -295,227 +246,73 @@ fn check_termination_failure(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use serial_test::serial;
-    use tempfile::tempdir;
+    use wait_timeout::ChildExt;
 
     use super::*;
     use crate::server::process::tests_helpers::*;
 
-    // ─────────────────────────────────────────────────────────────────────
-    //  kill_pids – edge-case matrix
-    // ─────────────────────────────────────────────────────────────────────
     #[test]
     #[serial]
     fn kill_pids_scenarios() {
-        use ProcessError::*;
-
-        // 1 ▪ empty slice is always Ok
-        assert!(kill_pids(&[], Duration::from_millis(10)).is_ok());
-
-        // 2 ▪ “all-dead” slice: spawn a short-lived child, wait for it to exit,
-        //     then point kill_pids at that *real* but now-dead PID.
-        let dead_pid = {
-            let mut child = short_cmd().spawn().unwrap();
-            let pid = child.id();
-            let _ = child.wait();
-            pid
-        };
-        match kill_pids(&[dead_pid], Duration::from_millis(200)) {
-            Ok(()) | Err(TerminationTimeout { .. }) => {} // both are fine
-            Err(e) => panic!("unexpected error on all-dead slice: {e:?}"),
-        }
-
-        // 3 ▪ Live-process variants ------------------------------------------------
-        fn spawn_and_kill(wait: Duration, duplicate: bool) {
-            let mut child = long_cmd().spawn().unwrap();
-            let pid = child.id();
-            let pids = if duplicate { vec![pid, pid] } else { vec![pid] };
-
-            // Accept success or the timeout error – either means *we tried*.
-            match kill_pids(&pids, wait) {
-                Ok(()) | Err(TerminationTimeout { .. }) => {}
-                Err(e) => panic!("kill_pids failed unexpectedly: {e:?}"),
-            }
-
-            let _ = child.wait();
+        kill_pids(&[], Duration::ZERO).unwrap();
+        for wait in [POLITE_WAIT, Duration::ZERO] {
+            let mut child = waiting_shell().spawn().unwrap();
+            let target = ProcessIdentity::capture(child.id()).unwrap();
+            // A previous instance's timestamp must never authorize this process.
+            let previous = ProcessIdentity {
+                started: target.started.checked_add(1).unwrap(),
+                ..target
+            };
+            kill_pids(&[previous], wait).unwrap();
+            assert!(child.try_wait().unwrap().is_none());
+            let _input = child.stdin.take();
+            kill_pids(&[target, target], wait).unwrap();
             assert!(
-                !pid_alive(pid).unwrap_or(true),
-                "child {pid} still alive after kill_pids(wait={wait:?}, dup={duplicate})"
+                child
+                    .wait_timeout(Duration::from_secs(1))
+                    .unwrap()
+                    .is_some()
             );
+            kill_pids(&[target], wait).unwrap();
         }
-
-        // duplicate-PID case
-        spawn_and_kill(Duration::from_secs(2), true);
-
-        // polite-wait vs. force-kill
-        for &d in &[Duration::from_secs(2), Duration::from_secs(0)] {
-            spawn_and_kill(d, false);
-        }
-
-        // 4 ▪ Mixed live / dead ----------------------------------------------------
-        let mut child_live = long_cmd().spawn().unwrap();
-        let pid_live = child_live.id();
-
-        let mut child_dead = long_cmd().spawn().unwrap();
-        let pid_dead = child_dead.id();
-        kill_pid(pid_dead).unwrap(); // terminate it immediately
-        let _ = child_dead.wait(); // reap
-
-        match kill_pids(&[pid_dead, pid_live], Duration::from_millis(500)) {
-            Ok(()) | Err(TerminationTimeout { .. }) => {}
-            Err(e) => panic!("mixed kill failed unexpectedly: {e:?}"),
-        }
-        let _ = child_live.wait();
-        assert!(
-            !pid_alive(pid_live).unwrap_or(true),
-            "live child {pid_live} survived mixed-status kill"
-        );
     }
 
-    // ─────────────────────────────────────────────────────────────────────
-    //  kill_by_client – permutations covering pid-file & argv scan paths
-    // ─────────────────────────────────────────────────────────────────────
     #[test]
     #[serial]
     fn kill_by_client_scenarios() {
-        use sanitize_filename::sanitize;
+        let host = format!("test-{}", uuid::Uuid::new_v4());
+        assert!(matches!(
+            kill_by_client(SHELL, &host),
+            Err(ProcessError::NoSuchProcess { .. })
+        ));
 
-        struct Case<'a> {
-            name: &'a str,
-            pidfile_raw: Option<&'a str>, // None ⇒ no pid-file
-            spawn_child: bool,            // spawn a long-running child?
-            expect_ok: bool,              // expect Ok(())
-            pf_removed: bool,             // should pid-file be gone?
-            argv_scan: bool,              // omit the child's PID file
+        let mut child = waiting_shell()
+            .args(["--host", &format!("{host},127.0.0.1")])
+            .spawn()
+            .unwrap();
+        let mut other = waiting_shell()
+            .args(["--host", &format!("{host}-other")])
+            .spawn()
+            .unwrap();
+        // wait_timeout closes the child's stdin unless we hold it here.
+        let _input = child.stdin.take();
+        let killed = kill_by_client(SHELL, &host);
+        let exited = child
+            .wait_timeout(Duration::from_secs(1))
+            .unwrap()
+            .is_some();
+        let other_alive = other.try_wait().unwrap().is_none();
+        if !exited {
+            let _ = child.kill();
+            child.wait().unwrap();
         }
-
-        let cases = [
-            Case {
-                name: "no_match",
-                pidfile_raw: None,
-                spawn_child: false,
-                expect_ok: false,
-                pf_removed: false,
-                argv_scan: false,
-            },
-            Case {
-                name: "corrupt_pidfile",
-                pidfile_raw: Some("not-a-number"),
-                spawn_child: false,
-                expect_ok: false,
-                pf_removed: true,
-                argv_scan: false,
-            },
-            Case {
-                name: "stale_pidfile",
-                pidfile_raw: Some("999999"), // dead PID
-                spawn_child: false,
-                expect_ok: false,
-                pf_removed: true,
-                argv_scan: false,
-            },
-            Case {
-                name: "pidfile_happy",
-                pidfile_raw: None, // will be filled with real PID below
-                spawn_child: true,
-                expect_ok: true,
-                pf_removed: true,
-                argv_scan: false,
-            },
-            Case {
-                name: "argv_scan",
-                pidfile_raw: None,
-                spawn_child: true,
-                expect_ok: true,
-                pf_removed: false,
-                argv_scan: true,
-            },
-        ];
-
-        for Case {
-            name,
-            pidfile_raw,
-            spawn_child,
-            expect_ok,
-            pf_removed,
-            argv_scan,
-        } in cases
-        {
-            let td = tempdir().unwrap();
-            let host = format!("{name}-{}", uuid::Uuid::new_v4());
-            let host = host.as_str();
-
-            // Construct the pid-file path the way production code does.
-            let pid_id = sanitize(format!("{TEST_EXE}_unix_{host}").to_ascii_lowercase());
-            let pidfile_path = td.path().join(format!("{pid_id}.pid"));
-
-            // maybe spawn a child
-            let child = if spawn_child {
-                #[cfg(unix)]
-                {
-                    let mut c = std::process::Command::new(SHELL);
-                    // a loop, because a shell can turn into its last command
-                    c.args(["-c", "while true; do sleep 1; done"]);
-                    c.arg("--host").arg(host);
-                    Some(c.spawn().unwrap())
-                }
-                #[cfg(windows)]
-                {
-                    let mut c = std::process::Command::new("cmd");
-                    c.args(["/C", "timeout", "/T", "30", "/NOBREAK"]);
-                    // in a comment, because `timeout` refuses them
-                    c.args(["&REM", "--host", host]);
-                    Some(c.spawn().unwrap())
-                }
-            } else {
-                None
-            };
-
-            // create / tweak pid-file if required
-            if let Some(contents) = pidfile_raw {
-                std::fs::write(&pidfile_path, contents.as_bytes()).unwrap();
-            } else if spawn_child && !argv_scan {
-                // happy-path pid-file with live PID
-                let pid = child.as_ref().unwrap().id();
-                std::fs::write(&pidfile_path, pid.to_string()).unwrap();
-            }
-
-            // -------- exercise ------------------------------------------------
-            let result = kill_by_client(SHELL, &pidfile_path, host);
-
-            if let Some(mut ch) = child {
-                use wait_timeout::ChildExt;
-
-                if ch.wait_timeout(Duration::from_secs(1)).unwrap().is_none() {
-                    let _ = ch.kill();
-                    let _ = ch.wait_timeout(Duration::from_secs(1));
-                    panic!("[{name}] child still running after kill_by_client: {result:?}");
-                }
-                assert!(
-                    !pid_alive(ch.id()).unwrap(),
-                    "[{name}] child process not killed"
-                );
-            }
-
-            // -------- assertions ---------------------------------------------
-            if expect_ok {
-                result.unwrap();
-            } else {
-                assert!(matches!(
-                    result.expect_err("should fail"),
-                    ProcessError::NoSuchProcess { .. }
-                ));
-            }
-
-            // pid-file may have been removed by kill_by_client
-            let expect_exists = pidfile_raw.is_some() && !pf_removed;
-            assert_eq!(
-                pidfile_path.exists(),
-                expect_exists,
-                "[{name}] pid-file existence mismatch (expected {expect_exists})"
-            );
-        }
+        let _ = other.kill();
+        other.wait().unwrap();
+        killed.unwrap();
+        assert!(
+            exited && other_alive,
+            "only the selected host should have stopped"
+        );
     }
 }

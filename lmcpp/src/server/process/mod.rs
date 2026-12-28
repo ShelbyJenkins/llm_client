@@ -14,18 +14,14 @@ const FORCE_KILL_TIMEOUT_SECS: u64 = 1;
 
 #[cfg(test)]
 // Shared test utilities for process management
-mod tests_helpers {
+pub(in crate::server) mod tests_helpers {
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub const TEST_EXE: &str = "llama_cpp_test";
     #[cfg(target_os = "linux")]
     pub const SHELL: &str = "sh";
     #[cfg(target_os = "macos")]
     pub const SHELL: &str = "bash"; // `sh` turns into this
     #[cfg(windows)]
     pub const SHELL: &str = "cmd.exe";
-    #[cfg(target_os = "windows")]
-    pub const TEST_EXE: &str = "llama_cpp_test";
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn long_cmd() -> std::process::Command {
@@ -33,24 +29,20 @@ mod tests_helpers {
         c.arg("30");
         c
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub fn long_cmd() -> std::process::Command {
-        let mut c = std::process::Command::new("timeout.exe");
-        c.args(["/T", "30", "/NOBREAK"]);
-        c
+        waiting_shell()
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub fn short_cmd() -> std::process::Command {
-        let mut c = std::process::Command::new("sleep");
-        c.arg("1");
-        c
-    }
-
-    #[cfg(target_os = "windows")]
-    pub fn short_cmd() -> std::process::Command {
-        let mut c = std::process::Command::new("timeout.exe");
-        c.args(["/T", "5", "/NOBREAK"]);
-        c
+    // The child lives until the test closes stdin, even with redirected test output.
+    pub fn waiting_shell() -> std::process::Command {
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(SHELL);
+        #[cfg(unix)]
+        command.args(["-c", "read line", "--"]);
+        #[cfg(windows)]
+        command.args(["/D", "/Q", "/K", "REM"]);
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        command
     }
 }

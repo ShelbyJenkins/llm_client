@@ -47,6 +47,8 @@
 //!
 //! ```text
 //! <cache-root>/                          # e.g. ~/.local/share/llama_cpp on Linux
+//! ├── installations.holobase             # shared by all versions in this root
+//! ├── llama_cpp_<tag>_<backend>.lock     # protects inspection and publication
 //! └── llama_cpp_<tag>_<backend>/          # a downloaded CUDA server adds _12 or _13
 //!     ├── working_dir/   # scratch space (ephemeral)
 //!     └── bin/           # published artifacts
@@ -54,7 +56,11 @@
 //! ```
 //!
 //! Override the root with `.override_root(<PATH>)` or the environment variable
-//! `LLAMA_CPP_INSTALL_DIR`.
+//! `LLAMA_CPP_INSTALL_DIR`. Existing installations recorded only in `state.toml`
+//! stay untouched. Use their executable as a custom binary or choose a fresh root.
+//! lmcpp owns the contents of its managed `bin` and `working_dir` directories.
+//! Replacing either directory or its server can invalidate the cached identities.
+//! On Unix the managed cache needs a filesystem that reports creation times.
 //!
 //! # When to build from source
 //!
@@ -232,7 +238,8 @@ impl LmcppToolChain {
     }
 
     /// Validate that a cached build exists *and* its fingerprint matches the
-    /// current configuration.  Leaves the file-system untouched.
+    /// current configuration. Waits for any installation to finish and leaves
+    /// the filesystem untouched.
     pub fn validate(&self) -> LmcppResult<LmcppToolchainOutcome> {
         let backend = self.cache_backend()?;
         if let Some(custom_bin_path) = &self.custom_bin_path {
