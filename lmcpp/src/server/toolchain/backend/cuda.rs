@@ -16,18 +16,19 @@ impl ServerBackend {
     pub const CUDA_PROBE_HINT: &str =
         "Check the NVIDIA driver, CUDA runtime libraries and CUDA_VISIBLE_DEVICES.";
 
-    pub fn cuda(chain: &LmcppToolChain) -> LmcppResult<Self> {
+    pub fn cuda(chain: &LmcppToolChain) -> Result<Self, GpuErr> {
         use nvml_wrapper::error::NvmlError;
 
-        let config = chain.backend_policy();
         // NVML still sees GPUs hidden from the CUDA runtime.
-        if config == ComputeBackendConfig::Default
+        if chain.backend_policy() == ComputeBackendConfig::Default
             && matches!(
                 std::env::var("CUDA_VISIBLE_DEVICES").as_deref(),
                 Ok("" | "-1")
             )
         {
-            return Ok(Self::Cpu);
+            return Err(GpuErr::Absent(Self::unavailable(
+                "CUDA_VISIBLE_DEVICES hides every GPU",
+            )));
         }
 
         let nvml = match nvml_wrapper::Nvml::init() {
@@ -37,47 +38,49 @@ impl ServerBackend {
                 | NvmlError::LibraryNotFound
                 | NvmlError::DriverNotLoaded),
             ) => {
-                return Self::no_visible_gpu(config, format!("NVML initialization failed: {e}"));
+                return Err(Self::no_visible_gpu(format!(
+                    "NVML initialization failed: {e}"
+                )));
             }
             Err(e) => {
-                return Err(Self::unavailable(format!(
+                return Err(Self::unusable(format!(
                     "NVML initialization failed: {e}. Check nvidia-smi and restart or repair the NVIDIA driver."
                 )));
             }
         };
         let count = nvml.device_count().map_err(|e| {
-            Self::unavailable(format!(
+            Self::unusable(format!(
                 "Could not count NVIDIA devices. Check the driver with nvidia-smi: {e}"
             ))
         })?;
         let mut newest = None;
         for index in 0..count {
             let device = nvml.device_by_index(index).map_err(|e| {
-                Self::unavailable(format!(
+                Self::unusable(format!(
                     "Could not open NVIDIA device {index}. Check nvidia-smi: {e}"
                 ))
             })?;
             let name = device.name().map_err(|e| {
-                Self::unavailable(format!(
+                Self::unusable(format!(
                     "Could not identify NVIDIA device {index}. Check nvidia-smi: {e}"
                 ))
             })?;
             let capability = device.cuda_compute_capability().map_err(|e| {
-                Self::unavailable(format!(
+                Self::unusable(format!(
                     "Could not read the compute capability of {name}. Check nvidia-smi: {e}"
                 ))
             })?;
             newest = newest.max(Some((capability.major, capability.minor, name)));
         }
         let Some((major, minor, name)) = newest else {
-            return Self::no_visible_gpu(config, "NVML reported no devices".into());
+            return Err(Self::no_visible_gpu("NVML reported no devices".into()));
         };
         let driver = || {
             nvml.sys_driver_version()
                 .unwrap_or_else(|e| format!("unknown ({e})"))
         };
         if major < 5 {
-            return Err(Self::unavailable(format!(
+            return Err(Self::unusable(format!(
                 "{name} (driver {}) has compute capability {major}.{minor}. Use a GPU with compute capability 5.0 or higher, or explicitly select CPU.",
                 driver()
             )));
@@ -91,7 +94,7 @@ impl ServerBackend {
                     .output()
                     .is_ok_and(|out| out.status.success())
                 {
-                    return Err(Self::unavailable(format!(
+                    return Err(Self::unusable(format!(
                         "Building for {name} requires nvcc. Install the CUDA toolkit and put nvcc on PATH, or use download mode."
                     )));
                 }
@@ -108,13 +111,13 @@ impl ServerBackend {
             CudaVersion::V12
         });
         if version == CudaVersion::V12 && windows_rtx50 {
-            return Err(Self::unavailable(format!(
+            return Err(Self::unusable(format!(
                 "{name} (driver {}) needs the CUDA 13 server on Windows. Select CUDA 13 or omit --cuda-version.",
                 driver()
             )));
         }
         if version == CudaVersion::V13 && capability < (7, 5) {
-            return Err(Self::unavailable(format!(
+            return Err(Self::unusable(format!(
                 "{name} (driver {}) has compute capability {major}.{minor}. CUDA 13 requires 7.5 or higher. Select CUDA 12.",
                 driver()
             )));
@@ -131,12 +134,12 @@ impl ServerBackend {
             (CudaVersion::V13, false, _) => (13050, "620"),
         };
         let supported = nvml.sys_cuda_driver_version().map_err(|e| {
-            Self::unavailable(format!(
+            Self::unusable(format!(
                 "Could not read CUDA support for {name}. Check nvidia-smi: {e}"
             ))
         })?;
         if supported < minimum {
-            return Err(Self::unavailable(format!(
+            return Err(Self::unusable(format!(
                 "{name} has NVIDIA driver {}. Install driver {driver_to_install} or newer for CUDA {}.{} support.",
                 driver(),
                 minimum / 1000,
@@ -146,18 +149,17 @@ impl ServerBackend {
         Ok(Self::DownloadCuda(version))
     }
 
-    fn no_visible_gpu(config: ComputeBackendConfig, reason: String) -> LmcppResult<Self> {
+    fn no_visible_gpu(reason: String) -> GpuErr {
         match Self::nvidia_hardware() {
-            Ok(None) if config != ComputeBackendConfig::Cuda => Ok(Self::Cpu),
-            Ok(None) => Err(Self::unavailable(format!(
+            Ok(None) => GpuErr::Absent(Self::unavailable(format!(
                 "{reason}. No NVIDIA GPU detected. Check the hardware or select CPU."
             ))),
-            Ok(Some(device)) => Err(Self::unavailable(format!(
+            Ok(Some(device)) => Self::unusable(format!(
                 "{reason}, but the operating system reports {device}. Check nvidia-smi, repair or update the NVIDIA driver and restart if needed."
-            ))),
-            Err(e) => Err(Self::unavailable(format!(
+            )),
+            Err(e) => Self::unusable(format!(
                 "{reason}. Could not check for NVIDIA hardware: {e}. Check the driver with nvidia-smi or explicitly select CPU."
-            ))),
+            )),
         }
     }
 
@@ -226,6 +228,10 @@ impl ServerBackend {
             }
         }
         Ok(None)
+    }
+
+    fn unusable(reason: String) -> GpuErr {
+        GpuErr::Unusable(Self::unavailable(reason))
     }
 
     fn unavailable(reason: impl Into<String>) -> LmcppError {

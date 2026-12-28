@@ -15,14 +15,32 @@ mod vulkan;
 
 use std::path::Path;
 
-#[cfg(all(
-    feature = "vulkan",
-    target_arch = "x86_64",
-    any(windows, target_os = "linux")
-))]
-use self::vulkan::VulkanErr;
 use super::builder::*;
 use crate::error::{LmcppError, LmcppResult};
+
+/// Why a GPU backend can't be used, and so what automatic selection may do instead.
+#[cfg(any(windows, target_os = "linux"))]
+#[allow(dead_code)] // Not every backend uses all of them.
+pub enum GpuErr {
+    /// Nothing to run here. The CPU needs no explanation.
+    Absent(LmcppError),
+    /// No sign of a capable GPU, but the check can't rule it out. The CPU needs a warning.
+    Doubtful(LmcppError),
+    /// There is a GPU that should work. Never hide this behind the CPU.
+    Unusable(LmcppError),
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+type GpuCheck = fn(&LmcppToolChain) -> Result<ServerBackend, GpuErr>;
+
+#[cfg(any(windows, target_os = "linux"))]
+impl From<GpuErr> for LmcppError {
+    fn from(error: GpuErr) -> Self {
+        match error {
+            GpuErr::Absent(error) | GpuErr::Doubtful(error) | GpuErr::Unusable(error) => error,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum ServerBackend {
@@ -43,6 +61,15 @@ pub enum ServerBackend {
 }
 
 impl ServerBackend {
+    /// The GPU backends for automatic selection, best first.
+    #[cfg(any(windows, target_os = "linux"))]
+    const AUTOMATIC: &[GpuCheck] = &[
+        #[cfg(feature = "cuda")]
+        Self::cuda,
+        #[cfg(all(feature = "vulkan", target_arch = "x86_64"))]
+        Self::vulkan,
+    ];
+
     pub fn select<T>(
         chain: &LmcppToolChain,
         mut try_backend: impl FnMut(Self) -> LmcppResult<T>,
@@ -64,61 +91,52 @@ impl ServerBackend {
             Vulkan => try_backend(Self::Vulkan),
             #[cfg(any(windows, target_os = "linux"))]
             Default => {
-                // Only device unavailability permits a retry. Installation and process errors propagate.
-                #[cfg(feature = "cuda")]
-                let cuda_error = match Self::cuda(chain) {
-                    Ok(Self::Cpu) => None,
-                    Ok(cuda) => match try_backend(cuda) {
-                        Err(error @ LmcppError::BackendUnavailable { what: "CUDA", .. }) => {
-                            Some(error)
-                        }
-                        result => return result,
-                    },
-                    Err(error @ LmcppError::BackendUnavailable { .. }) => Some(error),
-                    Err(error) => return Err(error),
-                };
-                #[cfg(not(feature = "cuda"))]
-                let cuda_error: Option<LmcppError> = None;
-
-                #[cfg(all(feature = "vulkan", target_arch = "x86_64"))]
-                if chain.custom_bin_path.is_some() || chain.mode == LmcppBuildInstallMode::Download
-                {
-                    let VulkanErr {
-                        error,
-                        gpu_expected,
-                    } = match Self::check_vulkan() {
-                        Ok(()) => {
-                            if let Some(error) = &cuda_error {
-                                eprintln!("{error}\nTrying Vulkan instead.");
+                let custom = chain.custom_bin_path.is_some();
+                let mut unusable = None;
+                let mut warning = None;
+                for check in Self::AUTOMATIC {
+                    let error = match check(chain) {
+                        Ok(backend) => {
+                            let name = backend.compute_backend().to_string();
+                            if let Some(error) = &unusable {
+                                eprintln!("{error}\nTrying {name} instead.");
                             }
-                            match try_backend(Self::Vulkan) {
-                                Err(
-                                    error @ LmcppError::BackendUnavailable {
-                                        what: "Vulkan", ..
-                                    },
-                                ) => VulkanErr {
-                                    error,
-                                    gpu_expected: true,
-                                },
+                            match try_backend(backend) {
+                                // Only device unavailability permits a retry. Installation and process
+                                // errors propagate.
+                                Err(error @ LmcppError::BackendUnavailable { what, .. })
+                                    if what == name =>
+                                {
+                                    GpuErr::Unusable(error)
+                                }
                                 result => return result,
                             }
                         }
                         Err(error) => error,
                     };
-                    if let Some(cuda_error) = cuda_error {
-                        crate::debug!("{error}");
-                        return Err(cuda_error);
-                    }
-                    if chain.custom_bin_path.is_some() {
-                        eprintln!("{error}\nLeaving device selection to the custom server.");
-                    } else if gpu_expected {
-                        return Err(error);
-                    } else {
-                        eprintln!("{error}\nUsing CPU instead.");
+                    match error {
+                        GpuErr::Absent(_) => {}
+                        // A custom server may use the same GPU another way, for example with ROCm.
+                        GpuErr::Unusable(
+                            error @ LmcppError::BackendUnavailable { what: "Vulkan", .. },
+                        ) if custom => warning = Some(error),
+                        GpuErr::Unusable(error) if unusable.is_none() => unusable = Some(error),
+                        GpuErr::Unusable(error) | GpuErr::Doubtful(error) => warning = Some(error),
                     }
                 }
-                if let Some(error) = cuda_error {
+                if let Some(error) = unusable {
+                    if let Some(warning) = warning {
+                        crate::debug!("{warning}");
+                    }
                     return Err(error);
+                }
+                if let Some(warning) = warning {
+                    let fallback = if custom {
+                        "Leaving device selection to the custom server."
+                    } else {
+                        "Using CPU instead."
+                    };
+                    eprintln!("{warning}\n{fallback}");
                 }
                 try_backend(Self::Cpu)
             }

@@ -275,7 +275,7 @@ impl LmcppToolChain {
             any(windows, target_os = "linux")
         ))]
         if self.compute_cfg == ComputeBackendConfig::Vulkan {
-            ServerBackend::check_vulkan()?;
+            ServerBackend::vulkan(self)?;
         }
         ServerBackend::select(self, |backend| {
             // A source build can share the cache key with a download.
