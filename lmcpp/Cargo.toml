@@ -26,7 +26,7 @@ cmdstruct="2.0.1"
 ctrlc="3.4.7"
 directories.workspace=true
 fs4={version="0.13.1", features=["sync"]}
-holobase={git="https://github.com/ShelbyJenkins/holobase.git", rev="2b9e5c7d9647c324015179bcfbbea5e24c8d7915"}
+holobase="0.1.0"
 indenter.workspace=true
 serde.workspace=true
 serde_json={workspace=true, features=["preserve_order"]}
