@@ -398,6 +398,10 @@ pub struct TopTokenProbability {
 
 #[derive(Debug, Deserialize, Clone, PartialEq, Serialize)]
 pub struct Timings {
+    /// Prompt tokens reused from the cache, before processing this request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_n: Option<u64>,
+
     /// Total time spent generating predicted tokens (milliseconds).
     pub predicted_ms: f32,
 

@@ -21,10 +21,7 @@
 //! the number of tokens in the request, `open_ai_v1_audio_speech` a sound file. The three
 //! chat calls also exist for the Responses format, as `open_ai_v1_responses*`.
 //!
-//! Internally, the calls here that return a single `serde_json::Value` go through the private
-//! `LmcppServer::openai_json` helper.  That function selects `GET` or `POST`,
-//! attaches the JSON body (if any), and delegates to the lower‑level
-//! `ServerClientExt` shims.
+//! POSTs returning a single `serde_json::Value` go through `LmcppServer::openai_json`.
 //!
 //! ### Call Flow
 //!
@@ -40,7 +37,7 @@
 //!       LmcppServer::openai_json()              │
 //!                 │                             │ bytes
 //!                 ▼                             │
-//!   ServerClientExt::{get, post} ──► llama.cpp HTTP server
+//!   ServerClientExt::post ──► llama.cpp HTTP server
 //! ```
 //!
 //! ### Caveats
@@ -53,28 +50,18 @@ use serde_json::Value;
 use crate::{
     LmcppServer,
     error::LmcppResult,
+    recording::{Endpoint, Request},
     server::ipc::{ResponseStream, ServerClientExt},
 };
 
 impl LmcppServer {
-    /// Sends a JSON request to `path` and returns the raw JSON response.
-    ///
-    /// * `method` – "GET" or "POST" (others are unreachable).
-    /// * `path`   – Endpoint starting with a leading slash, e.g. "/v1/models".
-    /// * `body`   – `None` for GET or a POST of `null`, otherwise the JSON payload.
-    fn openai_json(
-        &self,
-        method: &'static str,
-        path: &str,
-        body: Option<&Value>,
-    ) -> LmcppResult<Value> {
-        match (method, body) {
-            ("GET", _) => self.client.get(path),
-            ("POST", Some(json)) => self.client.post(path, json),
-            ("POST", None) => self.client.post(path, &Value::Null),
-            _ => unreachable!("unsupported HTTP verb"),
-        }
-        .map_err(Into::into)
+    fn openai_json(&self, endpoint: Endpoint, path: &str, body: &Value) -> LmcppResult<Value> {
+        Request::call(
+            self,
+            endpoint,
+            || Ok(self.client.post(path, body)?),
+            Request::json,
+        )
     }
 
     fn openai_input_tokens(&self, path: &str, body: &Value) -> LmcppResult<usize> {
@@ -88,12 +75,12 @@ impl LmcppServer {
 
     /// GET `/v1/models` – returns model metadata list
     pub fn open_ai_v1_models(&self) -> LmcppResult<Value> {
-        self.openai_json("GET", "/v1/models", None)
+        Ok(self.client.get("/v1/models")?)
     }
 
     /// POST `/v1/completions` – classic completion endpoint
     pub fn open_ai_v1_completions(&self, body: &Value) -> LmcppResult<Value> {
-        self.openai_json("POST", "/v1/completions", Some(body))
+        self.openai_json(Endpoint::OpenAiCompletion, "/v1/completions", body)
     }
 
     /// POST `/v1/completions` – chunk by chunk
@@ -101,14 +88,12 @@ impl LmcppServer {
         &self,
         body: &Value,
     ) -> LmcppResult<ResponseStream<Value>> {
-        self.client
-            .post_stream("/v1/completions", body)
-            .map_err(Into::into)
+        Request::json_stream(self, Endpoint::OpenAiCompletion, "/v1/completions", body)
     }
 
     /// POST `/v1/chat/completions` – ChatML / tool‑call capable endpoint
     pub fn open_ai_v1_chat_completions(&self, body: &Value) -> LmcppResult<Value> {
-        self.openai_json("POST", "/v1/chat/completions", Some(body))
+        self.openai_json(Endpoint::Chat, "/v1/chat/completions", body)
     }
 
     /// POST `/v1/chat/completions` – chunk by chunk
@@ -116,9 +101,7 @@ impl LmcppServer {
         &self,
         body: &Value,
     ) -> LmcppResult<ResponseStream<Value>> {
-        self.client
-            .post_stream("/v1/chat/completions", body)
-            .map_err(Into::into)
+        Request::json_stream(self, Endpoint::Chat, "/v1/chat/completions", body)
     }
 
     /// POST `/v1/chat/completions/input_tokens` – counts the tokens of a chat request,
@@ -129,14 +112,12 @@ impl LmcppServer {
 
     /// POST `/v1/responses` – chat in the Responses format
     pub fn open_ai_v1_responses(&self, body: &Value) -> LmcppResult<Value> {
-        self.openai_json("POST", "/v1/responses", Some(body))
+        self.openai_json(Endpoint::Responses, "/v1/responses", body)
     }
 
     /// POST `/v1/responses` – event by event
     pub fn open_ai_v1_responses_stream(&self, body: &Value) -> LmcppResult<ResponseStream<Value>> {
-        self.client
-            .post_stream("/v1/responses", body)
-            .map_err(Into::into)
+        Request::json_stream(self, Endpoint::Responses, "/v1/responses", body)
     }
 
     /// POST `/v1/responses/input_tokens` – counts the tokens of a Responses request, without
@@ -147,17 +128,19 @@ impl LmcppServer {
 
     /// POST `/v1/embeddings` – embedding vectors for one or many inputs
     pub fn open_ai_v1_embeddings(&self, body: &Value) -> LmcppResult<Value> {
-        self.openai_json("POST", "/v1/embeddings", Some(body))
+        self.openai_json(Endpoint::OpenAiEmbeddings, "/v1/embeddings", body)
     }
 
     /// POST `/v1/audio/speech` – speaks a text, returns the bytes of a WAV file unless the
     /// body asks for raw `pcm` or `pcm16`
     pub fn open_ai_v1_audio_speech(&self, body: &Value) -> LmcppResult<Vec<u8>> {
-        let sound = self
-            .client
-            .post_raw("/v1/audio/speech", body.to_string().as_bytes())?;
-        // The client reads an empty reply as `null`. Here the model just said nothing.
-        Ok(if sound == b"null" { vec![] } else { sound })
+        Request::timed(self, Endpoint::Speech, || {
+            let sound = self
+                .client
+                .post_raw("/v1/audio/speech", body.to_string().as_bytes())?;
+            // The client reads an empty reply as `null`. Here the model just said nothing.
+            Ok(if sound == b"null" { vec![] } else { sound })
+        })
     }
 }
 

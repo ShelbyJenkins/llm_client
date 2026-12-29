@@ -3,14 +3,21 @@ use std::ops::Not;
 use bon::Builder;
 use serde::{Deserialize, Serialize};
 
-use crate::{LmcppServer, error::LmcppResult, server::ipc::ServerClientExt};
+use crate::{
+    LmcppServer,
+    error::LmcppResult,
+    recording::{Endpoint, Request},
+    server::ipc::ServerClientExt,
+};
 
 impl LmcppServer {
     pub fn tokenize<A: TokenizeRequestProvider>(
         &self,
         request: A,
     ) -> LmcppResult<TokenizeResponse> {
-        request.with_request(|req| self.client.post("/tokenize", req).map_err(Into::into))
+        Request::timed(self, Endpoint::Tokenize, || {
+            request.with_request(|req| Ok(self.client.post("/tokenize", req)?))
+        })
     }
 }
 

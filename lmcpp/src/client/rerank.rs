@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     LmcppServer,
     error::{LmcppError, LmcppResult},
+    recording::{Endpoint, Request},
     server::ipc::ServerClientExt,
 };
 
@@ -13,7 +14,9 @@ impl LmcppServer {
     /// Scores documents by how well they match a query. Requires a reranking model
     /// and `reranking` in [`ServerArgs`](crate::ServerArgs).
     pub fn rerank<A: RerankRequestProvider>(&self, request: A) -> LmcppResult<RerankResponse> {
-        request.with_request(|req| self.client.post("/rerank", req).map_err(Into::into))
+        Request::timed(self, Endpoint::Rerank, || {
+            request.with_request(|req| Ok(self.client.post("/rerank", req)?))
+        })
     }
 }
 

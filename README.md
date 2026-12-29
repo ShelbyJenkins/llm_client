@@ -93,6 +93,53 @@ lmcpp-server-cli -m /path/to/model.gguf
 `lmcpp-toolchain-cli` installs, validates and removes cached servers.
 `lmcpp-server-cli pids` lists running server processes.
 
+## Recording requests locally
+
+Open a `RequestLog` and pass a clone to the launcher to record inference calls
+from this Rust handle. Recording is off by default. Direct HTTP requests,
+low-level client calls and server health checks bypass the recorder.
+
+```rust,no_run
+use lmcpp::*;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let log = RequestLog::open("requests.holobase")?;
+    let result = run(&log);
+    let shutdown = lmcpp::shutdown();
+    let close = log.close();
+    result?;
+    shutdown?;
+    close?;
+    Ok(())
+}
+
+fn run(log: &RequestLog) -> Result<(), Box<dyn std::error::Error>> {
+    let server = LmcppServerLauncher::builder()
+        .server_args(ServerArgs::builder().model("model.gguf")?.build())
+        .request_log(log.clone().with_model_label("small-demo"))
+        .load()?;
+    let reply = server.completion(CompletionRequest::builder().prompt("Once upon a time"));
+    let stopped = server.stop();
+    log.export_jsonl(std::io::stdout().lock())?;
+    reply?;
+    stopped?;
+    Ok(())
+}
+```
+
+Each `lmcpp.request.v1` line is a `RequestMetrics` value. Use `log.for_each`
+to read the same snapshot as Rust values. The log excludes prompts, replies,
+paths and error messages. The optional model label is exported verbatim.
+Client times include delays between stream reads. Server counters are optional.
+Finish or drop streams before exporting. Early drops are marked `abandoned`.
+If you filter native `response_fields`, keep `stop`, `index` and `timings`.
+Without a final stop marker, a drained stream is marked `incomplete`.
+
+A background writer buffers up to 1,024 samples. A full queue drops samples
+without failing inference. Check `log.dropped()` and `log.flush()`. Drop servers
+and streams before closing the last handle. The file grows until you rotate it.
+Each export includes all committed records. Nothing is sent over the network.
+
 ## Compatibility
 
 lmcpp uses Holobase to track installations and running servers. Holobase enables
@@ -124,6 +171,9 @@ Check your format and migrate existing data with the old reader before upgrading
 - For `LmcppServer::server_status`, pass `server.client.as_ref()`, the total
   budget, the minimum time per answer and the retry delay. Custom `ServerClient`
   implementations can provide `get_lines_within` for the optional memory report.
+- Use the launcher to construct `LmcppServer`. Struct literals for
+  `LmcppServerLauncher` and `Timings` need `request_log` and `cache_n`,
+  respectively. Both default to `None` when omitted by the builder or server.
 
 ## Talking to the server
 
@@ -287,6 +337,12 @@ and a shorter CPU workload. An explicit backend or CUDA version limits the
 run to that backend. Use `--output` to append to a separate Markdown file
 instead of `lmcpp/benches/RESULTS.md`. The optional `--mistralrs` comparison
 supports CPU, CUDA and Metal.
+
+Use `--jsonl results.jsonl` in place of `--output` for machine-readable
+throughput runs. Each `lmcpp.throughput.v1` line is a
+`lmcpp::benchmark::ThroughputRecord` with hardware, model filename, workload
+and either raw client timings or a failure. Compare matching workloads and
+keep these controlled runs separate from ordinary request logs.
 
 <!-- cargo-rdme end -->
 

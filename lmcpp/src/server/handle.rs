@@ -114,6 +114,7 @@ pub struct LmcppServer {
     /// Where the model weights are stored. `None` if the server didn't provide
     /// a readable report within the remaining load budget.
     pub memory: Option<ModelMemory>,
+    pub(crate) recording: Option<Box<crate::recording::Recording>>,
 }
 
 impl LmcppServer {
@@ -194,6 +195,7 @@ impl LmcppServer {
             client,
             model_name,
             memory: None,
+            recording: None,
         };
         let started = server
             .start_up_loop(load_budget, retry_delay)
@@ -522,6 +524,7 @@ impl LmcppServer {
             client: Box::new(super::ipc::uds::UdsClient::dummy()),
             model_name: "dummy_model".into(),
             memory: None,
+            recording: None,
         }
     }
 }

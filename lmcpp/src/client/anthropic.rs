@@ -5,20 +5,24 @@ use serde_json::Value;
 use crate::{
     LmcppServer,
     error::LmcppResult,
+    recording::{Endpoint, Request},
     server::ipc::{ResponseStream, ServerClientExt},
 };
 
 impl LmcppServer {
     /// POST `/v1/messages`
     pub fn anthropic_v1_messages(&self, body: &Value) -> LmcppResult<Value> {
-        self.client.post("/v1/messages", body).map_err(Into::into)
+        Request::call(
+            self,
+            Endpoint::Messages,
+            || Ok(self.client.post("/v1/messages", body)?),
+            Request::json,
+        )
     }
 
     /// POST `/v1/messages` – event by event
     pub fn anthropic_v1_messages_stream(&self, body: &Value) -> LmcppResult<ResponseStream<Value>> {
-        self.client
-            .post_stream("/v1/messages", body)
-            .map_err(Into::into)
+        Request::json_stream(self, Endpoint::Messages, "/v1/messages", body)
     }
 
     /// POST `/v1/messages/count_tokens` – counts the tokens of a request, without

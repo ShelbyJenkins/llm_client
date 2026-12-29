@@ -66,6 +66,9 @@ pub struct LmcppServerLauncher {
     /// seconds. A reply that isn't streamed has to be complete within that time.
     #[builder(default, into)]
     pub request_timeout: RequestTimeout,
+
+    /// Record inference calls made through this Rust handle. Off by default.
+    pub request_log: Option<crate::RequestLog>,
 }
 
 impl<S> LmcppServerLauncherBuilder<S>
@@ -91,12 +94,20 @@ impl LmcppServerLauncher {
             self.toolchain,
             prepared.outcome()
         );
-        prepared.load(
+        let mut server = prepared.load(
             self.server_args.clone(),
             self.load_budget,
             self.retry_delay,
             self.request_timeout,
-        )
+        )?;
+        if let Some(log) = &self.request_log {
+            server.recording = Some(Box::new(crate::recording::Recording::new(
+                log.clone(),
+                prepared.outcome(),
+                &self.server_args,
+            )));
+        }
+        Ok(server)
     }
 }
 

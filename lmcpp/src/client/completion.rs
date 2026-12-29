@@ -8,6 +8,7 @@ use crate::{
         CompletionRequest, CompletionRequestBuilder, CompletionResponse, completion_request_builder,
     },
     error::LmcppResult,
+    recording::{Endpoint, Request},
     server::ipc::{ResponseStream, ServerClientExt},
 };
 
@@ -16,7 +17,12 @@ impl LmcppServer {
         &self,
         request: A,
     ) -> LmcppResult<CompletionResponse> {
-        request.with_request(|req| self.client.post("/completion", req).map_err(Into::into))
+        Request::call(
+            self,
+            Endpoint::Completion,
+            || request.with_request(|req| Ok(self.client.post("/completion", req)?)),
+            Request::native,
+        )
     }
 
     /// Like [`Self::completion`], but returns the text piece by piece. The last piece has
@@ -25,11 +31,13 @@ impl LmcppServer {
         &self,
         request: A,
     ) -> LmcppResult<ResponseStream<CompletionResponse>> {
-        request.with_request(|req| {
-            self.client
-                .post_stream("/completion", req)
-                .map_err(Into::into)
-        })
+        Request::stream(
+            self,
+            Endpoint::Completion,
+            1,
+            || request.with_request(|req| Ok(self.client.post_stream("/completion", req)?)),
+            Request::native,
+        )
     }
 
     /// `n` answers to the same prompt. Each counts as one of the parallel requests, so `n` can
@@ -44,13 +52,20 @@ impl LmcppServer {
         if n == NonZeroU32::MIN {
             return Ok(vec![self.completion(request)?]);
         }
-        request.with_request(|request| {
-            let answers: Vec<_> = self
-                .client
-                .post("/completion", &CompletionsRequest { request, n_cmpl: n })?;
-            debug_assert_eq!(answers.len(), n.get() as usize);
-            Ok(answers)
-        })
+        Request::call(
+            self,
+            Endpoint::Completion,
+            || {
+                request.with_request(|request| {
+                    let answers: Vec<_> = self
+                        .client
+                        .post("/completion", &CompletionsRequest { request, n_cmpl: n })?;
+                    debug_assert_eq!(answers.len(), n.get() as usize);
+                    Ok(answers)
+                })
+            },
+            |record, answers| record.batch(answers),
+        )
     }
 
     /// Like [`Self::completions`], but returns the texts piece by piece, see
@@ -60,11 +75,19 @@ impl LmcppServer {
         request: A,
         n: NonZeroU32,
     ) -> LmcppResult<ResponseStream<CompletionResponse>> {
-        request.with_request(|request| {
-            self.client
-                .post_stream("/completion", &CompletionsRequest { request, n_cmpl: n })
-                .map_err(Into::into)
-        })
+        Request::stream(
+            self,
+            Endpoint::Completion,
+            n.get(),
+            || {
+                request.with_request(|request| {
+                    Ok(self
+                        .client
+                        .post_stream("/completion", &CompletionsRequest { request, n_cmpl: n })?)
+                })
+            },
+            Request::native,
+        )
     }
 }
 

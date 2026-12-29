@@ -4,7 +4,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::*;
-use crate::error::LmcppResult;
+use crate::{
+    error::LmcppResult,
+    recording::{Request, RequestOutcome},
+};
 
 /// The pieces of a reply, each as soon as the server has generated it.
 ///
@@ -15,7 +18,13 @@ pub struct ResponseStream<T> {
     lines: Option<Lines>,
     /// The next data belongs to an event named `error`.
     is_error: bool,
+    recording: Option<Box<Observation<T>>>,
     piece: PhantomData<T>,
+}
+
+struct Observation<T> {
+    request: Request,
+    observe: fn(&mut Request, &T),
 }
 
 impl<T: DeserializeOwned> ResponseStream<T> {
@@ -23,8 +32,13 @@ impl<T: DeserializeOwned> ResponseStream<T> {
         Self {
             lines: Some(lines),
             is_error: false,
+            recording: None,
             piece: PhantomData,
         }
+    }
+
+    pub(crate) fn observe(&mut self, request: Request, observe: fn(&mut Request, &T)) {
+        self.recording = Some(Box::new(Observation { request, observe }));
     }
 
     /// `None` is for lines without a piece.
@@ -71,9 +85,36 @@ impl<T: DeserializeOwned> Iterator for ResponseStream<T> {
             line.and_then(|line| Self::parse(line, is_error))
                 .transpose()
         });
-        if !matches!(piece, Some(Ok(_))) {
+        let piece = piece.map(|piece| piece.map_err(Into::into));
+        if let Some(Ok(value)) = &piece {
+            if let Some(watch) = &mut self.recording {
+                (watch.observe)(&mut watch.request, value);
+            }
+        } else {
             self.lines = None;
+            if let Some(watch) = self.recording.take() {
+                match &piece {
+                    Some(Err(error)) => watch.request.failed(error),
+                    _ if watch.request.complete() => {
+                        watch.request.finish(RequestOutcome::Completed)
+                    }
+                    _ => watch.request.finish(RequestOutcome::Incomplete),
+                }
+            }
         }
-        piece.map(|piece| piece.map_err(Into::into))
+        piece
+    }
+}
+
+impl<T> Drop for ResponseStream<T> {
+    fn drop(&mut self) {
+        if let Some(watch) = self.recording.take() {
+            let outcome = if watch.request.complete() {
+                RequestOutcome::Completed
+            } else {
+                RequestOutcome::Abandoned
+            };
+            watch.request.finish(outcome);
+        }
     }
 }

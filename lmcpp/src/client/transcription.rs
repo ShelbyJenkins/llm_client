@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::{
     LmcppServer,
     error::{LmcppError, LmcppResult},
+    recording::{Endpoint, Request},
     server::ipc::{Form, ResponseStream, ServerClientExt},
 };
 
@@ -16,9 +17,16 @@ impl LmcppServer {
         &self,
         request: &TranscriptionRequest,
     ) -> LmcppResult<Value> {
-        self.client
-            .post_form("/v1/audio/transcriptions", &request.form(false))
-            .map_err(Into::into)
+        Request::call(
+            self,
+            Endpoint::Transcription,
+            || {
+                Ok(self
+                    .client
+                    .post_form("/v1/audio/transcriptions", &request.form(false))?)
+            },
+            Request::json,
+        )
     }
 
     /// POST `/v1/audio/transcriptions` – event by event, the last one with the whole text
@@ -26,10 +34,18 @@ impl LmcppServer {
         &self,
         request: &TranscriptionRequest,
     ) -> LmcppResult<ResponseStream<Value>> {
-        let lines = self
-            .client
-            .post_form_lines("/v1/audio/transcriptions", &request.form(true))?;
-        Ok(ResponseStream::new(lines))
+        Request::stream(
+            self,
+            Endpoint::Transcription,
+            1,
+            || {
+                let lines = self
+                    .client
+                    .post_form_lines("/v1/audio/transcriptions", &request.form(true))?;
+                Ok(ResponseStream::new(lines))
+            },
+            Request::json,
+        )
     }
 }
 

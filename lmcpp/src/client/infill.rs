@@ -8,15 +8,23 @@ use crate::{
         generation_settings::Prompt,
     },
     error::{LmcppError, LmcppResult},
+    recording::{Endpoint, Request},
     server::ipc::{ResponseStream, ServerClientExt},
 };
 
 impl LmcppServer {
     pub fn infill<A: InfillRequestProvider>(&self, request: A) -> LmcppResult<CompletionResponse> {
-        request.with_request(|req| {
-            req.require_text_prompt()?;
-            Ok(self.client.post("/infill", req)?)
-        })
+        Request::call(
+            self,
+            Endpoint::Infill,
+            || {
+                request.with_request(|req| {
+                    req.require_text_prompt()?;
+                    Ok(self.client.post("/infill", req)?)
+                })
+            },
+            Request::native,
+        )
     }
 
     /// Like [`Self::infill`], but returns the text piece by piece, see
@@ -25,10 +33,18 @@ impl LmcppServer {
         &self,
         request: A,
     ) -> LmcppResult<ResponseStream<CompletionResponse>> {
-        request.with_request(|req| {
-            req.require_text_prompt()?;
-            self.client.post_stream("/infill", req).map_err(Into::into)
-        })
+        Request::stream(
+            self,
+            Endpoint::Infill,
+            1,
+            || {
+                request.with_request(|req| {
+                    req.require_text_prompt()?;
+                    Ok(self.client.post_stream("/infill", req)?)
+                })
+            },
+            Request::native,
+        )
     }
 }
 /// JSON payload for `POST /infill`, llama.cpp’s **fill-in-the-middle (FIM)**

@@ -5,6 +5,7 @@ use crate::{
     LmcppServer,
     client::types::generation_settings::MediaPrompt,
     error::{LmcppError, LmcppResult},
+    recording::{Endpoint, Request},
     server::ipc::ServerClientExt,
 };
 
@@ -14,19 +15,18 @@ impl LmcppServer {
         &self,
         request: A,
     ) -> LmcppResult<EmbeddingResponse> {
-        request.with_request(|req| {
-            // `self.client.post` → Result<EmbeddingsResponse, ClientError>
-            let embds: EmbeddingsResponse = self.client.post("/embedding", req)?;
-
-            let [item]: [EmbeddingResponse; 1] =
-                embds
-                    .try_into()
-                    .map_err(|v: Vec<_>| LmcppError::InvalidConfig {
-                        field: "input",
-                        reason: format!("must be a single input, got {}", v.len()),
-                    })?;
-
-            Ok(item)
+        Request::timed(self, Endpoint::Embedding, || {
+            request.with_request(|req| {
+                let embds: EmbeddingsResponse = self.client.post("/embedding", req)?;
+                let [item]: [EmbeddingResponse; 1] =
+                    embds
+                        .try_into()
+                        .map_err(|v: Vec<_>| LmcppError::InvalidConfig {
+                            field: "input",
+                            reason: format!("must be a single input, got {}", v.len()),
+                        })?;
+                Ok(item)
+            })
         })
     }
 
@@ -35,14 +35,16 @@ impl LmcppServer {
         &self,
         request: A,
     ) -> LmcppResult<EmbeddingsResponse> {
-        request.with_request(|req| {
-            let embds: EmbeddingsResponse = self.client.post("/embeddings", req)?;
-            if embds.is_empty() {
-                return Err(LmcppError::Internal(
-                    "Expected at least one embedding in response, got zero".into(),
-                ));
-            }
-            Ok(embds)
+        Request::timed(self, Endpoint::Embeddings, || {
+            request.with_request(|req| {
+                let embds: EmbeddingsResponse = self.client.post("/embeddings", req)?;
+                if embds.is_empty() {
+                    return Err(LmcppError::Internal(
+                        "Expected at least one embedding in response, got zero".into(),
+                    ));
+                }
+                Ok(embds)
+            })
         })
     }
 }

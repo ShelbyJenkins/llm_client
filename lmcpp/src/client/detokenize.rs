@@ -2,7 +2,10 @@ use bon::Builder;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    LmcppServer, client::types::generation_settings::TokenIds, error::LmcppResult,
+    LmcppServer,
+    client::types::generation_settings::TokenIds,
+    error::LmcppResult,
+    recording::{Endpoint, Request},
     server::ipc::ServerClientExt,
 };
 
@@ -11,7 +14,9 @@ impl LmcppServer {
         &self,
         request: A,
     ) -> LmcppResult<DetokenizeResponse> {
-        request.with_request(|req| self.client.post("/detokenize", req).map_err(Into::into))
+        Request::timed(self, Endpoint::Detokenize, || {
+            request.with_request(|req| Ok(self.client.post("/detokenize", req)?))
+        })
     }
 }
 

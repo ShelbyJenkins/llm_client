@@ -5,18 +5,21 @@
 //! cargo bench --bench throughput -- /full/path/to/model.gguf
 //! cargo bench --bench throughput -- --backend vulkan --device one-gpu model.gguf
 //! cargo bench --bench throughput -- --backend cuda --cuda-version 13 model.gguf
+//! cargo bench --bench throughput -- --jsonl results.jsonl model.gguf
 //! cargo bench --bench throughput -- --mistralrs /full/path/to/mistralrs /full/path/to/*.gguf
 //! ```
 //!
 //! By default, measure each available GPU configuration and a CPU baseline. An explicit
 //! backend or CUDA version limits the run to that backend. Each combination adds a row to
-//! `lmcpp/benches/RESULTS.md` unless `--output` specifies another file.
+//! `lmcpp/benches/RESULTS.md` unless `--output` specifies another file or `--jsonl`
+//! selects JSON Lines instead.
 
 use std::{
     cell::OnceCell,
     fmt,
     fs::File,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    num::NonZeroU64,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread::sleep,
@@ -26,7 +29,11 @@ use std::{
 use anyhow::{Context, anyhow, bail, ensure};
 use clap::{Parser, ValueEnum};
 use common::*;
-use lmcpp::{server::process::output::OutputTail, *};
+use lmcpp::{
+    benchmark::{CountSource, Measurement, Outcome, ThroughputRecord},
+    server::process::output::OutputTail,
+    *,
+};
 #[cfg(unix)]
 use nix::{
     sys::signal::{Signal, killpg},
@@ -52,28 +59,32 @@ struct Cli {
     #[arg(long)]
     device: Option<Device>,
     /// Append to this Markdown table (default lmcpp/benches/RESULTS.md)
-    #[arg(long, default_value = Combination::TABLE, hide_default_value = true)]
+    #[arg(long, default_value = Output::TABLE, hide_default_value = true)]
     output: PathBuf,
+    /// Append one controlled throughput record per case instead of Markdown
+    #[arg(long, value_name = "PATH", conflicts_with = "output")]
+    jsonl: Option<PathBuf>,
     /// Added by `cargo bench`
     #[arg(long, hide = true)]
     bench: bool,
 }
 
-/// One row of the table.
-struct Combination<'a> {
-    machine: &'a Machine,
-    hardware: &'a str,
-    model: &'a Model,
-    device: Device,
-    engine: &'a Engine,
-    speeds: anyhow::Result<Speeds>,
+enum Output {
+    Markdown(File),
+    JsonLines { file: File, run_id: String },
 }
 
-impl Combination<'_> {
+impl Output {
     const TABLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/RESULTS.md");
-    const TABLE_START: &str = "\
-# Tokens per second
+    const HISTORY: &str = "\
+The rows labeled `lmcpp 0.1.1, llama.cpp b13368` came from development builds
+before the 0.2.0 version bump. The manifest still said 0.1.1. The exact build
+commits were not recorded. The [table history](https://github.com/ShelbyJenkins/llm_client/commits/main/lmcpp/benches/RESULTS.md)
+shows when the measurements were added.
 
+";
+    const TITLE: &str = "# Tokens per second\n\n";
+    const TABLE_START: &str = "\
 Added by `cargo bench --bench throughput`. Each row is one request after a short warm-up. Prompt
 tokens are timed until the first piece of the reply, the other tokens from there to the last piece.
 Longer texts are slower, so only compare rows with the same lengths. Differences below 10% mean
@@ -83,35 +94,131 @@ little.
 |---|---|---|---|---|---|---|
 ";
 
-    fn open_table(path: &Path) -> anyhow::Result<File> {
-        let mut table = File::options()
+    fn open(markdown: &Path, jsonl: Option<&Path>) -> anyhow::Result<Self> {
+        let path = jsonl.unwrap_or(markdown);
+        let mut file = File::options()
             .read(true)
             .append(true)
             .create(true)
             .open(path)
             .with_context(|| path.display().to_string())?;
-        let metadata = table.metadata()?;
+        file.try_lock().context("cannot lock results file")?;
+        let metadata = file.metadata()?;
         ensure!(
             metadata.is_file(),
             "expected a results file: {}",
             path.display()
         );
+        if jsonl.is_some() {
+            let mut reader = BufReader::new(&file);
+            let mut line = Vec::new();
+            while !reader.fill_buf()?.is_empty() {
+                line.clear();
+                // Bound the read if the path points at a model by mistake.
+                (&mut reader).take(1 << 20).read_until(b'\n', &mut line)?;
+                ensure!(
+                    line.ends_with(b"\n")
+                        && serde_json::from_slice::<ThroughputRecord>(&line).is_ok(),
+                    "refusing to append to invalid throughput JSON Lines: {}",
+                    path.display()
+                );
+            }
+            return Ok(Self::JsonLines {
+                file,
+                run_id: uuid::Uuid::new_v4().to_string(),
+            });
+        }
         if metadata.len() == 0 {
-            table.write_all(Self::TABLE_START.as_bytes())?;
+            write!(file, "{}{}", Self::TITLE, Self::TABLE_START)?;
         } else {
-            // Allow one extra CR per line without reading a whole model by mistake.
-            let limit = Self::TABLE_START.len() + Self::TABLE_START.lines().count();
+            let limit = [Self::TITLE, Self::HISTORY, Self::TABLE_START]
+                .iter()
+                .map(|part| part.len() + part.lines().count())
+                .sum::<usize>();
             let mut header = Vec::new();
-            (&table).take(limit as u64).read_to_end(&mut header)?;
+            (&file).take(limit as u64).read_to_end(&mut header)?;
+            let header = String::from_utf8_lossy(&header).replace("\r\n", "\n");
             ensure!(
-                String::from_utf8_lossy(&header)
-                    .replace("\r\n", "\n")
-                    .starts_with(Self::TABLE_START),
+                header.strip_prefix(Self::TITLE).is_some_and(|rest| {
+                    rest.strip_prefix(Self::HISTORY)
+                        .unwrap_or(rest)
+                        .starts_with(Self::TABLE_START)
+                }),
                 "refusing to append to an unrelated file: {}",
                 path.display()
             );
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            file.read_exact(&mut last)?;
+            ensure!(
+                last == *b"\n",
+                "incomplete Markdown row in {}",
+                path.display()
+            );
         }
-        Ok(table)
+        Ok(Self::Markdown(file))
+    }
+
+    fn append(&mut self, case: &Combination<'_>) -> anyhow::Result<()> {
+        match self {
+            Self::Markdown(file) => writeln!(file, "{case}")?,
+            Self::JsonLines { file, run_id } => {
+                let mut line = serde_json::to_vec(&case.record(run_id))?;
+                line.push(b'\n');
+                file.write_all(&line)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Combination<'a> {
+    machine: &'a Machine,
+    hardware: &'a str,
+    model: &'a Model,
+    device: Device,
+    engine: &'a Engine,
+    measurement: anyhow::Result<Measurement>,
+}
+
+impl Combination<'_> {
+    fn record(&self, run_id: &str) -> ThroughputRecord {
+        let gpu_count = self.device.gpus(self.machine);
+        let workload = self.device.workload();
+        let engine = match self.engine {
+            Engine::Lmcpp => benchmark::Engine::Lmcpp {
+                llama_cpp_tag: self.machine.server.outcome().repo_tag.clone(),
+            },
+            Engine::MistralRs { version, .. } => benchmark::Engine::MistralRs {
+                version: version.clone(),
+            },
+        };
+        let backend = match (gpu_count, self.engine) {
+            (0, _) => "CPU".to_owned(),
+            (_, Engine::Lmcpp) => self.machine.backend(),
+            (_, Engine::MistralRs { .. }) if cfg!(target_os = "macos") => "Metal".to_owned(),
+            (_, Engine::MistralRs { .. }) => "CUDA".to_owned(),
+        };
+        ThroughputRecord {
+            schema: benchmark::Schema::V1,
+            run_id: run_id.to_owned(),
+            lmcpp_version: env!("CARGO_PKG_VERSION").to_owned(),
+            engine,
+            machine: self.hardware.to_owned(),
+            architecture: std::env::consts::ARCH.to_owned(),
+            memory_bytes: self.machine.memory_bytes,
+            backend,
+            gpu_count,
+            model: self.model.name.clone(),
+            model_bytes: self.model.bytes,
+            context_tokens: Workload::CONTEXT,
+            prompt_sentences: workload.sentences,
+            requested_tokens: workload.generated,
+            result: match self.measurement {
+                Ok(measured) => Outcome::Measured(measured),
+                Err(_) => Outcome::Failed,
+            },
+        }
     }
 }
 
@@ -131,10 +238,14 @@ impl fmt::Display for Combination<'_> {
             sentences,
             generated,
         } = self.device.workload();
-        let (tokens, speeds) = match &self.speeds {
-            Ok(speeds) => (
-                speeds.prompt_tokens,
-                format!("{:.1} | {:.1}", speeds.prompt, speeds.generation),
+        let (tokens, speeds) = match &self.measurement {
+            Ok(measured) => (
+                measured.prompt_tokens,
+                format!(
+                    "{:.1} | {:.1}",
+                    measured.prompt_per_second(),
+                    measured.generation_per_second()
+                ),
             ),
             // Only the fixed error context is public. Full server logs stay on stderr.
             Err(e) => (sentences * 12 + 4, format!("failed: {e} |")),
@@ -144,29 +255,22 @@ impl fmt::Display for Combination<'_> {
             "| {} | {}, {:.2} GB | {device} | about {tokens} in, {generated} out | {} | {speeds} |",
             self.hardware,
             self.model.name,
-            self.model.bytes as f64 / 1e9,
+            self.model.bytes.get() as f64 / 1e9,
             self.engine.description(self.machine),
         )
     }
 }
 
-/// In tokens per second.
-struct Speeds {
-    prompt_tokens: u64,
-    prompt: f64,
-    generation: f64,
-}
-
-impl Speeds {
-    fn of(
+impl Combination<'_> {
+    fn run(
         engine: &Engine,
         model: &Model,
         device: Device,
         machine: &Machine,
-    ) -> anyhow::Result<Self> {
+    ) -> anyhow::Result<Measurement> {
         let gpus = device.gpus(machine);
         ensure!(
-            gpus > 0 || model.bytes <= machine.memory_bytes,
+            gpus > 0 || model.bytes.get() <= machine.memory_bytes,
             "the file is larger than the main memory"
         );
         let server = engine
@@ -184,7 +288,7 @@ impl Speeds {
         }
     }
 
-    fn measure(server: &Server, model: &Model, workload: Workload) -> anyhow::Result<Self> {
+    fn measure(server: &Server, model: &Model, workload: Workload) -> anyhow::Result<Measurement> {
         let Workload {
             sentences,
             generated,
@@ -215,33 +319,41 @@ impl Speeds {
             piece["choices"][0]["finish_reason"] == "length",
             "the reply ended after {received} pieces"
         );
-        ensure!(
-            last_piece > first_piece,
-            "no measurable generation interval"
-        );
         let usage = &piece["usage"];
-        let prompt_tokens = if usage.is_null() && matches!(server, Server::MistralRs(_)) {
-            // Several tokens can arrive together. Only estimate when counts are unavailable.
-            ensure!(received * 10 >= generated * 9, "only {received} pieces");
-            ensure!(
-                one < more && more <= Workload::CONTEXT,
-                "invalid warm-up token counts"
-            );
-            one + (more - one) * (sentences - 1) / 40
-        } else {
-            ensure!(
-                usage["completion_tokens"] == generated,
-                "expected {generated} generated tokens, got {usage}"
-            );
-            usage["prompt_tokens"]
-                .as_u64()
-                .context("no prompt tokens")?
-        };
-        let generation = (last_piece - first_piece).as_secs_f64();
-        Ok(Self {
+        let (prompt_tokens, count_source) =
+            if usage.is_null() && matches!(server, Server::MistralRs(_)) {
+                // Several tokens can arrive together. Only estimate when counts are unavailable.
+                ensure!(received * 10 >= generated * 9, "only {received} pieces");
+                ensure!(
+                    one < more && more <= Workload::CONTEXT,
+                    "invalid warm-up token counts"
+                );
+                (
+                    one + (more - one) * (sentences - 1) / 40,
+                    CountSource::Estimated,
+                )
+            } else {
+                ensure!(
+                    usage["completion_tokens"] == generated,
+                    "expected {generated} generated tokens, got {usage}"
+                );
+                (
+                    usage["prompt_tokens"]
+                        .as_u64()
+                        .context("no prompt tokens")?,
+                    CountSource::Reported,
+                )
+            };
+        Ok(Measurement {
+            count_source,
+            warmup_prompt_tokens: [one, more],
             prompt_tokens,
-            prompt: prompt_tokens as f64 / first_piece.as_secs_f64(),
-            generation: (generated - 1) as f64 / generation,
+            generated_tokens: generated.try_into()?,
+            received_pieces: received,
+            first_piece_ns: NonZeroU64::new(first_piece.as_nanos().try_into()?)
+                .context("no measurable time to first piece")?,
+            generation_ns: NonZeroU64::new((last_piece - first_piece).as_nanos().try_into()?)
+                .context("no measurable generation interval")?,
         })
     }
 }
@@ -284,7 +396,7 @@ impl Workload {
 
 struct Model {
     name: String,
-    bytes: u64,
+    bytes: NonZeroU64,
     path: PathBuf,
     /// Of the warm-up prompts, the same for all engines.
     token_counts: OnceCell<(u64, u64)>,
@@ -295,15 +407,13 @@ impl Model {
         let metadata = path
             .metadata()
             .with_context(|| path.display().to_string())?;
-        ensure!(
-            metadata.is_file() && metadata.len() > 0,
-            "expected a nonempty model file: {}",
-            path.display()
-        );
+        let bytes = NonZeroU64::new(metadata.len())
+            .filter(|_| metadata.is_file())
+            .with_context(|| format!("expected a nonempty model file: {}", path.display()))?;
         let name = path.file_name().context("no file name")?;
         Ok(Self {
             name: name.to_string_lossy().replace([',', '|', '\r', '\n'], " "),
-            bytes: metadata.len(),
+            bytes,
             path: std::path::absolute(path)?,
             token_counts: OnceCell::new(),
         })
@@ -355,7 +465,7 @@ impl Engine {
                 let tag = &machine.server.outcome().repo_tag;
                 format!("lmcpp {}, llama.cpp {tag}", env!("CARGO_PKG_VERSION"))
             }
-            Self::MistralRs { version, .. } => version.clone(),
+            Self::MistralRs { version, .. } => format!("mistralrs {version}"),
         }
     }
 }
@@ -459,7 +569,7 @@ impl MistralRs {
                     && part.chars().all(|c| c.is_ascii_digit() || c == '.')
             })
             .context("missing mistralrs version")?;
-        Ok(format!("mistralrs {version}"))
+        Ok(version.to_owned())
     }
 
     fn start(program: &Path, model: &Model, gpus: usize) -> anyhow::Result<Self> {
@@ -787,7 +897,7 @@ impl Cli {
             }
         }
 
-        let mut table = Combination::open_table(&self.output)?;
+        let mut output = Output::open(&self.output, self.jsonl.as_deref())?;
         let mut failed = false;
         for model in &models {
             for &(device, machine) in &cases {
@@ -802,19 +912,19 @@ impl Cli {
                         model.name,
                         engine.description(machine)
                     );
-                    let speeds = Speeds::of(engine, model, device, machine);
-                    let speeds = speeds.inspect_err(|e| eprintln!("Failed: {e:#}"));
-                    failed |= speeds.is_err();
+                    let measurement = Combination::run(engine, model, device, machine)
+                        .inspect_err(|e| eprintln!("Failed: {e:#}"));
+                    failed |= measurement.is_err();
                     let combination = Combination {
                         machine,
                         hardware: &hardware,
                         model,
                         device,
                         engine,
-                        speeds,
+                        measurement,
                     };
                     println!("{combination}");
-                    writeln!(table, "{combination}")?;
+                    output.append(&combination)?;
                 }
             }
         }
