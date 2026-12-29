@@ -150,7 +150,7 @@ cargo bench --bench throughput -- /full/path/to/Qwen3-4B-Q4_K_M.gguf";
                     li {
                         "Fork "
                         a { href: Code::REPOSITORY, "the repository" }
-                        ", close other programs and run the benchmark in your copy. It measures the processor, one graphics card and all of them together."
+                        ", close other programs and run the benchmark in your copy. On Windows, the benchmark requires Rust 1.100 or newer. It measures the processor, one graphics card and all of them together."
                     }
                     li {
                         "It adds your rows to "

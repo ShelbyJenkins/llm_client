@@ -17,7 +17,7 @@ impl LmcppServer {
     ) -> LmcppResult<EmbeddingResponse> {
         Request::timed(self, Endpoint::Embedding, || {
             request.with_request(|req| {
-                let embds: EmbeddingsResponse = self.client.post("/embedding", req)?;
+                let embds = self.post_embeddings("/embedding", req)?;
                 let [item]: [EmbeddingResponse; 1] =
                     embds
                         .try_into()
@@ -36,15 +36,52 @@ impl LmcppServer {
         request: A,
     ) -> LmcppResult<EmbeddingsResponse> {
         Request::timed(self, Endpoint::Embeddings, || {
-            request.with_request(|req| {
-                let embds: EmbeddingsResponse = self.client.post("/embeddings", req)?;
-                if embds.is_empty() {
-                    return Err(LmcppError::Internal(
-                        "Expected at least one embedding in response, got zero".into(),
-                    ));
-                }
-                Ok(embds)
-            })
+            request.with_request(|req| self.post_embeddings("/embeddings", req))
+        })
+    }
+
+    fn post_embeddings(
+        &self,
+        path: &str,
+        request: &EmbeddingsRequest,
+    ) -> LmcppResult<EmbeddingsResponse> {
+        let Some(groups) = &request.pool_groups else {
+            let items: EmbeddingsResponse = self.client.post(path, request)?;
+            if items.is_empty() {
+                return Err(LmcppError::Internal(
+                    "Expected at least one embedding in response, got zero".into(),
+                ));
+            }
+            return Ok(items);
+        };
+
+        // Older servers silently pool the entire input. Repeating a lone group
+        // distinguishes that reply without adding any token spans or a second call.
+        let paired;
+        let body = if let [group] = groups.as_slice() {
+            paired = EmbeddingsRequest {
+                pool_groups: Some(vec![group.clone(), group.clone()]),
+                input: request.input.clone(),
+                embd_normalize: request.embd_normalize,
+                pool_unit: request.pool_unit,
+            };
+            &paired
+        } else {
+            request
+        };
+        let mut items: EmbeddingsResponse = self.client.post(path, body)?;
+        if let [item] = items.as_mut_slice()
+            && match (groups.len(), item.embedding.as_slice()) {
+                (1, [first, second]) => first == second,
+                (n, vectors) => n > 1 && n == vectors.len(),
+            }
+        {
+            item.embedding.truncate(groups.len());
+            return Ok(items);
+        }
+        Err(LmcppError::InvalidConfig {
+            field: "pool_groups",
+            reason: "expected one vector per group. Use llama.cpp b13805 or a compatible server with mean, cls or last pooling".into(),
         })
     }
 }

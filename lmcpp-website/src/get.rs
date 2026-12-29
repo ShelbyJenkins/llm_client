@@ -33,6 +33,17 @@ pub fn Get() -> Element {
                 pre { tabindex: 0,
                     "cargo install lmcpp --version 0.2.0 --locked\nlmcpp-server-cli -m /path/to/model.gguf"
                 }
+                div { class: "intro",
+                    h2 { "Measure your requests" }
+                    p {
+                        "Enable "
+                        a { href: "https://docs.rs/lmcpp/0.2.0/lmcpp/#recording-requests-locally", "local recording in Rust" }
+                        " to see throughput, latency and cache reuse by model. Use "
+                        code { "log.report()" }
+                        " in your application or read a saved log with the CLI. Keep the log private because it contains local model paths."
+                    }
+                }
+                pre { tabindex: 0, "lmcpp-server-cli report requests.holobase --json" }
             }
         }
     }

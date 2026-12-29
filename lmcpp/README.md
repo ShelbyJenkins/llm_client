@@ -204,6 +204,10 @@ Check your format and migrate existing data with the old reader before upgrading
 - Use the launcher to construct `LmcppServer`. Struct literals for
   `LmcppServerLauncher` and `Timings` need `request_log` and `cache_n`,
   respectively. Both default to `None` when omitted by the builder or server.
+- Use the builders for `ServerArgs` and `EmbeddingsRequest` to pick up the new
+  server options and `pool_groups` and `pool_unit` defaults. For `MetricsResponse`
+  literals, set missing KV preemption and disk cache counters to `None` and
+  `prompt_cache_disk_skips_total` to an empty map.
 
 ## Talking to the server
 
@@ -247,6 +251,8 @@ With `embeddings_only(true)` and mean, CLS or last pooling, use
 `EmbeddingsRequest::pool_groups` to embed selected ranges of one text input.
 Each group returns one vector. Ranges use token positions by default or UTF-8
 byte offsets with `PoolUnit::Byte`. The end position is exclusive.
+Use b13805 or a custom build with grouped pooling support. Older builds
+such as b13368 ignore the ranges and pool the entire input.
 
 Set `ServerArgs::cache_disk` to a `DiskCache` to keep prompts evicted from RAM
 across restarts. This experimental feature requires the RAM cache. Choose a

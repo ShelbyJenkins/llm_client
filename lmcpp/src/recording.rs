@@ -243,6 +243,7 @@ impl Request {
             _ => body.get(name),
         };
         let mut n = parameter("n_cmpl")
+            .filter(|v| !v.is_null())
             .or_else(|| parameter("n"))
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
@@ -306,12 +307,21 @@ impl Request {
             self.terminal(index);
         }
         let timing = response.timings.as_ref();
+        let processed_tokens = timing.map(|t| t.prompt_n as u64);
+        let cached_tokens = timing.and_then(|t| t.cache_n);
+        // A response_fields filter can leave only the counters inside timings.
         self.sample.answers.push(AnswerMetrics {
             index: Some(index),
-            prompt_tokens: response.tokens_evaluated.map(|v| v as u64),
-            cached_tokens: timing.and_then(|t| t.cache_n),
-            processed_tokens: timing.map(|t| t.prompt_n as u64),
-            generated_tokens: response.tokens_predicted.map(|v| v as u64),
+            prompt_tokens: response
+                .tokens_evaluated
+                .map(|v| v as u64)
+                .or_else(|| processed_tokens?.checked_add(cached_tokens?)),
+            cached_tokens,
+            processed_tokens,
+            generated_tokens: response
+                .tokens_predicted
+                .map(|v| v as u64)
+                .or_else(|| timing.map(|t| t.predicted_n as u64)),
             prompt_us: timing.map(|t| (t.prompt_ms * 1000.).round() as u64),
             generation_us: timing.map(|t| (t.predicted_ms * 1000.).round() as u64),
             truncated: response.truncated,
@@ -339,23 +349,29 @@ impl Request {
 
     fn json_answer(&mut self, piece: &Value, mut index: u64) {
         let event = piece["type"].as_str().unwrap_or_default();
+        let mut terminal = false;
         if self.sample.streaming {
             if let Some(choices) = piece["choices"].as_array() {
                 for choice in choices {
-                    index = choice["index"].as_u64().unwrap_or_default();
                     self.first_text(
                         choice["text"]
                             .as_str()
                             .or_else(|| choice["delta"]["content"].as_str()),
                     );
                     if choice["finish_reason"].is_string() {
+                        index = choice["index"].as_u64().unwrap_or_default();
                         self.terminal(index);
+                        terminal = true;
                     }
+                }
+                if !terminal && !choices.is_empty() {
+                    return;
                 }
             }
             match event {
                 "response.output_text.delta" | "transcript.text.delta" => {
-                    self.first_text(piece["delta"].as_str())
+                    self.first_text(piece["delta"].as_str());
+                    return;
                 }
                 "content_block_delta" => self.first_text(piece["delta"]["text"].as_str()),
                 // Unnumbered starts may interleave. Only associate the final
@@ -368,7 +384,10 @@ impl Request {
                 | "transcript.text.done" => {
                     index = self.finished.len() as u64;
                     self.terminal(index);
+                    terminal = true;
                 }
+                // Responses deltas lack a choice index and may interleave.
+                _ if self.sample.endpoint == Endpoint::Responses => return,
                 _ => {}
             }
         }
@@ -390,7 +409,8 @@ impl Request {
         } else {
             &piece["timings"]
         };
-        if !usage.is_object() && !timings.is_object() {
+        // Keep an unmeasured answer if the caller skips a trailing usage chunk.
+        if !terminal && !usage.is_object() && !timings.is_object() {
             return;
         }
         let answers = &mut self.sample.answers;
