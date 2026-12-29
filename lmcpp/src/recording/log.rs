@@ -12,23 +12,25 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use holobase::{database, record_table};
+use holobase::{database, holobase, logical::TableErr, record_table};
 
-use super::RequestMetrics;
+use super::{AnswerMetrics, Endpoint, RequestMetrics, RequestOutcome, RequestSchema};
 
 /// A bounded queue and one background writer shared by all clones.
 ///
 /// The last handle waits for pending writes on drop. Keep a handle until the
 /// servers and streams have been dropped, then call [`Self::close`] to see errors.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RequestLog {
     writer: Arc<Writer>,
     pub(super) model_label: Option<String>,
+    identity: Arc<LocalIdentity>,
 }
 
 impl RequestLog {
     /// Open or create a log in an existing directory on a local filesystem.
     /// Other processes can open the same file. Writes commit in sequence.
+    /// Keep this file private. It contains canonical paths for the local model lookup.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let store = MetricsStore::builder()
             .cache_size(4 * 1024 * 1024)
@@ -47,22 +49,39 @@ impl RequestLog {
                 task: Some(task),
             }),
             model_label: None,
+            identity: Arc::default(),
         })
     }
 
     /// Label this handle and its future clones. The label is exported verbatim.
-    /// Model filenames are never captured automatically.
+    /// The label does not affect model IDs.
     #[must_use]
     pub fn with_model_label(mut self, label: impl Into<String>) -> Self {
         self.model_label = Some(label.into());
         self
     }
 
-    pub(super) fn record(&self, sample: RequestMetrics) {
+    /// Export this hardware label instead of the random log ID.
+    #[must_use]
+    pub fn with_hardware_label(mut self, label: impl Into<String>) -> Self {
+        let label = label.into();
+        Arc::make_mut(&mut self.identity).hardware_label =
+            (!label.trim().is_empty()).then_some(label);
+        self
+    }
+
+    pub(super) fn attach_model(&mut self, path: &Path) -> Option<u64> {
+        let metadata = path.metadata().ok()?;
+        let bytes = metadata.len();
+        Arc::make_mut(&mut self.identity).model = IdentityKey::model(path, metadata);
+        Some(bytes)
+    }
+
+    pub(super) fn record(&self, sample: Sample) {
         if self
             .writer
             .queue
-            .try_send(Event::Sample(Box::new(sample)))
+            .try_send(Event::Sample(Box::new(sample), Arc::clone(&self.identity)))
             .is_err()
         {
             self.writer.dropped.fetch_add(1, Ordering::Relaxed);
@@ -91,7 +110,13 @@ impl RequestLog {
         let mut count = 0;
         for row in snapshot.requests.range(..).map_err(io::Error::other)? {
             let (_, sample) = row.map_err(io::Error::other)?;
-            visit(sample.to_owned())?;
+            let sample = sample.to_owned();
+            let session = snapshot
+                .sessions
+                .get(&sample.session_id)
+                .map_err(io::Error::other)?
+                .map(|row| row.to_owned());
+            visit(sample.metrics(session))?;
             count += 1;
         }
         Ok(count)
@@ -123,6 +148,14 @@ impl RequestLog {
             .send(Event::Snapshot(reply))
             .map_err(|_| stopped())?;
         result.recv().map_err(|_| stopped())?
+    }
+}
+
+impl std::fmt::Debug for RequestLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestLog")
+            .field("dropped", &self.dropped())
+            .finish_non_exhaustive()
     }
 }
 
@@ -161,15 +194,164 @@ impl Drop for Writer {
 }
 
 enum Event {
-    Sample(Box<RequestMetrics>),
+    Sample(Box<Sample>, Arc<LocalIdentity>),
     Snapshot(Sender<io::Result<MetricsStoreRead>>),
     Stop,
 }
 
-record_table!(u64, RequestMetrics, Requests, 1);
+// Keep the original Requests<1> layout readable. Join session metadata on export.
+#[holobase]
+pub struct Sample {
+    pub schema: RequestSchema,
+    pub request_id: String,
+    pub session_id: String,
+    pub lmcpp_version: String,
+    pub llama_cpp_tag: Option<String>,
+    pub backend: String,
+    pub model_label: Option<String>,
+    pub model_bytes: Option<u64>,
+    pub context_tokens: Option<u64>,
+    pub endpoint: Endpoint,
+    pub streaming: bool,
+    pub started_unix_ms: Option<u64>,
+    pub elapsed_us: u64,
+    pub first_text_us: Option<u64>,
+    pub outcome: RequestOutcome,
+    pub answers: Vec<AnswerMetrics>,
+}
+
+impl Sample {
+    fn metrics(self, session: Option<Session>) -> RequestMetrics {
+        let (model_id, hardware_label, log_id) = match session {
+            Some(session) => match session.hardware {
+                Hardware::Label(label) => (session.model_id, Some(label), None),
+                Hardware::Log(id) => (session.model_id, None, Some(id)),
+            },
+            None => (None, None, None),
+        };
+        RequestMetrics {
+            schema: self.schema,
+            request_id: self.request_id,
+            session_id: self.session_id,
+            lmcpp_version: self.lmcpp_version,
+            llama_cpp_tag: self.llama_cpp_tag,
+            backend: self.backend,
+            model_label: self.model_label,
+            model_bytes: self.model_bytes,
+            context_tokens: self.context_tokens,
+            endpoint: self.endpoint,
+            streaming: self.streaming,
+            started_unix_ms: self.started_unix_ms,
+            elapsed_us: self.elapsed_us,
+            first_text_us: self.first_text_us,
+            outcome: self.outcome,
+            answers: self.answers,
+            model_id,
+            hardware_label,
+            log_id,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct LocalIdentity {
+    model: Option<IdentityKey>,
+    hardware_label: Option<String>,
+}
+
+#[holobase]
+#[derive(Clone)]
+enum IdentityKey {
+    Log,
+    Model(ModelFile),
+}
+
+#[holobase]
+#[derive(Clone)]
+struct ModelFile {
+    path: Vec<u8>,
+    bytes: u64,
+    modified_ns: u128,
+}
+
+impl IdentityKey {
+    fn model(path: &Path, metadata: std::fs::Metadata) -> Option<Self> {
+        Some(Self::Model(ModelFile {
+            path: path
+                .canonicalize()
+                .ok()?
+                .as_os_str()
+                .as_encoded_bytes()
+                .to_vec(),
+            bytes: metadata.len(),
+            modified_ns: metadata
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos(),
+        }))
+    }
+}
+
+#[holobase]
+struct Identity {
+    id: String,
+}
+
+#[holobase]
+enum Hardware {
+    Label(String),
+    Log(String),
+}
+
+#[holobase]
+struct Session {
+    model_id: Option<String>,
+    hardware: Hardware,
+}
+
+record_table!(u64, Sample, Requests, 1);
+record_table!(IdentityKey, Identity, Identities, 1);
+record_table!(String, Session, Sessions, 1);
 database! {
     MetricsStore<1> {
         requests: Requests<1>,
+        identities: Identities<1>,
+        sessions: Sessions<1>,
+    }
+}
+
+impl MetricsStoreWrite<'_> {
+    fn resolve(&mut self, key: &IdentityKey) -> Result<String, TableErr> {
+        if let Some(row) = self.identities.get(key)? {
+            return Ok(row.to_owned().id);
+        }
+        let identity = Identity {
+            id: uuid::Uuid::new_v4().to_string(),
+        };
+        self.identities.insert(key, &identity)?;
+        Ok(identity.id)
+    }
+
+    fn append(&mut self, sample: &Sample, identity: &LocalIdentity) -> Result<(), TableErr> {
+        // The first sample and its IDs commit together under the cross-process write lock.
+        if self.sessions.get(&sample.session_id)?.is_none() {
+            let session = Session {
+                model_id: identity
+                    .model
+                    .as_ref()
+                    .map(|key| self.resolve(key))
+                    .transpose()?,
+                hardware: match &identity.hardware_label {
+                    Some(label) => Hardware::Label(label.clone()),
+                    None => Hardware::Log(self.resolve(&IdentityKey::Log)?),
+                },
+            };
+            self.sessions.insert(&sample.session_id, &session)?;
+        }
+        let key = self.requests.len()?;
+        self.requests.insert(&key, sample)
     }
 }
 
@@ -178,12 +360,8 @@ impl MetricsStore {
         let mut failure = None;
         for event in events {
             match event {
-                Event::Sample(sample) => {
-                    // This table is append-only. Allocate the key under the cross-process write lock.
-                    if let Err(error) = self.write(|tx| {
-                        let key = tx.requests.len()?;
-                        tx.requests.insert(&key, &sample)
-                    }) {
+                Event::Sample(sample, identity) => {
+                    if let Err(error) = self.write(|tx| tx.append(&sample, &identity)) {
                         dropped.fetch_add(1, Ordering::Relaxed);
                         failure.get_or_insert(error);
                     }

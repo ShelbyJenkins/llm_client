@@ -16,7 +16,6 @@ use crate::{
 };
 
 /// One observed call. Controlled benchmarks have a separate schema.
-#[holobase]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RequestMetrics {
     pub schema: RequestSchema,
@@ -28,6 +27,15 @@ pub struct RequestMetrics {
     /// Selected backend. Some or all weights can still be on CPU.
     pub backend: String,
     pub model_label: Option<String>,
+    /// Random ID scoped to the local log. Unavailable for older samples or missing file metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// Caller-supplied hardware label, exported verbatim.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hardware_label: Option<String>,
+    /// Random ID of the log when no hardware label was set. Not a machine identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_id: Option<String>,
     pub model_bytes: Option<u64>,
     pub context_tokens: Option<u64>,
     pub endpoint: Endpoint,
@@ -109,14 +117,15 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub fn new(log: RequestLog, toolchain: &LmcppToolchainOutcome, args: &ServerArgs) -> Self {
+    pub fn new(mut log: RequestLog, toolchain: &LmcppToolchainOutcome, args: &ServerArgs) -> Self {
+        let model_bytes = log.attach_model(args.model.0.as_ref());
         Self {
             log,
             session_id: uuid::Uuid::new_v4().to_string(),
             tag: (toolchain.status != LmcppBuildInstallStatus::CustomBinPath)
                 .then(|| toolchain.repo_tag.clone()),
             backend: toolchain.compute_backend.to_string(),
-            model_bytes: args.model.0.metadata().ok().map(|m| m.len()),
+            model_bytes,
         }
     }
 }
@@ -124,7 +133,7 @@ impl Recording {
 pub struct Request {
     log: RequestLog,
     start: Instant,
-    sample: RequestMetrics,
+    sample: log::Sample,
     expected: u32,
     finished: Vec<u64>,
 }
@@ -137,7 +146,7 @@ impl Request {
         expected: u32,
     ) -> Option<Self> {
         let recorder = server.recording.as_deref()?;
-        let sample = RequestMetrics {
+        let sample = log::Sample {
             schema: RequestSchema::V1,
             request_id: uuid::Uuid::new_v4().to_string(),
             session_id: recorder.session_id.clone(),

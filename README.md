@@ -116,7 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn run(log: &RequestLog) -> Result<(), Box<dyn std::error::Error>> {
     let server = LmcppServerLauncher::builder()
         .server_args(ServerArgs::builder().model("model.gguf")?.build())
-        .request_log(log.clone().with_model_label("small-demo"))
+        .request_log(log.clone().with_model_label("small-demo").with_hardware_label("desktop"))
         .load()?;
     let reply = server.completion(CompletionRequest::builder().prompt("Once upon a time"));
     let stopped = server.stop();
@@ -128,8 +128,16 @@ fn run(log: &RequestLog) -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Each `lmcpp.request.v1` line is a `RequestMetrics` value. Use `log.for_each`
-to read the same snapshot as Rust values. The log excludes prompts, replies,
-paths and error messages. The optional model label is exported verbatim.
+to read the same snapshot as Rust values. Prompts, replies and error messages
+are excluded. **Keep the Holobase file private.** It maps each canonical model
+path, file size and modification time to a random `model_id` within that log.
+Moving or touching a file can change its ID. No model contents are hashed.
+
+The JSON export omits the lookup and paths. Optional model and hardware
+labels are exported verbatim. Without a hardware label, `log_id` identifies
+the log, even if you move it to another machine. Older rows and models with
+unavailable file metadata can lack a `model_id`.
+
 Client times include delays between stream reads. Server counters are optional.
 Finish or drop streams before exporting. Early drops are marked `abandoned`.
 If you filter native `response_fields`, keep `stop`, `index` and `timings`.
