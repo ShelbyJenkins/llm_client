@@ -1,0 +1,6 @@
+[application]
+
+[web.app]
+# GitHub Pages serves the site from a folder with the name of the repository.
+base_path="llm_client"
+title="lmcpp: run llama.cpp from Rust"

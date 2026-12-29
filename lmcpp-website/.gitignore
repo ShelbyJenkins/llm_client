@@ -1,0 +1,3 @@
+# The root ignores it, but the site should come out the same everywhere.
+!Cargo.lock
+/target/
