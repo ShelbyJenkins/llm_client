@@ -128,9 +128,13 @@ impl<'a> TryFrom<&'a Path> for ValidDir {
     }
 }
 
-impl<'a> TryFrom<&'a str> for ValidDir {
+#[expect(
+    clippy::try_from_instead_of_from_str,
+    reason = "Conversion may create a directory on disk"
+)]
+impl TryFrom<&str> for ValidDir {
     type Error = LmcppError;
-    fn try_from(value: &'a str) -> LmcppResult<Self> {
+    fn try_from(value: &str) -> LmcppResult<Self> {
         Self::new(value)
     }
 }
@@ -225,12 +229,7 @@ impl ValidFile {
                     .map_err(|e| LmcppError::file_system("read dir entry", dir, e))?
                     .path();
 
-                if path.is_file()
-                    && path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map_or(false, |n| n == target)
-                {
+                if path.is_file() && path.file_name().and_then(|n| n.to_str()) == Some(target) {
                     // Validate once, then bubble the `ValidFile` upward.
                     return ValidFile::new(path);
                 } else if path.is_dir() {
@@ -281,9 +280,13 @@ impl<'a> TryFrom<&'a Path> for ValidFile {
     }
 }
 
-impl<'a> TryFrom<&'a str> for ValidFile {
+#[expect(
+    clippy::try_from_instead_of_from_str,
+    reason = "The model builder accepts strings and paths via TryInto<ValidFile>"
+)]
+impl TryFrom<&str> for ValidFile {
     type Error = LmcppError;
-    fn try_from(value: &'a str) -> LmcppResult<Self> {
+    fn try_from(value: &str) -> LmcppResult<Self> {
         Self::new(value)
     }
 }

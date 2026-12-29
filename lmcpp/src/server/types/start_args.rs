@@ -43,15 +43,14 @@ use crate::{
 };
 
 #[derive(Serialize, Deserialize, Debug, Clone, Command, Builder)]
-#[builder(derive(Debug, Clone), on(String, into), on(CsvValues, into), finish_fn(vis = "", name = build_internal))]
+#[builder(derive(Debug, Clone), on(String, into))]
 #[command(executable = "overwritten_at_runtime")]
 pub struct ServerArgs {
     // ──────────────── Model selection ─────────────────
     /// Path to the local model file (GGUF format).
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[builder(setters(vis = "", name = model_internal))]
     #[arg(option = "-m")]
-    pub model: Option<LocalModelPath>,
+    pub model: LocalModelPath,
 
     /// Other files of a split model, if they are not next to `model`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -593,6 +592,7 @@ pub struct ServerArgs {
     /// `key=type:value`. For example, `--override-kv tokenizer.ggml.add_bos_token=bool:false`
     /// can override whether a beginning-of-stream token is added.  
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(into)]
     #[arg(option = "--override-kv")]
     pub override_kv: Option<CsvValues>,
 
@@ -1245,7 +1245,7 @@ pub struct ServerArgs {
     pub spec_synth_rates: Option<String>,
 }
 
-use server_args_builder::{IsComplete, IsSet, IsUnset, SetModel, State};
+use server_args_builder::{IsUnset, SetModel, State};
 
 impl<S: State> ServerArgsBuilder<S> {
     /// Uses the GGUF file at `LMCPP_TEST_MODEL`.
@@ -1268,17 +1268,6 @@ impl<S: State> ServerArgsBuilder<S> {
         let path = value.try_into()?;
 
         Ok(self.model_internal(LocalModelPath(path)))
-    }
-}
-
-impl<State: server_args_builder::State> ServerArgsBuilder<State>
-where
-    State: IsComplete,
-    State::Model: IsSet,
-{
-    pub fn build(self) -> ServerArgs {
-        let args = self.build_internal();
-        args
     }
 }
 
@@ -1639,5 +1628,30 @@ impl Arg for DraftSampling {
             DraftSampling::Greedy => "greedy",
             DraftSampling::Probabilistic => "probabilistic",
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_args_require_a_local_model() -> anyhow::Result<()> {
+        let old = r#"{"hf_repo":"owner/repo"}"#;
+        let error = serde_json::from_str::<ServerArgs>(old).unwrap_err();
+        assert!(
+            error.to_string().contains("missing field `model`"),
+            "{error}"
+        );
+
+        let file = tempfile::NamedTempFile::new()?;
+        let args = ServerArgs::builder().model(file.path())?.build();
+        let saved = serde_json::to_value(&args)?;
+        assert_eq!(saved["model"], serde_json::json!(file.path()));
+        assert_eq!(
+            serde_json::from_value::<ServerArgs>(saved)?.model,
+            args.model
+        );
+        Ok(())
     }
 }

@@ -1,5 +1,6 @@
-use crate::page::Page;
 use dioxus::prelude::*;
+
+use crate::page::Page;
 
 #[component]
 pub fn Missing() -> Element {

@@ -5,6 +5,7 @@
 //! own. In the browser it takes over the pages that react to the visitor, and the others
 //! load no program at all.
 //!
+//! Use Dioxus CLI 0.7.10 to match the Dioxus version in Cargo.lock.
 //! ```text
 //! cargo run              builds the website, with `dx`
 //! cargo run -- publish   builds it and puts it on the branch `gh-pages` on GitHub

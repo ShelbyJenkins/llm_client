@@ -199,17 +199,13 @@ impl Run {
             });
 
         let run = &mut runs[index];
-        let (engine, version) = match versions.strip_prefix("lmcpp ") {
-            Some(lmcpp) => {
-                let (_, llama_cpp) = lmcpp
-                    .split_once(", ")
-                    .expect("lmcpp's version should come with llama.cpp's");
-                (Engine::Lmcpp, llama_cpp.to_owned())
-            }
-            None => (
+        let (engine, version) = if versions.starts_with("lmcpp ") {
+            (Engine::Lmcpp, versions.to_owned())
+        } else {
+            (
                 Engine::MistralRs,
                 versions.replacen("mistralrs", "mistral.rs", 1),
-            ),
+            )
         };
         run.speeds[engine as usize] = match (reading.parse(), writing.parse()) {
             (Ok(reading), Ok(writing)) => Measured::Done([reading, writing]),
@@ -245,7 +241,7 @@ impl Run {
             run.versions
                 .iter()
                 .filter(|version| !version.is_empty())
-                .cloned(),
+                .flat_map(|version| version.split(", ").map(str::to_owned)),
         );
         // Each part stays on one line.
         run.about = about

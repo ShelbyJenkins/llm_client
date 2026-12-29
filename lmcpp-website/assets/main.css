@@ -440,6 +440,7 @@ tbody tr:last-child :is(th, td) {
     }
 
     .lines {
+        --line: 22px;
         position: relative;
         width: max-content;
         min-width: 100%;
@@ -456,15 +457,16 @@ tbody tr:last-child :is(th, td) {
 
     .lines > .program {
         left: 20px;
-        top: 60px;
-        height: 408px;
+        top: calc(2.5 * var(--line));
+        bottom: calc(0.5 * var(--line));
         background: var(--light-blue);
     }
 
     .lines > .server {
         left: 34px;
-        top: 204px;
-        height: 264px;
+        /* From load() on line 13 to stop() on line 20. */
+        top: calc(12.5 * var(--line));
+        height: calc(7 * var(--line));
         background: var(--orange);
         transform-origin: top;
         animation: start 1.6s cubic-bezier(0.2, 0.7, 0.2, 1) 0.3s backwards;
@@ -472,7 +474,7 @@ tbody tr:last-child :is(th, td) {
 
     pre {
         font-size: 15px;
-        line-height: 24px;
+        line-height: var(--line);
         color: var(--on-dark);
     }
 
@@ -483,11 +485,6 @@ tbody tr:last-child :is(th, td) {
 
     i {
         color: var(--green);
-        font-style: normal;
-    }
-
-    em {
-        color: var(--light-orange);
         font-style: normal;
     }
 

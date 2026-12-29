@@ -1,78 +1,118 @@
-//! lmcpp – `llama.cpp`'s [`llama-server`](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) for Rust
-//! =============================================================================================================
+//! # lmcpp
 //!
-//! ## Fully Managed
-//! - **Automated Toolchain** – Downloads, builds, and manages the `llama.cpp` toolchain with [`LmcppToolChain`].  
-//! - **Supported Platforms** – CPU, CUDA and Vulkan on Linux and Windows, and Metal on macOS.
-//! - **Multiple Versions** – Each release tag and backend is cached separately, allowing you to install multiple versions of `llama.cpp`.
+//! Run [llama.cpp's `llama-server`](https://github.com/ggml-org/llama.cpp/tree/b13368/tools/server) from Rust.
+//! You supply a local GGUF model. On first use, lmcpp selects a backend, downloads
+//! the server and caches it. Later launches reuse the installation.
 //!
-//! ## Blazing Fast UDS
-//! - **UDS IPC** – Integrates with `llama-server`’s Unix-domain-socket support on Linux, macOS, and Windows.  
-//! - **Fast!** – Is it faster than HTTP? Yes. Is it *measurably* faster? Maybe.
-//! - **HTTP Too** – Other programs and browsers can connect to the same server over a port, optionally with `llama.cpp`’s web UI, see [`HttpAccess`].
+//! [Website](https://shelbyjenkins.github.io/llm_client/) |
+//! [API reference](https://docs.rs/lmcpp/0.2.0/lmcpp/) |
+//! [crates.io](https://crates.io/crates/lmcpp) |
+//! [GitHub](https://github.com/ShelbyJenkins/llm_client)
 //!
-//! ## Fully Typed / Fully Documented
-//! - **Server Args** – `llama-server` arguments implemented by [`ServerArgs`].  
-//! - **Endpoints** – Typed requests and responses, or plain `serde_json::Value`, see the table below.
-//! - **Good Docs** – Every parameter was researched to improve upon the original `llama-server` documentation.
+//! ## Quick start
 //!
-//! ## CLI Tools
-//! - **`lmcpp-toolchain-cli`** – Manage the `llama.cpp` toolchain: download, build, cache.  
-//! - **`lmcpp-server-cli`**    – Start, stop, and list servers.  
+//! Building lmcpp requires Rust 1.92 or newer and a C compiler. The default build
+//! supports CPU, CUDA and Vulkan on x64 Windows and Linux, and Metal on Apple silicon.
+//! If your application stores data with `rkyv` 0.8, read [Compatibility](#compatibility)
+//! before adding lmcpp.
 //!
-//! ---
+//! ```sh
+//! cargo add lmcpp@0.2
+//! ```
+//!
+//! Replace the model path with a GGUF file on your computer.
 //!
 //! ```rust,no_run
 //! use lmcpp::*;
 //!
 //! fn main() -> LmcppResult<()> {
+//!     run().and(lmcpp::shutdown())
+//! }
+//!
+//! fn run() -> LmcppResult<()> {
+//!     let args = ServerArgs::builder()
+//!         .model("/path/to/model.gguf")?
+//!         .build();
 //!     let server = LmcppServerLauncher::builder()
-//!         .server_args(
-//!             ServerArgs::builder()
-//!                 .model("/path/to/local/model.gguf")?
-//!                 .build(),
-//!         )
+//!         .server_args(args)
 //!         .load()?;
 //!
-//!     let res = server.completion(
+//!     let reply = server.completion(
 //!         CompletionRequest::builder()
-//!             .prompt("Tell me a joke about Rust.")
+//!             .prompt("Three facts about Rust:\n1.")
 //!             .n_predict(64),
-//!     )?;
+//!     );
+//!     let stopped = server.stop();
 //!
-//!     println!("Completion response: {:#?}", res.content);
-//!     server.stop()?;
-//!     lmcpp::shutdown()
+//!     if let Some(text) = reply?.content {
+//!         println!("{text}");
+//!     }
+//!     stopped
 //! }
 //! ```
 //!
-//! Stop each server before calling `lmcpp::shutdown()` once at application exit.
+//! Call `stop()` on each server and `lmcpp::shutdown()` once at application exit.
+//! The example stops the server even when completion fails. Passing `shutdown()`
+//! to `Result::and` ensures it runs even if `run()` returns an error and preserves
+//! the first error.
+//!
 //! Dropping a server terminates its child and leaves registration cleanup to a later launch.
+//! A fixed socket can be recovered after a crash if lmcpp recorded its identity on connection.
+//! If the child exits before that point, lmcpp leaves the socket in place and reports the path.
+//! Verify that no listener owns it before removing it.
+//!
+//! ## Command-line tools
+//!
+//! Install both tools and start a server with your own model. Press Ctrl-C to stop it.
 //!
 //! ```sh
-//! cargo run --bin lmcpp-server-cli -- -m /path/to/local/model.gguf
+//! cargo install lmcpp --version 0.2.0 --locked
+//! lmcpp-server-cli -m /path/to/model.gguf
 //! ```
 //!
-//! ---
+//! `lmcpp-toolchain-cli` installs, validates and removes cached servers.
+//! `lmcpp-server-cli pids` lists running server processes.
 //!
-//! ## How It Works
+//! ## Compatibility
 //!
-//! ```text
-//! Your Rust App
-//!       │
-//!       ├─→ LmcppToolChain        (downloads / builds / caches)
-//!       │         ↓
-//!       ├─→ LmcppServerLauncher   (spawns & monitors)
-//!       │         ↓
-//!       └─→ LmcppServer           (typed handle over UDS)
-//!                 │
-//!                 ├─→ completion()       → text generation
-//!                 └─→ other endpoints    → stuff
-//! ```
+//! lmcpp uses Holobase to track installations and running servers. Holobase enables
+//! `unaligned`, `little_endian` and `pointer_width_32` on `rkyv` 0.8, even with
+//! lmcpp's default features disabled. Cargo combines these features with those of
+//! other users of the same `rkyv` version. Conflicting options such as `aligned`
+//! can prevent compilation. Changing the [archive format](https://docs.rs/rkyv/0.8.18/rkyv/#format-control)
+//! can make previously saved data unreadable or cause it to be misread.
+//! Check your format and migrate existing data with the old reader before upgrading.
 //!
-//! ---
+//! ### Upgrading from 0.1
 //!
-//! ### Endpoints ⇄ Typed Helpers
+//! - Supply a local GGUF with `.model(path)?` in place of `.hf_repo(...)` or a URL.
+//!   `ServerArgs.model` is now a required `LocalModelPath`. Saved configurations must
+//!   include a `model` field pointing to an existing file.
+//! - The server CLI takes `-m PATH`. The old `-l`, `-u`, default model and `--webui`
+//!   options are gone. For the web UI, pass an `HttpAccess` with a port and
+//!   `web_ui` enabled to `ServerArgs::builder().http(...)` and use a downloaded server.
+//! - Replace `BuildOnly` with `Build` and `InstallOnly` with `Download`. For
+//!   `BuildOrInstall`, choose one explicitly. The new default is `Download`.
+//! - Previous `state.toml` records stay untouched. If an old installation occupies
+//!   the same tag and backend, set `LLAMA_CPP_INSTALL_DIR` to a fresh directory
+//!   or pass the existing executable to `custom_bin_path`. On Unix the managed
+//!   cache needs a filesystem that reports creation times.
+//! - Update exhaustive matches on `ComputeBackendConfig` and `ComputeBackend` for
+//!   Vulkan. `ComputeBackend::Metal` and `LmcppToolChain::METAL_ON` are macOS-only.
+//!   Use `ComputeBackendConfig::Default` on macOS. Exchange settings as JSON or
+//!   TOML because numeric enum indices can differ between builds.
+//! - For `LmcppServer::server_status`, pass `server.client.as_ref()`, the total
+//!   budget, the minimum time per answer and the retry delay. Custom `ServerClient`
+//!   implementations can provide `get_lines_within` for the optional memory report.
+//!
+//! ## Talking to the server
+//!
+//! lmcpp sends requests over a Unix-domain socket on every supported platform,
+//! including Windows. Each server gets its own socket by default, so you don't
+//! need to choose a TCP port. Optional [`HttpAccess`] lets browsers and other
+//! programs reach the same server over HTTP.
+//!
+//! ### Endpoints
 //! | HTTP Route          | Helper on `LmcppServer` | Request type            | Response type          |
 //! |---------------------|-------------------------|-------------------------|------------------------|
 //! | `POST /completion`  | `completion()`          | [`CompletionRequest`]   | [`CompletionResponse`] |
@@ -85,10 +125,10 @@
 //! | `POST /detokenize`  | `detokenize()`          | [`DetokenizeRequest`]   | [`DetokenizeResponse`] |
 //! | `POST /apply-template` | `apply_template()`  | [`serde_json::Value`]   | `String`               |
 //! | `GET  /props`       | `props()`               | –                       | [`PropsResponse`]      |
-//! | `GET  /lora-adapters` | `lora_adapters()`    | –                       | [`LoadedLoraAdapter`]s |
-//! | `POST /lora-adapters` | `set_lora_adapters()` | [`LoraAdapter`]s       | –                      |
+//! | `GET /lora-adapters` | `lora_adapters()` | – | `Vec<LoadedLoraAdapter>` |
+//! | `POST /lora-adapters` | `set_lora_adapters()` | `&[LoraAdapter]` | – |
 //! | `GET  /metrics`     | `metrics()`             | –                       | [`MetricsResponse`]    |
-//! | `GET  /slots`       | `slots()`               | –                       | [`Slot`]               |
+//! | `GET /slots` | `slots()` | – | `Vec<Slot>` |
 //! | `POST /slots/{id}`  | `save_slot()`, `restore_slot()`, `erase_slot()` | – | [`SaveSlotResponse`], [`RestoreSlotResponse`], [`EraseSlotResponse`] |
 //! | *custom*            | `status()` ¹            | –                       | [`ServerStatus`]       |
 //! | *Open AI*           | `open_ai_v1_*()`        | mostly [`serde_json::Value`] | mostly [`serde_json::Value`] |
@@ -101,7 +141,6 @@
 //! `completion_stream()`, `completions_stream()`, `infill_stream()`, `open_ai_v1_*_stream()`
 //! and `anthropic_v1_messages_stream()` return the reply piece by piece, as a [`ResponseStream`].
 //!
-//! ---
 //! ## Supported platforms
 //!
 //! | Platform | CPU | CUDA | Vulkan | Metal |
@@ -114,6 +153,7 @@
 //!
 //! macOS always uses Metal. On Windows and Linux, CPU support is unconditional
 //! and the default features enable `cuda` (NVML) and `vulkan` (ash).
+//! From a checkout of the repository you can build each combination.
 //!
 //! ```sh
 //! cargo build -p lmcpp                                          # CPU + CUDA + Vulkan
@@ -127,11 +167,6 @@
 //! enums and CLI choices. Only CUDA builds expose `CudaVersion` and `--cuda-version`.
 //! An explicit CUDA version requires a managed CUDA download. Omit `cuda_version`
 //! from serialized configurations shared with builds that disable CUDA.
-//!
-//! When upgrading, update exhaustive matches on `ComputeBackendConfig` and
-//! `ComputeBackend` for Vulkan. `ComputeBackend::Metal` and `LmcppToolChain::METAL_ON`
-//! are macOS-only. Use `ComputeBackendConfig::Default` on macOS. Exchange settings
-//! as JSON or TOML because numeric enum indices can differ between builds.
 //!
 //! ### Selecting a backend
 //!
@@ -152,8 +187,8 @@
 //! explicitly to avoid the error and the warnings.
 //!
 //! ```sh
-//! cargo run --bin lmcpp-toolchain-cli -- install --backend vulkan
-//! cargo run --bin lmcpp-server-cli -- --backend vulkan -m /path/to/local/model.gguf
+//! lmcpp-toolchain-cli install --backend vulkan
+//! lmcpp-server-cli --backend vulkan -m /path/to/local/model.gguf
 //! ```
 //!
 //! ```rust,no_run
@@ -165,10 +200,8 @@
 //! let toolchain = LmcppToolChain::builder()
 //!     .compute_backend(ComputeBackendConfig::Vulkan)
 //!     .build()?;
-//! let server = LmcppServerLauncher::builder()
-//!     .toolchain(toolchain)
-//!     .server_args(ServerArgs::builder().model("/path/to/local/model.gguf")?.build())
-//!     .load()?;
+//! let prepared = toolchain.prepare()?;
+//! println!("{:?}", prepared.devices());
 //! # }
 //! # Ok(())
 //! # }
@@ -200,7 +233,17 @@
 //! `device("none")` requests CPU only. `gpu_layers(0)` disables weight offload
 //! but can still use GPU compute buffers. Both skip the weight check.
 //!
-//! ### Benchmarks
+//! ## Testing and benchmarks
+//!
+//! From a checkout, set `LMCPP_TEST_MODEL` to a local GGUF file to run the real-server
+//! tests with temporary toolchains and registries. These tests download and build llama.cpp.
+//!
+//! ```sh
+//! cargo test --features integration-tests --test process --test multiple --test workflow
+//! ```
+//!
+//! On Windows, the throughput benchmark requires Rust 1.100 or newer to manage
+//! the optional mistral.rs process.
 //!
 //! Both benchmarks accept `--backend` and, with CUDA enabled, `--cuda-version`.
 //! They report the resolved backend and the devices holding model weights.
@@ -218,8 +261,6 @@
 //! run to that backend. Use `--output` to append to a separate Markdown file
 //! instead of `lmcpp/benches/RESULTS.md`. The optional `--mistralrs` comparison
 //! supports CPU, CUDA and Metal.
-//!
-//! ---
 
 #[allow(unused_imports)]
 use tracing::{Level, debug, error, info, span, trace, warn};

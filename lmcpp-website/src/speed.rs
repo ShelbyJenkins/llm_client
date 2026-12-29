@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
+
+use dioxus::prelude::*;
+
 use crate::{
     page::Code,
     results::{Engine, Job, Kind, Run, System},
 };
-use dioxus::prelude::*;
-use std::collections::BTreeSet;
 
 #[component]
 pub fn Speed() -> Element {
@@ -50,7 +52,7 @@ cargo bench --bench throughput -- /full/path/to/Qwen3-4B-Q4_K_M.gguf";
                 h1 { "Neither engine is faster everywhere" }
                 div { class: "halves",
                     p {
-                        "We gave lmcpp and mistral.rs the same model on a Linux computer, a Mac and a Windows PC. With two graphics cards, llama.cpp read the prompt about twice as fast and mistral.rs wrote 14% faster. With one of those cards, mistral.rs was about 10% ahead in both. On the processor alone, llama.cpp was ahead in five of six results."
+                        "These measurements used development builds labeled lmcpp 0.1.1 with llama.cpp b13368. Each row records one request after warm-up. With two RTX 3090 cards, llama.cpp read the prompt about twice as fast and mistral.rs wrote 14% faster. We haven’t repeated these runs with the 0.2 release."
                     }
                     p {
                         "mistral.rs publishes its own benchmark on an NVIDIA GB10, with a different model and a newer build. There it writes 11 to 17% faster than llama.cpp and reads 60 to 69% faster. We haven’t repeated it, so measure with your model on your hardware."

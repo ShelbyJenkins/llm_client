@@ -16,6 +16,11 @@ pub trait ServerClient: std::fmt::Display + std::fmt::Debug + Send + Sync {
     fn get_raw_within(&self, path: &str, timeout: std::time::Duration) -> Result<Vec<u8>>;
     /// Returns once the reply starts. Other calls can go on while the lines arrive.
     fn get_lines(&self, path: &str) -> Result<Lines>;
+    /// Bound the entire reply, including heartbeats. Clients without this support
+    /// skip the optional startup memory report.
+    fn get_lines_within(&self, _path: &str, _budget: std::time::Duration) -> Result<Option<Lines>> {
+        Ok(None)
+    }
     fn post_raw(&self, path: &str, body: &[u8]) -> Result<Vec<u8>>;
     /// Like [`Self::get_lines`].
     fn post_lines(&self, path: &str, body: &[u8]) -> Result<Lines>;

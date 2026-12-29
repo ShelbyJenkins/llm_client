@@ -86,13 +86,11 @@ impl LmcppServerLauncher {
     /// Returns a fully‑initialised [`LmcppServer`] handle.
     pub fn load(&self) -> LmcppResult<LmcppServer> {
         let prepared = self.toolchain.prepare()?;
-        let msg = format!(
+        crate::info!(
             "Toolchain:{}\nResult:{}",
             self.toolchain,
             prepared.outcome()
         );
-        println!("{msg}");
-        crate::info!(msg);
         prepared.load(
             self.server_args.clone(),
             self.load_budget,

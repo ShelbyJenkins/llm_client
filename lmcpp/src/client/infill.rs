@@ -125,7 +125,7 @@ impl InfillRequestProvider for InfillRequest {
 }
 
 // 2. Immutable reference to InfillRequest
-impl<'a> InfillRequestProvider for &'a InfillRequest {
+impl InfillRequestProvider for &InfillRequest {
     fn with_request<F, R>(self, f: F) -> R
     where
         F: FnOnce(&InfillRequest) -> R,
@@ -136,7 +136,7 @@ impl<'a> InfillRequestProvider for &'a InfillRequest {
 }
 
 // 3. Mutable reference to InfillRequest
-impl<'a> InfillRequestProvider for &'a mut InfillRequest {
+impl InfillRequestProvider for &mut InfillRequest {
     fn with_request<F, R>(self, f: F) -> R
     where
         F: FnOnce(&InfillRequest) -> R,
@@ -165,7 +165,7 @@ where
 }
 
 // 5. Immutable reference to InfillRequestBuilder (requires Clone)
-impl<'a, S> InfillRequestProvider for &'a InfillRequestBuilder<S>
+impl<S> InfillRequestProvider for &InfillRequestBuilder<S>
 where
     // ONLY the “is complete” bound is needed
     S: infill_request_builder::IsComplete,
@@ -181,7 +181,7 @@ where
 }
 
 // 6. Mutable reference to InfillRequestBuilder (requires Clone)
-impl<'a, S> InfillRequestProvider for &'a mut InfillRequestBuilder<S>
+impl<S> InfillRequestProvider for &mut InfillRequestBuilder<S>
 where
     S: infill_request_builder::IsComplete,
 {

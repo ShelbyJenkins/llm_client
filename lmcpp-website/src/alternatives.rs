@@ -8,7 +8,7 @@ pub fn Alternatives() -> Element {
                 div { class: "intro",
                     h1 { "When to pick something else" }
                     p {
-                        "lmcpp is blocking and loads one local GGUF file per server. It supports Linux x64, Windows x64 and Macs with Apple silicon, and has no API keys or TLS. The first start needs the internet, and with CUDA the download can be up to about 840 MB. If one of these rules it out, look here:"
+                        "lmcpp makes blocking calls and loads one local GGUF model per server. It supports Linux x64, Windows x64 and Macs with Apple silicon, and has no API keys or TLS. The first start needs internet access unless you supply a server binary."
                     }
                 }
                 div { class: "options",

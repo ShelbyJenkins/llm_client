@@ -386,6 +386,7 @@ mod tests {
         process::{Child, Command},
         time::{Duration, Instant},
     };
+
     use wait_timeout::ChildExt;
 
     use super::*;

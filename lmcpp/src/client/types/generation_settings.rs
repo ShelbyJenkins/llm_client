@@ -294,6 +294,7 @@ pub struct SamplingParams {
     /// Mirostat is an adaptive sampling algorithm that adjusts token selection to maintain a target perplexity (information content) in the generated text.
     /// - Set to `1` to enable Mirostat (version 1.0), or `2` to enable Mirostat 2.0.
     /// - If Mirostat is enabled, other sampling methods like top-K, top-p, and typical-p are ignored (Mirostat takes control of the token selection process).
+    ///
     /// Default: `0` (disabled).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mirostat: Option<u8>,
@@ -319,6 +320,7 @@ pub struct SamplingParams {
     /// - A positive bias increases the token's probability (e.g. `1.0` adds a moderate boost, while `100` would make a token nearly guaranteed to be selected if possible).
     /// - A negative bias decreases the token's probability (e.g. `-1.0` makes it less likely, and a very large negative like `-100` can effectively ban the token).
     /// - You can also use a boolean `false` as the bias to explicitly forbid a token (equivalent to a very large negative bias).
+    ///
     /// **Examples:** `[[15043, 1.0]]` might increase the likelihood of the token with ID 15043 (which could be the word "Hello"), whereas `[[15043, false]]` would prevent that token from ever being generated. You can target sequences by providing text: e.g. `[["Hello, World!", -0.5]]` will reduce the likelihood of each token of "Hello, World!", wherever it appears.
     /// Default: `[]` (no bias adjustments; all tokens are considered with their default probabilities).
     #[serde(

@@ -177,8 +177,9 @@ impl SocketFile {
 
     #[cfg(unix)]
     fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
-        use nix::libc;
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+        use nix::libc;
         let from = CString::new(from.as_os_str().as_bytes())?;
         let to = CString::new(to.as_os_str().as_bytes())?;
         // SAFETY: Both paths stay NUL-terminated and live through the call.
@@ -316,22 +317,15 @@ impl UdsClient {
         path: &str,
         content_type: &str,
         body: Option<&[u8]>,
-        timeout: Duration,
+        budget: Option<Duration>,
     ) -> Result<Vec<u8>> {
-        let stream = self.open_stream(timeout)?;
-        match self.send_inner(stream, verb, path, content_type, body) {
-            Ok(result) => {
-                // Optional debug logging of the entire body.
-                #[cfg(debug_assertions)]
-                {
-                    let pretty = Self::render_body(&result);
-                    crate::trace!("{pretty}");
-                    println!("{pretty}");
-                }
-                Ok(result)
-            }
-            Err(e) => Err(e.or_timeout(timeout)),
-        }
+        let stream = self.open_reply(budget)?;
+        let timeout = stream.timeout;
+        let response = self
+            .send_inner(stream, verb, path, content_type, body)
+            .map_err(|e| e.or_timeout(timeout))?;
+        crate::trace!(bytes = response.len(), "{verb} {path} completed");
+        Ok(response)
     }
 
     /// Sends a request and returns once the reply starts.
@@ -341,10 +335,11 @@ impl UdsClient {
         path: &str,
         content_type: &str,
         body: &[u8],
+        budget: Option<Duration>,
     ) -> Result<Lines> {
-        let timeout = self.timeout;
+        let stream = self.open_reply(budget)?;
+        let timeout = stream.timeout;
         let start = || {
-            let stream = self.open_stream(timeout)?;
             let mut reply = Self::request(stream, verb, path, content_type, body)?;
             if reply.status / 100 != 2 {
                 let body = Self::read_body(&mut reply.reader, reply.chunked, reply.content_len)?;
@@ -366,7 +361,7 @@ impl UdsClient {
 
     /// Sends a request and reads the reply up to its body.
     fn request(
-        mut stream: IpcStream,
+        mut stream: ReplyReader,
         verb: &'static str,
         path: &str,
         content_type: &str,
@@ -379,7 +374,7 @@ impl UdsClient {
 
         // Write the request line and headers in one buffered burst.
         let sent = (|| {
-            let mut writer = std::io::BufWriter::new(&mut stream);
+            let mut writer = std::io::BufWriter::new(&mut stream.socket);
             write!(
                 writer,
                 "{verb} {path} HTTP/1.1{CRLF}\
@@ -470,7 +465,7 @@ impl UdsClient {
     /// Core request/response state machine.  
     fn send_inner(
         &self,
-        stream: IpcStream,
+        stream: ReplyReader,
         verb: &'static str,
         path: &str,
         content_type: &str,
@@ -538,20 +533,6 @@ impl UdsClient {
         Ok(body)
     }
 
-    /// Pretty-prints JSON when possible, shows only the size of anything but text.
-    #[inline]
-    fn render_body(buf: &[u8]) -> String {
-        // Try JSON pretty-print first …
-        match serde_json::from_slice::<serde_json::Value>(buf) {
-            Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_default(),
-            // … fallback: other text, or binary such as sound
-            Err(_) => match std::str::from_utf8(buf) {
-                Ok(text) => text.to_owned(),
-                Err(_) => format!("{} bytes", buf.len()),
-            },
-        }
-    }
-
     fn endpoint(executable_name: &str, host: Option<&str>) -> Result<PathBuf> {
         // The registry must get a chance to reclaim a proven stale endpoint.
         // Never bind and unlink a probe at a caller's socket path.
@@ -581,13 +562,13 @@ impl UdsClient {
         Ok(path.into())
     }
 
-    fn release(state: &RwLock<SocketState>, reader: BufReader<IpcStream>, since: Instant) {
+    fn release(state: &RwLock<SocketState>, reader: BufReader<ReplyReader>, since: Instant) {
         if reader.buffer().is_empty()
             && let SocketState::Active(idle) = &*state.read().unwrap()
         {
             let mut slot = idle.lock().unwrap();
             if slot.is_none() {
-                *slot = Some((reader.into_inner(), since));
+                *slot = Some((reader.into_inner().socket, since));
             }
         }
     }
@@ -603,6 +584,30 @@ impl UdsClient {
             return Some(stream);
         }
         None
+    }
+
+    fn open_reply(&self, budget: Option<Duration>) -> Result<ReplyReader> {
+        let timeout = budget.unwrap_or(self.timeout).min(self.timeout);
+        if timeout.is_zero() {
+            return Err(ClientError::Timeout(timeout));
+        }
+        let deadline = budget
+            .map(|limit| {
+                Instant::now()
+                    .checked_add(limit)
+                    .ok_or_else(|| ClientError::Setup {
+                        reason: "request budget exceeds the system clock range".into(),
+                    })
+            })
+            .transpose()?;
+        let socket = self
+            .open_stream(timeout)
+            .map_err(|e| ClientError::from(e).or_timeout(timeout))?;
+        Ok(ReplyReader {
+            socket,
+            timeout,
+            deadline,
+        })
     }
 
     fn open_stream(&self, timeout: Duration) -> io::Result<IpcStream> {
@@ -679,37 +684,36 @@ impl std::fmt::Display for UdsClient {
 
 impl ServerClient for UdsClient {
     fn get_raw(&self, path: &str) -> Result<Vec<u8>> {
-        self.get_raw_within(path, self.timeout)
+        self.send("GET", path, JSON, None, None)
     }
 
     fn get_raw_within(&self, path: &str, timeout: Duration) -> Result<Vec<u8>> {
-        self.send("GET", path, JSON, None, timeout.min(self.timeout))
+        self.send("GET", path, JSON, None, Some(timeout))
     }
 
     fn get_lines(&self, path: &str) -> Result<Lines> {
-        self.send_for_lines("GET", path, JSON, &[])
+        self.send_for_lines("GET", path, JSON, &[], None)
+    }
+
+    fn get_lines_within(&self, path: &str, budget: Duration) -> Result<Option<Lines>> {
+        self.send_for_lines("GET", path, JSON, &[], Some(budget))
+            .map(Some)
     }
 
     fn post_raw(&self, path: &str, body: &[u8]) -> Result<Vec<u8>> {
-        self.send("POST", path, JSON, Some(body), self.timeout)
+        self.send("POST", path, JSON, Some(body), None)
     }
 
     fn post_lines(&self, path: &str, body: &[u8]) -> Result<Lines> {
-        self.send_for_lines("POST", path, JSON, body)
+        self.send_for_lines("POST", path, JSON, body, None)
     }
 
     fn post_form_raw(&self, path: &str, form: &Form) -> Result<Vec<u8>> {
-        self.send(
-            "POST",
-            path,
-            &form.content_type(),
-            Some(form.body()),
-            self.timeout,
-        )
+        self.send("POST", path, &form.content_type(), Some(form.body()), None)
     }
 
     fn post_form_lines(&self, path: &str, form: &Form) -> Result<Lines> {
-        self.send_for_lines("POST", path, &form.content_type(), form.body())
+        self.send_for_lines("POST", path, &form.content_type(), form.body(), None)
     }
 
     fn stop(&self) -> Result<()> {
@@ -748,18 +752,40 @@ impl ServerClient for UdsClient {
     }
 }
 
+// Enforce the deadline below HTTP and SSE framing so pings and partial lines
+// cannot restart the startup timer. Regular streams only have an idle timeout.
+struct ReplyReader {
+    socket: IpcStream,
+    timeout: Duration,
+    deadline: Option<Instant>,
+}
+
+impl Read for ReplyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.socket
+                .set_read_timeout(Some(self.timeout.min(remaining)))?;
+        }
+        self.socket.read(buf)
+    }
+}
+
 /// A reply whose body is still to be read.
 struct Reply {
     reusable: bool,
     status: u16,
     content_len: Option<usize>,
     chunked: bool,
-    reader: BufReader<IpcStream>,
+    reader: BufReader<ReplyReader>,
 }
 
 // Abandoning a partial stream or seeing an error discards that connection.
 struct StreamingBody {
-    body: Option<ChunkedBody<BufReader<IpcStream>>>,
+    body: Option<ChunkedBody<BufReader<ReplyReader>>>,
     /// Start of the reply. The server's idle time doesn't wait for a slow reader.
     since: Instant,
     pool: Option<Arc<RwLock<SocketState>>>,
@@ -882,6 +908,30 @@ mod tests {
             }
             let _ = std::fs::remove_file(&p);
         })
+    }
+
+    #[test]
+    fn startup_deadline_applies_even_when_more_data_is_ready() {
+        let client = UdsClient::new("budget", None, RequestTimeout::default()).unwrap();
+        let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        listener
+            .bind(&SockAddr::unix(&client.base_url).unwrap())
+            .unwrap();
+        listener.listen(1).unwrap();
+        let mut reply = client.open_reply(Some(Duration::from_secs(5))).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.write_all(b":\n:\n").unwrap();
+        let mut ping = [0; 2];
+        reply.read_exact(&mut ping).unwrap();
+        assert_eq!(&ping, b":\n");
+        // Expire the budget between heartbeats without a wall-clock sleep.
+        *reply.deadline.as_mut().unwrap() = Instant::now();
+        assert_eq!(
+            reply.read(&mut ping).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        drop((peer, reply, listener));
+        client.stop().unwrap();
     }
 
     #[test]
@@ -1083,20 +1133,5 @@ mod tests {
         let c = UdsClient::dummy();
         c.stop().expect("first stop() must succeed");
         c.stop().expect("second stop() must remain a no-op");
-    }
-
-    /* ───────────────────────── render_body helper ───────────────────────── */
-
-    #[test]
-    fn render_body_pretty_prints_json_and_survives_binary() {
-        let pretty = UdsClient::render_body(br#"{"n":1}"#);
-        assert!(
-            pretty.contains('\n'),
-            "JSON should be pretty-printed (contain newline)"
-        );
-
-        let bin = b"\xFFrandom\xFE";
-        let rendered = UdsClient::render_body(bin);
-        assert_eq!(rendered, "8 bytes", "only the size of a binary body");
     }
 }

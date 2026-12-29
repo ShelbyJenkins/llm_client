@@ -1,5 +1,6 @@
-use crate::page::Page;
 use dioxus::prelude::*;
+
+use crate::page::Page;
 
 #[component]
 pub fn LlamaServer() -> Element {
@@ -126,7 +127,7 @@ pub fn LlamaServer() -> Element {
                     Step {
                         name: "Stopping it",
                         yourself: "Rust doesn’t stop a child process when its value goes away. You have to stop it on every way out of your program, crashes included, or it keeps running.",
-                        lmcpp: "One call stops it. If your code never gets there, the server still ends with the Rust value. It also ends if your program crashes or is killed, on Linux, macOS and Windows.",
+                        lmcpp: "Call server.stop() for each server, then lmcpp::shutdown() once to close the registry. Dropping a server stops its process but leaves registration cleanup to a later launch.",
                     }
                 }
                 p {

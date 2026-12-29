@@ -55,7 +55,7 @@ pub trait TokenizeRequestProvider {
 
 /* ─────────── plain TokenizeRequest references ─────────── */
 
-impl<'a> TokenizeRequestProvider for &'a TokenizeRequest {
+impl TokenizeRequestProvider for &TokenizeRequest {
     #[inline]
     fn with_request<F, R>(self, f: F) -> R
     where
@@ -65,7 +65,7 @@ impl<'a> TokenizeRequestProvider for &'a TokenizeRequest {
     }
 }
 
-impl<'a> TokenizeRequestProvider for &'a mut TokenizeRequest {
+impl TokenizeRequestProvider for &mut TokenizeRequest {
     #[inline]
     fn with_request<F, R>(self, f: F) -> R
     where
@@ -105,7 +105,7 @@ where
 }
 
 // immutable ref (clone once, then build)
-impl<'a, S> TokenizeRequestProvider for &'a TokenizeRequestBuilder<S>
+impl<S> TokenizeRequestProvider for &TokenizeRequestBuilder<S>
 where
     S: tokenize_request_builder::IsComplete,
 {
@@ -120,7 +120,7 @@ where
 }
 
 // mutable ref (same as above)
-impl<'a, S> TokenizeRequestProvider for &'a mut TokenizeRequestBuilder<S>
+impl<S> TokenizeRequestProvider for &mut TokenizeRequestBuilder<S>
 where
     S: tokenize_request_builder::IsComplete,
 {

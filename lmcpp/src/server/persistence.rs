@@ -8,7 +8,6 @@ pub mod installations;
 mod registrations;
 
 use holobase::holobase;
-
 #[cfg(feature = "integration-tests")]
 pub use registrations::open_test_registry;
 pub use registrations::{Registration, shutdown};
@@ -45,6 +44,7 @@ impl FileId {
     #[cfg(windows)]
     pub fn from_file(file: &std::fs::File) -> std::io::Result<Self> {
         use std::os::windows::io::AsRawHandle;
+
         use windows::Win32::{
             Foundation::HANDLE,
             Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx},

@@ -125,8 +125,9 @@ fn signal_pid(pid: u32, signal: nix::sys::signal::Signal, expected: Option<u64>)
 
     #[cfg(target_os = "linux")]
     let descriptor = {
-        use nix::libc;
         use std::os::fd::{FromRawFd, OwnedFd};
+
+        use nix::libc;
 
         // SAFETY: pidfd_open takes a positive PID and zero flags. Success
         // returns a fresh descriptor, transferred once into OwnedFd.
@@ -152,8 +153,9 @@ fn signal_pid(pid: u32, signal: nix::sys::signal::Signal, expected: Option<u64>)
 
     #[cfg(target_os = "linux")]
     let result = {
-        use nix::libc;
         use std::os::fd::AsRawFd;
+
+        use nix::libc;
         // SAFETY: The pidfd is held for the call, the signal is valid and
         // a null siginfo requests the kernel-generated sender information.
         let sent = unsafe {
@@ -197,6 +199,7 @@ pub fn force_kill_pid(pid: u32) -> Result<()> {
 #[cfg(windows)]
 fn terminate(pid: u32, expected_start: Option<u64>) -> Result<()> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
     use windows::Win32::{
         Foundation::ERROR_ACCESS_DENIED,
         System::Threading::{

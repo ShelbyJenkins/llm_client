@@ -1,8 +1,9 @@
+use dioxus::prelude::*;
+
 use crate::{
     alternatives::Alternatives, compare::Compare, get::Get, llama_server::LlamaServer,
     missing::Missing, overview::Overview, speed::Speed,
 };
-use dioxus::prelude::*;
 
 // In the head of `index.html`, so that no page ever shows without it.
 const _: Asset = asset!(

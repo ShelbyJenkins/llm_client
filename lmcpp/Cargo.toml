@@ -1,7 +1,7 @@
 [package]
 authors.workspace=true
 categories=["api-bindings", "development-tools"]
-description="Rust bindings for llama.cpp's server with managed toolchain, typed endpoints, and UDS support"
+description="Run llama.cpp from Rust with automatic server installation, GPU selection, streaming, and typed requests over Unix sockets"
 documentation="https://docs.rs/lmcpp"
 edition.workspace=true
 exclude.workspace=true
@@ -11,6 +11,7 @@ license.workspace=true
 name="lmcpp"
 readme="README.md"
 repository.workspace=true
+rust-version="1.92"
 version="0.2.0"
 
 [features]

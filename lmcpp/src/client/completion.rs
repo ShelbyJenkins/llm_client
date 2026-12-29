@@ -91,7 +91,7 @@ impl CompletionRequestProvider for CompletionRequest {
 }
 
 // 2. Immutable reference to CompletionRequest
-impl<'a> CompletionRequestProvider for &'a CompletionRequest {
+impl CompletionRequestProvider for &CompletionRequest {
     fn with_request<F, R>(self, f: F) -> R
     where
         F: FnOnce(&CompletionRequest) -> R,
@@ -102,7 +102,7 @@ impl<'a> CompletionRequestProvider for &'a CompletionRequest {
 }
 
 // 3. Mutable reference to CompletionRequest
-impl<'a> CompletionRequestProvider for &'a mut CompletionRequest {
+impl CompletionRequestProvider for &mut CompletionRequest {
     fn with_request<F, R>(self, f: F) -> R
     where
         F: FnOnce(&CompletionRequest) -> R,
@@ -131,7 +131,7 @@ where
 }
 
 // 5. Immutable reference to CompletionRequestBuilder (requires Clone)
-impl<'a, S> CompletionRequestProvider for &'a CompletionRequestBuilder<S>
+impl<S> CompletionRequestProvider for &CompletionRequestBuilder<S>
 where
     // ONLY the “is complete” bound is needed
     S: completion_request_builder::IsComplete,
@@ -147,7 +147,7 @@ where
 }
 
 // 6. Mutable reference to CompletionRequestBuilder (requires Clone)
-impl<'a, S> CompletionRequestProvider for &'a mut CompletionRequestBuilder<S>
+impl<S> CompletionRequestProvider for &mut CompletionRequestBuilder<S>
 where
     S: completion_request_builder::IsComplete,
 {

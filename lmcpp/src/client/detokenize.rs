@@ -35,7 +35,7 @@ pub trait DetokenizeRequestProvider {
 
 /* ─────────── plain DetokenizeRequest references ─────────── */
 
-impl<'a> DetokenizeRequestProvider for &'a DetokenizeRequest {
+impl DetokenizeRequestProvider for &DetokenizeRequest {
     #[inline]
     fn with_request<F, R>(self, f: F) -> R
     where
@@ -45,7 +45,7 @@ impl<'a> DetokenizeRequestProvider for &'a DetokenizeRequest {
     }
 }
 
-impl<'a> DetokenizeRequestProvider for &'a mut DetokenizeRequest {
+impl DetokenizeRequestProvider for &mut DetokenizeRequest {
     #[inline]
     fn with_request<F, R>(self, f: F) -> R
     where
@@ -85,7 +85,7 @@ where
 }
 
 // immutable ref (clone once, then build)
-impl<'a, S> DetokenizeRequestProvider for &'a DetokenizeRequestBuilder<S>
+impl<S> DetokenizeRequestProvider for &DetokenizeRequestBuilder<S>
 where
     S: detokenize_request_builder::IsComplete,
 {
@@ -100,7 +100,7 @@ where
 }
 
 // mutable ref (same as above)
-impl<'a, S> DetokenizeRequestProvider for &'a mut DetokenizeRequestBuilder<S>
+impl<S> DetokenizeRequestProvider for &mut DetokenizeRequestBuilder<S>
 where
     S: detokenize_request_builder::IsComplete,
 {

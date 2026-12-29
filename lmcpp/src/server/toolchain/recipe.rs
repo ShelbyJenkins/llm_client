@@ -154,9 +154,12 @@ impl LmcppRecipe {
             }
             outcome => outcome?,
         };
-        let devices = match self.backend.check_installation(&outcome)? {
+        let checked = self.backend.check_installation(&outcome)?;
+        #[cfg(not(all(feature = "cuda", any(windows, target_os = "linux"))))]
+        let ServerCheck::Ready(devices) = checked;
+        #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+        let devices = match checked {
             ServerCheck::Ready(devices) => devices,
-            #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
             ServerCheck::MissingCudaRuntime(e) => {
                 self.invalidate(&record)?;
                 self.install_cuda_runtime(&dirs, &outcome)
@@ -587,6 +590,7 @@ impl InstallationDirs {
         #[cfg(windows)]
         let id = {
             use std::os::windows::fs::OpenOptionsExt;
+
             use windows::Win32::Storage::FileSystem::{
                 FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
             };

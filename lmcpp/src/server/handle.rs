@@ -43,8 +43,9 @@ pub enum ServerStatus {
     ErrorOrOffline(String),
 }
 
-/// Maximum time the caller is willing to wait for the **model to load** after
-/// the server binary has started.
+/// Time available after spawning for health, model, web UI and memory checks.
+/// A late memory report leaves `memory` empty. Explicit GPU offload still
+/// requires confirmation that the weights reached the GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct LoadBudget(pub std::time::Duration);
@@ -110,8 +111,8 @@ pub struct LmcppServer {
     pub client: Box<dyn ServerClient>,
     /// Model filename the caller expects to be loaded.
     pub model_name: String,
-    /// How much of the model is on the GPU. `None` if the server didn't tell: it is another
-    /// version of llama.cpp, or it already went to sleep.
+    /// Where the model weights are stored. `None` if the server didn't provide
+    /// a readable report within the remaining load budget.
     pub memory: Option<ModelMemory>,
 }
 
@@ -145,24 +146,15 @@ impl LmcppServer {
             });
         }
 
-        let model_name = if let Some(path) = &server_args.model {
-            path.0
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_owned())
-                .ok_or_else(|| LmcppError::InvalidConfig {
-                    field: "model",
-                    reason: format!(
-                        "Model path `{}` has no filename component",
-                        path.0.display()
-                    ),
-                })?
-        } else {
-            return Err(LmcppError::InvalidConfig {
+        let path = &server_args.model.0;
+        let model_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned)
+            .ok_or_else(|| LmcppError::InvalidConfig {
                 field: "model",
-                reason: "No model specified".to_string(),
-            });
-        };
+                reason: format!("Model path `{}` has no UTF-8 filename", path.display()),
+            })?;
 
         // The server splits the alias at commas.
         server_args
@@ -183,7 +175,7 @@ impl LmcppServer {
         if !client.host().ends_with(".sock")
             && matches!(
                 Self::server_status(
-                    &client,
+                    client.as_ref(),
                     Duration::ZERO,
                     Duration::from_millis(500),
                     retry_delay.0
@@ -205,11 +197,16 @@ impl LmcppServer {
         };
         let started = server
             .start_up_loop(load_budget, retry_delay)
-            .and_then(|()| match server_args.http {
-                Some(http) if http.web_ui => Self::check_web_ui(server.client.as_ref()),
-                _ => Ok(()),
-            })
-            .and_then(|()| Self::model_memory(server.client.as_ref()));
+            .and_then(|deadline| {
+                let remaining = || deadline.saturating_duration_since(Instant::now());
+                if server_args.http.is_some_and(|http| http.web_ui) {
+                    Self::check_web_ui(server.client.as_ref(), remaining())?;
+                }
+                match Self::model_memory(server.client.as_ref(), remaining()) {
+                    Err(LmcppError::Client(ClientError::Timeout(_))) => Ok(None),
+                    result => result,
+                }
+            });
         match started {
             Ok(memory) => server.memory = memory,
             Err(error) => return Err(server.failed_start(error)),
@@ -281,17 +278,27 @@ impl LmcppServer {
         &mut self,
         load_budget: LoadBudget,
         retry_delay: RetryDelay,
-    ) -> LmcppResult<()> {
-        let client = &self.client;
+    ) -> LmcppResult<Instant> {
+        let client = self.client.as_ref();
         let guard = &mut self.guard;
         let model_name = &self.model_name;
         let overall_budget = load_budget.0;
         let retry_delay = retry_delay.0;
-        let deadline = Instant::now() + overall_budget;
+        let deadline = Instant::now().checked_add(overall_budget).ok_or_else(|| {
+            LmcppError::InvalidConfig {
+                field: "load_budget",
+                reason: "load budget exceeds the system clock range".into(),
+            }
+        })?;
+        let remaining = || deadline.saturating_duration_since(Instant::now());
         let mut recorded = false;
-        loop {
-            let status =
-                Self::server_status(client, Duration::ZERO, Duration::from_secs(3), retry_delay);
+        while Instant::now() < deadline {
+            let status = Self::probe_status(
+                client,
+                Duration::ZERO,
+                || remaining().min(Duration::from_secs(3)),
+                retry_delay,
+            );
             if let Some(exit) = guard.exit_status()? {
                 return Err(LmcppError::ServerLaunch(format!(
                     "Server failed to start ({exit})"
@@ -305,7 +312,7 @@ impl LmcppServer {
                 ServerStatus::RunningModel(running_model_name)
                     if model_ids_match(&running_model_name, model_name) =>
                 {
-                    return Ok(());
+                    return Ok(deadline);
                 }
 
                 ServerStatus::RunningModel(other) => {
@@ -318,17 +325,15 @@ impl LmcppServer {
                 // The socket may open late while Metal compiles shaders.
                 ServerStatus::Loading | ServerStatus::ErrorOrOffline(_) => (),
             }
-            if Instant::now() >= deadline {
-                return Err(LmcppError::ServerLaunch(format!(
-                    "Timed out after {overall_budget:?} waiting for model to load"
-                )));
-            }
-            sleep(retry_delay);
+            sleep(retry_delay.min(remaining()));
         }
+        Err(LmcppError::ServerLaunch(format!(
+            "Timed out after {overall_budget:?} waiting for model to load"
+        )))
     }
 
-    fn check_web_ui(client: &dyn ServerClient) -> LmcppResult<()> {
-        match client.get_raw("/") {
+    fn check_web_ui(client: &dyn ServerClient, budget: Duration) -> LmcppResult<()> {
+        match client.get_raw_within("/", budget) {
             Err(ClientError::Remote { code: 404, .. }) => Err(LmcppError::ServerLaunch(
                 "This server doesn't include the web UI. Downloaded servers do, servers that lmcpp builds itself don't."
                     .into(),
@@ -342,17 +347,25 @@ impl LmcppServer {
     /// The server repeats its last event to a new client, and only the one after loading says
     /// where the model is. It notices up to a second later that the client has left, and only
     /// then can it stop.
-    fn model_memory(client: &dyn ServerClient) -> LmcppResult<Option<ModelMemory>> {
-        let events = match client.get_lines("/models/sse") {
-            Err(ClientError::Remote { code: 404, .. }) => return Ok(None),
-            lines => ResponseStream::<serde_json::Value>::new(lines?),
+    fn model_memory(
+        client: &dyn ServerClient,
+        budget: Duration,
+    ) -> LmcppResult<Option<ModelMemory>> {
+        let events = match client.get_lines_within("/models/sse", budget) {
+            Ok(None) | Err(ClientError::Remote { code: 404, .. }) => return Ok(None),
+            Ok(Some(lines)) => ResponseStream::<serde_json::Value>::new(lines),
+            Err(e) => return Err(e.into()),
         };
         for event in events {
             let mut event = event?;
-            let data = &mut event["data"];
+            let Some(data) = event.get_mut("data") else {
+                return Ok(None);
+            };
             if data["status"] != "loading" {
                 // A report lmcpp can't read doesn't stop the launch.
-                return Ok(serde_json::from_value(data["memory"].take()).unwrap_or_default());
+                return Ok(data
+                    .get_mut("memory")
+                    .and_then(|memory| serde_json::from_value(memory.take()).ok()));
             }
         }
         Ok(None)
@@ -377,7 +390,7 @@ impl LmcppServer {
     /// into a [`ServerStatus`] value.
     pub fn status(&self) -> ServerStatus {
         Self::server_status(
-            &self.client,
+            self.client.as_ref(),
             Duration::from_millis(1000),
             Duration::from_millis(100),
             Duration::from_millis(100),
@@ -389,9 +402,18 @@ impl LmcppServer {
     ///
     /// Returns a [`ServerStatus`] snapshot.
     pub fn server_status(
-        client: &Box<dyn ServerClient>,
+        client: &dyn ServerClient,
         total_budget: Duration,
         answer_time: Duration,
+        retry_delay: Duration,
+    ) -> ServerStatus {
+        Self::probe_status(client, total_budget, || answer_time, retry_delay)
+    }
+
+    fn probe_status(
+        client: &dyn ServerClient,
+        total_budget: Duration,
+        answer_time: impl Fn() -> Duration,
         retry_delay: Duration,
     ) -> ServerStatus {
         /// Nothing else, so that a setting lmcpp can't read doesn't stop the launch.
@@ -405,11 +427,15 @@ impl LmcppServer {
             "Retry delay must be greater than zero"
         );
         let retry_delay = retry_delay.min(total_budget);
-        let deadline = Instant::now() + total_budget;
+        let Some(deadline) = Instant::now().checked_add(total_budget) else {
+            return ServerStatus::ErrorOrOffline(
+                "Status budget exceeds the system clock range".into(),
+            );
+        };
         let time_left = || {
             deadline
                 .saturating_duration_since(Instant::now())
-                .max(answer_time)
+                .max(answer_time())
         };
         loop {
             match client.get_raw_within("/health", time_left()) {
@@ -425,7 +451,7 @@ impl LmcppServer {
                             total_budget
                         ));
                     }
-                    crate::trace!("health check error ({e:?}); retrying in {retry_delay:?}");
+                    crate::trace!("Health check failed, retrying in {retry_delay:?}");
                     sleep(retry_delay);
                 }
             }
@@ -477,7 +503,7 @@ impl LmcppServer {
                             total_budget
                         ));
                     }
-                    crate::trace!("health check not ready ({e:?}); retrying in {retry_delay:?}");
+                    crate::trace!("Model properties unavailable, retrying in {retry_delay:?}");
                     sleep(retry_delay);
                 }
             }
@@ -595,7 +621,7 @@ pub fn model_ids_match(a: &str, b: &str) -> bool {
     } else {
         (&cb, &ca)
     };
-    let min_match = (short.len() * 75 + 99) / 100; // ceil(0.75 * len)
+    let min_match = (short.len() * 75).div_ceil(100);
 
     // O(n²) scan – fine for short identifiers
     for len in (min_match..=short.len()).rev() {

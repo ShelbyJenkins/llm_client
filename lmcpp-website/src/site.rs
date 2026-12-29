@@ -1,10 +1,12 @@
-use crate::page::{Layout, LayoutProps, Page};
-use dioxus::prelude::*;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+use dioxus::prelude::*;
+
+use crate::page::{Layout, LayoutProps, Page};
 
 /// The finished website, in the folder where `dx` builds it.
 pub struct Site {
@@ -181,7 +183,9 @@ impl Page {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Overview => "The easiest way to run and manage llama-server from Rust.",
+            Self::Overview => {
+                "Run a local GGUF model from Rust with automatic llama-server setup and backend selection."
+            }
             Self::Compare => {
                 "lmcpp, mistral.rs, Ollama and vLLM side by side. Tick what you need and see what still fits."
             }

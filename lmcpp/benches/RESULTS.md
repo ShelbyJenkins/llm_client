@@ -1,5 +1,10 @@
 # Tokens per second
 
+The rows labeled `lmcpp 0.1.1, llama.cpp b13368` came from development builds
+before the 0.2.0 version bump. The manifest still said 0.1.1. The exact build
+commits were not recorded. The [table history](https://github.com/ShelbyJenkins/llm_client/commits/main/lmcpp/benches/RESULTS.md)
+shows when the measurements were added.
+
 Added by `cargo bench --bench throughput`. Each row is one request after a short warm-up. Prompt
 tokens are timed until the first piece of the reply, the other tokens from there to the last piece.
 Longer texts are slower, so only compare rows with the same lengths. Differences below 10% mean

@@ -1,5 +1,6 @@
-use crate::page::Page;
 use dioxus::prelude::*;
+
+use crate::page::Page;
 
 #[component]
 pub fn Overview() -> Element {
@@ -10,7 +11,7 @@ pub fn Overview() -> Element {
                     div { class: "pitch",
                         h1 { "Run llama.cpp from Rust" }
                         p {
-                            "The easiest way to run and manage llama-server from Rust. Add the crate, and the rest is automated: lmcpp downloads the right server, starts it and stops it for you."
+                            "Give lmcpp a local GGUF model. It selects a backend for your hardware, downloads and starts llama-server, then gives your Rust program a handle for requests."
                         }
                         div { class: "actions",
                             a { class: "action", href: Page::Get.address(), "Get lmcpp" }
@@ -55,7 +56,7 @@ pub fn Overview() -> Element {
                         }
                     }
                     p { class: "quiet",
-                        "llama.cpp 1.2.0 names 187 model types in all, helper models included. Some models do several of these jobs, so the counts overlap."
+                        "These counts describe llama.cpp b13368, the default in lmcpp 0.2. Supported tasks depend on the model, and some models do several jobs."
                     }
                 }
             }
@@ -82,7 +83,7 @@ pub fn Overview() -> Element {
                     }
                     Row {
                         name: "Builds for Windows PCs",
-                        first: "One, for PCs with NVIDIA, AMD, Intel or no graphics card. AMD and Intel run through Vulkan, untested so far",
+                        first: "One x64 build supports CPU, CUDA and Vulkan. We haven’t tested Vulkan on AMD or Intel cards yet",
                         second: "Normally two, because you choose the hardware when you compile",
                     }
                     Row {
@@ -97,7 +98,7 @@ pub fn Overview() -> Element {
                     }
                     Row {
                         name: "First start",
-                        first: "Downloads the server: about 18 MB on a Mac, 30 MB on a PC without an NVIDIA card, up to 840 MB with one",
+                        first: "Downloads the server and, if needed, the CUDA libraries. Download size depends on the platform and backend",
                         second: "No engine to download",
                     }
                     Row {
@@ -275,7 +276,9 @@ fn Code() -> Element {
                         b { "use" }
                         " lmcpp::*;\n\n"
                         b { "fn" }
-                        " main() -> LmcppResult<()> {{\n    "
+                        " main() -> LmcppResult<()> {{\n    run().and(lmcpp::shutdown())\n}}\n\n"
+                        b { "fn" }
+                        " run() -> LmcppResult<()> {{\n    "
                         b { "let" }
                         " args = ServerArgs::builder()\n        .model("
                         i { "\"/path/to/model.gguf\"" }
@@ -285,12 +288,13 @@ fn Code() -> Element {
                         b { "let" }
                         " reply = server.completion(\n        CompletionRequest::builder()\n            .prompt("
                         i { "\"Three facts about Rust:\\n1.\"" }
-                        ")\n            .n_predict(64),\n    )?;\n\n    "
+                        ")\n            .n_predict(64),\n    );\n    "
                         b { "let" }
-                        " text = reply.content.unwrap();\n    println!("
+                        " stopped = server.stop();\n\n    "
+                        b { "if let" }
+                        " Some(text) = reply?.content {{\n        println!("
                         i { "\"{{text}}\"" }
-                        ");\n    Ok(())\n}} "
-                        em { "// the server stops here" }
+                        ");\n    }}\n    stopped\n}}"
                     }
                 }
             }

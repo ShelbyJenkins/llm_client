@@ -173,7 +173,7 @@ impl Group {
                     "NVIDIA on Windows",
                     [
                         yes(""),
-                        limits("Crashes with CUDA, fix not released"),
+                        limits("CUDA crash reported in 0.9.5"),
                         yes(""),
                         limits("Through WSL or a community fork"),
                     ],

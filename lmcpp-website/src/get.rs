@@ -1,5 +1,6 @@
-use crate::page::Code;
 use dioxus::prelude::*;
+
+use crate::page::Code;
 
 #[component]
 pub fn Get() -> Element {
@@ -7,13 +8,31 @@ pub fn Get() -> Element {
         section { id: "get",
             div {
                 div { class: "intro",
-                    h1 { "Get lmcpp" }
+                    h1 { "Get lmcpp 0.2" }
                     p {
-                        "Add it to your project. To build it, you need Rust and a C compiler, because some of its dependencies are written in C."
+                        "You need Rust 1.92 or newer, a C compiler and a local GGUF model. On the first run, lmcpp downloads and caches llama-server for your hardware. On Linux and macOS, it uses the system’s tar command to unpack the download."
                     }
                 }
-                pre { tabindex: 0, "cargo add lmcpp" }
-                a { class: "action", href: Code::REPOSITORY, "Read the code on GitHub" }
+                pre { tabindex: 0, "cargo add lmcpp@0.2" }
+                p {
+                    "Already storing data with rkyv 0.8? Check the "
+                    a { href: "https://docs.rs/lmcpp/0.2.0/lmcpp/#compatibility", "archive format requirements" }
+                    " before upgrading."
+                }
+                div { class: "actions",
+                    a { class: "action", href: "https://docs.rs/lmcpp/0.2.0/lmcpp/", "Read the Rust docs" }
+                    a { class: "more", href: "https://crates.io/crates/lmcpp", "View on crates.io" }
+                    a { class: "more", href: Code::REPOSITORY, "Source on GitHub" }
+                }
+                div { class: "intro",
+                    h2 { "Run from the command line" }
+                    p {
+                        "Install both CLI tools, then replace the example path with your model file. Press Ctrl-C to stop the server."
+                    }
+                }
+                pre { tabindex: 0,
+                    "cargo install lmcpp --version 0.2.0 --locked\nlmcpp-server-cli -m /path/to/model.gguf"
+                }
             }
         }
     }

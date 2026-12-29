@@ -232,8 +232,9 @@ pub(in crate::server) mod identity {
 
         #[cfg(target_os = "macos")]
         fn birth(pid: u32) -> std::io::Result<Option<u64>> {
-            use nix::libc;
             use std::mem::{MaybeUninit, size_of};
+
+            use nix::libc;
             let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
             let size = size_of::<libc::proc_bsdinfo>() as i32;
             // SAFETY: The buffer matches PROC_PIDTBSDINFO and is read only after
@@ -258,6 +259,7 @@ pub(in crate::server) mod identity {
         #[cfg(windows)]
         pub fn start(pid: u32) -> Result<Option<u64>> {
             use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
             use windows::Win32::{
                 Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER},
                 System::Threading::{
@@ -296,6 +298,7 @@ pub(in crate::server) mod identity {
         #[cfg(windows)]
         pub fn start_of(process: &std::os::windows::io::OwnedHandle) -> Result<Option<u64>> {
             use std::os::windows::io::AsRawHandle;
+
             use windows::Win32::{
                 Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
                 System::Threading::{GetProcessTimes, WaitForSingleObject},

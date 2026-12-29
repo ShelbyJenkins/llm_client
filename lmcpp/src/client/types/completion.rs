@@ -91,6 +91,7 @@ pub struct CompletionRequest {
     /// Some server deployments allow multiple model slots/contexts to run in parallel. This field can bind the request to a specific slot index.
     /// - If set to `-1`, the server will automatically choose any available idle slot.
     /// - If set to a non-negative integer, the request will only run on that specific slot (and will wait if it's busy).
+    ///
     /// Default: `-1` (no slot preference, use any idle slot).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id_slot: Option<i32>,

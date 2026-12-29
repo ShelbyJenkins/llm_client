@@ -534,6 +534,7 @@ impl MistralRs {
     }
 
     #[cfg(windows)]
+    #[clippy::msrv = "1.100"] // ChildExt::main_thread_handle is only needed by this benchmark.
     fn spawn_in_job(
         command: &mut Command,
     ) -> anyhow::Result<(Child, std::os::windows::io::OwnedHandle)> {
@@ -541,6 +542,7 @@ impl MistralRs {
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
             process::{ChildExt, CommandExt},
         };
+
         use windows::Win32::{
             Foundation::HANDLE,
             System::{

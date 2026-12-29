@@ -73,13 +73,11 @@ impl<S: embeddings_request_builder::IsComplete> EmbeddingsRequestBuilder<S> {
                     reason: "`input` must contain a non-empty string or a non-empty array of non-empty strings".into(),
                 });
             }
-            EmbeddingInput::Batch(ref v) => {
-                if v.is_empty() || v.iter().any(|s| s.is_empty()) {
-                    return Err(LmcppError::InvalidConfig {
+            EmbeddingInput::Batch(ref v) if v.is_empty() || v.iter().any(String::is_empty) => {
+                return Err(LmcppError::InvalidConfig {
                     field: "input: EmbeddingInput::Batch",
                     reason: "`input` must contain a non-empty string or a non-empty array of non-empty strings".into(),
                 });
-                }
             }
             _ => {}
         }
@@ -145,7 +143,7 @@ pub trait EmbeddingsRequestProvider {
 
 /* ─────────── plain EmbeddingsRequest references ─────────── */
 
-impl<'a> EmbeddingsRequestProvider for &'a EmbeddingsRequest {
+impl EmbeddingsRequestProvider for &EmbeddingsRequest {
     #[inline]
     fn with_request<F, R>(self, f: F) -> LmcppResult<R>
     where
@@ -155,7 +153,7 @@ impl<'a> EmbeddingsRequestProvider for &'a EmbeddingsRequest {
     }
 }
 
-impl<'a> EmbeddingsRequestProvider for &'a mut EmbeddingsRequest {
+impl EmbeddingsRequestProvider for &mut EmbeddingsRequest {
     #[inline]
     fn with_request<F, R>(self, f: F) -> LmcppResult<R>
     where
@@ -193,7 +191,7 @@ where
     }
 }
 
-impl<'a, S> EmbeddingsRequestProvider for &'a EmbeddingsRequestBuilder<S>
+impl<S> EmbeddingsRequestProvider for &EmbeddingsRequestBuilder<S>
 where
     S: embeddings_request_builder::IsComplete,
 {
@@ -207,7 +205,7 @@ where
     }
 }
 
-impl<'a, S> EmbeddingsRequestProvider for &'a mut EmbeddingsRequestBuilder<S>
+impl<S> EmbeddingsRequestProvider for &mut EmbeddingsRequestBuilder<S>
 where
     S: embeddings_request_builder::IsComplete,
 {

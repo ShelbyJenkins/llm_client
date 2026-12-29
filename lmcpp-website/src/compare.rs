@@ -1,6 +1,8 @@
-use crate::needs::{Answer, Example, Fit, Group, Need};
-use dioxus::prelude::*;
 use std::collections::BTreeSet;
+
+use dioxus::prelude::*;
+
+use crate::needs::{Answer, Example, Fit, Group, Need};
 
 #[component]
 pub fn Compare() -> Element {
@@ -159,18 +161,16 @@ pub fn Compare() -> Element {
                     h2 { "What stands out" }
                     div { class: "halves",
                         p {
-                            b { "Against mistral.rs, shipping is easier." }
-                            " One build of your program runs on PCs with NVIDIA, AMD, Intel or no graphics card, and lmcpp downloads the engine that fits. AMD and Intel run through Vulkan, untested so far. mistral.rs compiles the engine into your program. For NVIDIA cards that takes the CUDA toolkit, normally a second build, and NVIDIA’s libraries next to your program. "
-                            b { "On Windows, mistral.rs 0.9.5 crashes with CUDA" }
-                            ", and "
+                            b { "lmcpp selects a backend at startup." }
+                            " The default Windows x64 build includes CPU, CUDA and Vulkan support. We haven’t tested Vulkan on AMD or Intel cards yet. mistral.rs compiles the engine into your program. For NVIDIA cards that takes the CUDA toolkit and NVIDIA’s libraries. Our Windows CUDA benchmark used a mistral.rs build with "
                             a { href: "https://github.com/EricLBuehler/mistral.rs/pull/2583",
-                                "the fix"
+                                "a proposed fix for a crash reported in 0.9.5"
                             }
-                            " isn’t released yet. On Macs and without a graphics card, though, it can be a single executable that downloads nothing, which lmcpp can’t offer."
+                            "."
                         }
                         p {
-                            b { "mistral.rs also runs fewer GGUF models." }
-                            " lmcpp runs the GGUF models llama.cpp runs, and llama.cpp 1.2.0 names 187 model types in its source, helper models included. mistral.rs 0.9.5 documents 34 for GGUF. It also loads original Hugging Face files and counts more than 45 types in all. Qwen3.5 took it about a month longer than llama.cpp, while DiffusionGemma runs in mistral.rs but not in llama.cpp 1.2.0."
+                            b { "Check your model’s format." }
+                            " lmcpp uses local GGUF files supported by your version of llama.cpp. The default server in lmcpp 0.2 is b13368. mistral.rs 0.9.5 documents 34 GGUF model types and also loads original Hugging Face files."
                         }
                         p {
                             b { "Voice is a strength of llama.cpp." }

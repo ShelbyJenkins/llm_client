@@ -6,9 +6,9 @@ resolver="3"
 authors=["Shelby Jenkins"]
 edition="2024"
 exclude=["Cargo.lock", "target/**/*"]
-homepage="https://github.com/shelbyJenkins/llm_client"
+homepage="https://shelbyjenkins.github.io/llm_client/"
 license="MIT"
-repository="https://github.com/shelbyJenkins/llm_client"
+repository="https://github.com/ShelbyJenkins/llm_client"
 
 [workspace.dependencies]
 anyhow="1.0.98"

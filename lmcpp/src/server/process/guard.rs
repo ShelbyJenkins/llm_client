@@ -290,11 +290,12 @@ impl Drop for ServerProcessGuard {
 
 #[cfg(target_os = "linux")]
 mod attach {
+    use std::os::unix::process::CommandExt;
+
     use nix::{
         sys::{prctl::set_pdeathsig, signal::Signal},
         unistd::{Pid, getpid, getppid, setpgid},
     };
-    use std::os::unix::process::CommandExt;
 
     use super::*;
 

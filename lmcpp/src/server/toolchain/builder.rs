@@ -533,24 +533,19 @@ impl std::ops::DerefMut for ArgSet {
 }
 
 /// Strategy that decides **how** we obtain the `llama-server` binary.
-#[derive(Serialize, Deserialize, PartialEq, Debug, clap::ValueEnum, Clone, Copy)]
+#[derive(Default, Serialize, Deserialize, PartialEq, Debug, clap::ValueEnum, Clone, Copy)]
 pub enum LmcppBuildInstallMode {
     /// Compile *from source* – fails if the host has no C/C++ tool-chain.
     Build,
 
     /// Download a prebuilt server for the selected platform and backend.
+    #[default]
     Download,
-}
-
-impl Default for LmcppBuildInstallMode {
-    fn default() -> Self {
-        LmcppBuildInstallMode::Download
-    }
 }
 
 /// Result of the build / install phase recorded on disk and re-read on the next
 /// invocation.  Used to detect whether a future run needs to rebuild.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Default, Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum LmcppBuildInstallStatus {
     /// The binary was *downloaded*.
     Installed,
@@ -559,16 +554,11 @@ pub enum LmcppBuildInstallStatus {
     Built,
 
     /// Nothing was produced yet (fresh cache or after `remove`).
+    #[default]
     NotBuiltOrInstalled,
 
     /// The binary was manually set by the user.
     CustomBinPath,
-}
-
-impl Default for LmcppBuildInstallStatus {
-    fn default() -> Self {
-        LmcppBuildInstallStatus::NotBuiltOrInstalled
-    }
 }
 
 /// A snapshot of a successful toolchain run. Keep the installation in place while using it.

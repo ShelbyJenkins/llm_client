@@ -251,7 +251,7 @@ mod tests {
         println!("Embeddings returned: {:#?}", data.len());
 
         let vec_len = data
-            .get(0)
+            .first()
             .and_then(|e| e["embedding"].as_array())
             .map_or(0, |v| v.len());
         println!("Length of first embedding vector: {:#?}", vec_len);
