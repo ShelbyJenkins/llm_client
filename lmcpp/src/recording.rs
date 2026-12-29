@@ -1,11 +1,13 @@
 //! Request measurements from the Rust client.
 
 mod log;
+mod report;
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use holobase::holobase;
 pub use log::RequestLog;
+pub use report::{ModelStats, RequestReport};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 

@@ -15,13 +15,18 @@
 //! # Maintenance helpers
 //! $ lmcpp-server-cli pids      # list running servers
 //! $ lmcpp-server-cli kill-all  # send SIGTERM to all servers
+//! $ lmcpp-server-cli report requests.holobase --json
 //! ```
 //!
 //! After loading the model, the CLI waits for Ctrl-C or server exit.
 
 // cargo run --bin lmcpp-server-cli -- -m <path>
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    time::Duration,
+};
 
 use clap::{Args, Parser, Subcommand};
 use lmcpp::*;
@@ -52,6 +57,16 @@ enum Cmd {
 
     /// Send a terminate signal to every running server process
     KillAll,
+
+    /// Summarize an existing request log without starting a server
+    Report {
+        /// Path to the request log database
+        log: PathBuf,
+
+        /// Print the report as pretty JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -81,6 +96,22 @@ fn main() -> LmcppResult<()> {
                 LMCPP_SERVER_EXECUTABLE
             );
             return Ok(());
+        }
+
+        Some(Cmd::Report { log, json }) => {
+            let report = RequestReport::read(&log)
+                .map_err(|e| LmcppError::file_system("read request log", log, e))?;
+            let mut stdout = io::stdout().lock();
+            let result = if json {
+                serde_json::to_writer_pretty(&mut stdout, &report)
+                    .map_err(io::Error::from)
+                    .and_then(|()| writeln!(stdout))
+            } else {
+                writeln!(stdout, "{report}")
+            };
+            return result
+                .and_then(|()| stdout.flush())
+                .map_err(|e| LmcppError::file_system("write request report", "stdout", e));
         }
 
         None => { /* fall through to normal launch path */ }

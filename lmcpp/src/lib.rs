@@ -103,6 +103,7 @@
 //!         .load()?;
 //!     let reply = server.completion(CompletionRequest::builder().prompt("Once upon a time"));
 //!     let stopped = server.stop();
+//!     eprintln!("{}", log.report()?);
 //!     log.export_jsonl(std::io::stdout().lock())?;
 //!     reply?;
 //!     stopped?;
@@ -130,6 +131,42 @@
 //! without failing inference. Check `log.dropped()` and `log.flush()`. Drop servers
 //! and streams before closing the last handle. The file grows until you rotate it.
 //! Each export includes all committed records. Nothing is sent over the network.
+//!
+//! ### Per-model reports
+//!
+//! Use `log.report()?` for a snapshot that includes pending writes. To read a
+//! saved log without starting a server, use `RequestReport::read` or the CLI.
+//!
+//! ```rust,no_run
+//! use lmcpp::RequestReport;
+//!
+//! fn main() -> std::io::Result<()> {
+//!     let report = RequestReport::read("requests.holobase")?;
+//!     for model in report.models() {
+//!         if let Some(rate) = model.mean_tps {
+//!             println!("{} averaged {rate:.1} tok/s over {} measured requests",
+//!                      model.name, model.measured_count);
+//!         }
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ```sh
+//! lmcpp-server-cli report requests.holobase
+//! lmcpp-server-cli report requests.holobase --json
+//! ```
+//!
+//! Each group separates model ID and size, hardware label or log ID, backend,
+//! context size and software versions. Without a model ID, the report uses the
+//! model label or, if absent, the session. Every call counts toward outcomes.
+//! Only completed requests with separate timings and at least two generated
+//! tokens per answer contribute to performance statistics.
+//!
+//! Mean TPS weights each request equally. Pooled TPS divides total decode steps
+//! by total server decode time. The first token of each answer comes from
+//! prompt processing and is excluded from both rates. The JSON report uses
+//! `lmcpp.report.v1` and returns `null` for unavailable measurements.
 //!
 //! ## Compatibility
 //!
@@ -367,7 +404,8 @@ pub use client::{
 };
 pub use error::{LmcppError, LmcppResult};
 pub use recording::{
-    AnswerMetrics, Endpoint, RequestLog, RequestMetrics, RequestOutcome, RequestSchema,
+    AnswerMetrics, Endpoint, ModelStats, RequestLog, RequestMetrics, RequestOutcome, RequestReport,
+    RequestSchema,
 };
 pub use server::{
     builder::*, handle::*, ipc::ResponseStream, process::*, shutdown, toolchain::*, types::*,

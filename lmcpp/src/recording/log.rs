@@ -12,7 +12,11 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use holobase::{database, holobase, logical::TableErr, record_table};
+use holobase::{
+    database, holobase,
+    logical::{DatabaseErr, RecordReader, SharedOpenErr, TableErr},
+    record_table,
+};
 
 use super::{AnswerMetrics, Endpoint, RequestMetrics, RequestOutcome, RequestSchema};
 
@@ -102,24 +106,30 @@ impl RequestLog {
 
     /// Visit a consistent snapshot in commit order, including earlier queued writes.
     /// Returns the number of samples visited. Check [`Self::dropped`] for lost samples.
-    pub fn for_each(
-        &self,
-        mut visit: impl FnMut(RequestMetrics) -> io::Result<()>,
-    ) -> io::Result<u64> {
+    pub fn for_each(&self, visit: impl FnMut(RequestMetrics) -> io::Result<()>) -> io::Result<u64> {
         let snapshot = self.snapshot()?;
-        let mut count = 0;
-        for row in snapshot.requests.range(..).map_err(io::Error::other)? {
-            let (_, sample) = row.map_err(io::Error::other)?;
-            let sample = sample.to_owned();
-            let session = snapshot
-                .sessions
-                .get(&sample.session_id)
-                .map_err(io::Error::other)?
-                .map(|row| row.to_owned());
-            visit(sample.metrics(session))?;
-            count += 1;
+        Requests::visit(&snapshot.requests, Some(&snapshot.sessions), visit)
+    }
+
+    pub(super) fn visit_existing(
+        path: &Path,
+        visit: impl FnMut(RequestMetrics) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        match MetricsStore::read_existing(path) {
+            Ok(snapshot) => Requests::visit(&snapshot.requests, Some(&snapshot.sessions), visit),
+            Err(SharedOpenErr::TableMissing {
+                table: "Identities:1",
+            }) => {
+                // Logs from before session metadata have only the Requests table.
+                database! { MetricsStore<1> { requests: Requests<1>, } }
+                let old = MetricsStore::read_existing(path).map_err(io::Error::other)?;
+                Requests::visit(&old.requests, None, visit)
+            }
+            Err(error @ SharedOpenErr::Database(DatabaseErr::FileMissing)) => {
+                Err(io::Error::new(io::ErrorKind::NotFound, error))
+            }
+            Err(error) => Err(io::Error::other(error)),
         }
-        Ok(count)
     }
 
     /// Write the whole snapshot as JSON Lines. Each export includes earlier records.
@@ -319,6 +329,30 @@ database! {
         requests: Requests<1>,
         identities: Identities<1>,
         sessions: Sessions<1>,
+    }
+}
+
+impl Requests<1> {
+    fn visit(
+        requests: &RecordReader<Self>,
+        sessions: Option<&RecordReader<Sessions<1>>>,
+        mut visit: impl FnMut(RequestMetrics) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        let mut count = 0;
+        for row in requests.range(..).map_err(io::Error::other)? {
+            let (_, sample) = row.map_err(io::Error::other)?;
+            let sample = sample.to_owned();
+            let session = match sessions {
+                Some(table) => table
+                    .get(&sample.session_id)
+                    .map_err(io::Error::other)?
+                    .map(|row| row.to_owned()),
+                None => None,
+            };
+            visit(sample.metrics(session))?;
+            count += 1;
+        }
+        Ok(count)
     }
 }
 
