@@ -1,0 +1,19 @@
+[package]
+description="The website of lmcpp."
+edition="2024"
+license="MIT"
+name="lmcpp-website"
+publish=false
+rust-version="1.92.0"
+version="0.1.0"
+
+[dependencies]
+dioxus={version="0.7.10", features=["ssr", "web"]}
+
+[profile.release]
+# The browser then loads less, and the build takes longer.
+codegen-units=1
+lto=true
+
+# A workspace of its own, so that building and testing lmcpp never compiles Dioxus.
+[workspace]
