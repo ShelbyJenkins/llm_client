@@ -184,5 +184,5 @@ pub struct Code;
 impl Code {
     pub const REPOSITORY: &str = "https://github.com/ShelbyJenkins/llm_client";
     pub const RESULTS: &str =
-        "https://github.com/ShelbyJenkins/llm_client/blob/master/lmcpp/benches/RESULTS.md";
+        "https://github.com/ShelbyJenkins/llm_client/blob/main/lmcpp/benches/RESULTS.md";
 }
