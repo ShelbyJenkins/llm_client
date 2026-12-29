@@ -50,6 +50,17 @@ pub struct Machine {
 }
 
 impl Machine {
+    pub fn finish<T>(result: anyhow::Result<T>, cleanup: anyhow::Result<()>) -> anyhow::Result<T> {
+        match (result, cleanup) {
+            (Err(primary), Err(secondary)) => {
+                eprintln!("Cleanup also failed: {secondary:#}");
+                Err(primary)
+            }
+            (Ok(_), Err(error)) => Err(error),
+            (result, Ok(())) => result,
+        }
+    }
+
     pub fn detect(args: &BackendArgs) -> anyhow::Result<Self> {
         let builder = LmcppToolChain::builder().compute_backend(args.backend);
         #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]

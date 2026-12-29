@@ -172,9 +172,16 @@ impl Speeds {
         let server = engine
             .start(model, machine, gpus)
             .context("could not load the model on the requested devices")?;
-        Self::measure(&server, model, device.workload())
-            .map_err(|e| server.with_log(e))
-            .context("completion failed")
+        let result = Self::measure(&server, model, device.workload());
+        match server {
+            Server::Lmcpp(server) => Machine::finish(
+                result.context("completion failed"),
+                server.stop().context("server shutdown failed"),
+            ),
+            Server::MistralRs(server) => result
+                .map_err(|e| server.with_log(e))
+                .context("completion failed"),
+        }
     }
 
     fn measure(server: &Server, model: &Model, workload: Workload) -> anyhow::Result<Self> {
@@ -390,19 +397,17 @@ impl Server {
             RetryDelay::default(),
             Workload::TIME_LIMIT.into(),
         )?;
-        let used = Machine::used_gpus(&server)?;
-        ensure!(
-            used.len() == gpus && selected.iter().all(|id| used.contains(id)),
-            "model weights on {used:?}, expected {gpus} GPUs"
-        );
-        Ok(Self::Lmcpp(server))
-    }
-
-    fn with_log(self, e: anyhow::Error) -> anyhow::Error {
-        match self {
-            Self::Lmcpp(_) => e,
-            Self::MistralRs(server) => server.with_log(e),
+        let placement = Machine::used_gpus(&server).and_then(|used| {
+            ensure!(
+                used.len() == gpus && selected.iter().all(|id| used.contains(id)),
+                "model weights on {used:?}, expected {gpus} GPUs"
+            );
+            Ok(())
+        });
+        if let Err(error) = placement {
+            return Machine::finish(Err(error), server.stop().context("server shutdown failed"));
         }
+        Ok(Self::Lmcpp(server))
     }
 
     fn complete(&self, body: &Value) -> anyhow::Result<Value> {
@@ -700,110 +705,118 @@ impl Drop for MistralRs {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut cli = Cli::parse();
-    ensure!(!cfg!(debug_assertions), "Use `cargo bench`");
-    if cli.device == Some(Device::Cpu) {
-        if cli.selection.automatic() {
-            cli.selection = BackendArgs::cpu();
-        }
-        ensure!(
-            cli.selection.backend == BackendArgs::cpu().backend,
-            "--device cpu conflicts with a GPU backend or CUDA version"
-        );
-    }
-    let gpu_only = matches!(cli.device, Some(Device::OneGpu | Device::AllGpus));
-    #[cfg(any(windows, target_os = "linux"))]
-    ensure!(
-        !gpu_only || cli.selection.backend != ComputeBackendConfig::Cpu,
-        "--backend cpu requires --device cpu or no --device"
-    );
-    #[cfg(all(
-        any(windows, target_os = "linux"),
-        not(any(feature = "cuda", all(feature = "vulkan", target_arch = "x86_64")))
-    ))]
-    ensure!(!gpu_only, "this build has no GPU backend");
-    let models = cli.models.iter().map(Model::new);
-    let models: Vec<_> = models.collect::<Result<_, _>>()?;
-    let machine = Machine::detect(&cli.selection)?;
-    let count = machine.gpu_count();
-    ensure!(
-        !gpu_only || count > 0,
-        "no GPU available for the selected backend"
-    );
-    let hardware = machine.table_description()?;
-    let mut engines = vec![Engine::Lmcpp];
-    if machine.is_vulkan() && cli.mistralrs.take().is_some() {
-        eprintln!("Skipping mistral.rs for Vulkan.");
-    }
-    if let Some(program) = cli.mistralrs {
-        #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
-        ensure!(
-            count == 0 || std::env::var_os("CUDA_VISIBLE_DEVICES").is_none(),
-            "unset CUDA_VISIBLE_DEVICES for GPU comparisons with mistral.rs"
-        );
-        let version = MistralRs::version(&program)?;
-        #[cfg(unix)]
-        ctrlc::set_handler(|| {
-            MistralRs::stop_group();
-            std::process::exit(130);
-        })?;
-        engines.push(Engine::MistralRs { program, version });
-    }
-    let mut cases = Vec::new();
-    #[cfg(any(windows, target_os = "linux"))]
-    let cpu;
-    if let Some(device) = cli.device {
-        cases.push((device, &machine));
-    } else if count == 0 {
-        cases.push((Device::Cpu, &machine));
-    } else {
-        if count > 1 {
-            cases.push((Device::AllGpus, &machine));
-        }
-        cases.push((Device::OneGpu, &machine));
-        // The CPU goes last, because it heats up a Mac the most.
-        if cli.selection.automatic() {
-            #[cfg(any(windows, target_os = "linux"))]
-            {
-                cpu = Machine::detect(&BackendArgs::cpu())?;
-                cases.push((Device::Cpu, &cpu));
-            }
-            #[cfg(target_os = "macos")]
-            cases.push((Device::Cpu, &machine));
-        }
-    }
+    Machine::finish(
+        Cli::parse().run(),
+        lmcpp::shutdown().context("registry shutdown failed"),
+    )
+}
 
-    let mut table = Combination::open_table(&cli.output)?;
-    let mut failed = false;
-    for model in &models {
-        for &(device, machine) in &cases {
-            for engine in &engines {
-                // One without a fan would slow down the later measurements.
-                if cfg!(target_os = "macos") {
-                    eprintln!("Waiting for the Mac to cool down");
-                    sleep(Duration::from_secs(60));
+impl Cli {
+    fn run(mut self) -> anyhow::Result<()> {
+        ensure!(!cfg!(debug_assertions), "Use `cargo bench`");
+        if self.device == Some(Device::Cpu) {
+            if self.selection.automatic() {
+                self.selection = BackendArgs::cpu();
+            }
+            ensure!(
+                self.selection.backend == BackendArgs::cpu().backend,
+                "--device cpu conflicts with a GPU backend or CUDA version"
+            );
+        }
+        let gpu_only = matches!(self.device, Some(Device::OneGpu | Device::AllGpus));
+        #[cfg(any(windows, target_os = "linux"))]
+        ensure!(
+            !gpu_only || self.selection.backend != ComputeBackendConfig::Cpu,
+            "--backend cpu requires --device cpu or no --device"
+        );
+        #[cfg(all(
+            any(windows, target_os = "linux"),
+            not(any(feature = "cuda", all(feature = "vulkan", target_arch = "x86_64")))
+        ))]
+        ensure!(!gpu_only, "this build has no GPU backend");
+        let models = self.models.iter().map(Model::new);
+        let models: Vec<_> = models.collect::<Result<_, _>>()?;
+        let machine = Machine::detect(&self.selection)?;
+        let count = machine.gpu_count();
+        ensure!(
+            !gpu_only || count > 0,
+            "no GPU available for the selected backend"
+        );
+        let hardware = machine.table_description()?;
+        let mut engines = vec![Engine::Lmcpp];
+        if machine.is_vulkan() && self.mistralrs.take().is_some() {
+            eprintln!("Skipping mistral.rs for Vulkan.");
+        }
+        if let Some(program) = self.mistralrs {
+            #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
+            ensure!(
+                count == 0 || std::env::var_os("CUDA_VISIBLE_DEVICES").is_none(),
+                "unset CUDA_VISIBLE_DEVICES for GPU comparisons with mistral.rs"
+            );
+            let version = MistralRs::version(&program)?;
+            #[cfg(unix)]
+            ctrlc::set_handler(|| {
+                MistralRs::stop_group();
+                std::process::exit(130);
+            })?;
+            engines.push(Engine::MistralRs { program, version });
+        }
+        let mut cases = Vec::new();
+        #[cfg(any(windows, target_os = "linux"))]
+        let cpu;
+        if let Some(device) = self.device {
+            cases.push((device, &machine));
+        } else if count == 0 {
+            cases.push((Device::Cpu, &machine));
+        } else {
+            if count > 1 {
+                cases.push((Device::AllGpus, &machine));
+            }
+            cases.push((Device::OneGpu, &machine));
+            // The CPU goes last, because it heats up a Mac the most.
+            if self.selection.automatic() {
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    cpu = Machine::detect(&BackendArgs::cpu())?;
+                    cases.push((Device::Cpu, &cpu));
                 }
-                eprintln!(
-                    "{}, {device:?}, {}",
-                    model.name,
-                    engine.description(machine)
-                );
-                let speeds = Speeds::of(engine, model, device, machine);
-                let speeds = speeds.inspect_err(|e| eprintln!("Failed: {e:#}"));
-                failed |= speeds.is_err();
-                let combination = Combination {
-                    machine,
-                    hardware: &hardware,
-                    model,
-                    device,
-                    engine,
-                    speeds,
-                };
-                println!("{combination}");
-                writeln!(table, "{combination}")?;
+                #[cfg(target_os = "macos")]
+                cases.push((Device::Cpu, &machine));
             }
         }
+
+        let mut table = Combination::open_table(&self.output)?;
+        let mut failed = false;
+        for model in &models {
+            for &(device, machine) in &cases {
+                for engine in &engines {
+                    // One without a fan would slow down the later measurements.
+                    if cfg!(target_os = "macos") {
+                        eprintln!("Waiting for the Mac to cool down");
+                        sleep(Duration::from_secs(60));
+                    }
+                    eprintln!(
+                        "{}, {device:?}, {}",
+                        model.name,
+                        engine.description(machine)
+                    );
+                    let speeds = Speeds::of(engine, model, device, machine);
+                    let speeds = speeds.inspect_err(|e| eprintln!("Failed: {e:#}"));
+                    failed |= speeds.is_err();
+                    let combination = Combination {
+                        machine,
+                        hardware: &hardware,
+                        model,
+                        device,
+                        engine,
+                        speeds,
+                    };
+                    println!("{combination}");
+                    writeln!(table, "{combination}")?;
+                }
+            }
+        }
+        ensure!(!failed, "one or more benchmark runs failed");
+        Ok(())
     }
-    ensure!(!failed, "one or more benchmark runs failed");
-    Ok(())
 }

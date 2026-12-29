@@ -343,74 +343,97 @@ impl Samples {
 }
 
 fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
-    ensure!(!cfg!(debug_assertions), "Use `cargo bench`");
-    let args = ServerArgs::builder()
-        .model(cli.model.clone())?
-        .ctx_size(4096)
-        .cache_ram(0)
-        .no_cache_prompt(true);
-    let machine = Machine::detect(&cli.selection)?;
-    let address = Machine::free_address()?;
-    let args = args
-        .http(
-            HttpAccess::builder()
-                .port(address.port().try_into()?)
-                .build(),
-        )
-        .verbosity(1)
-        .build();
-    let server = machine.server.load(
-        args,
-        LoadBudget::default(),
-        RetryDelay::default(),
-        RequestTimeout::default(),
-    )?;
-    let used = Machine::used_gpus(&server)?;
-    ensure!(
-        machine.gpu_count() == 0 || !used.is_empty(),
-        "no model weights on {}",
-        machine.backend()
-    );
-    let mut raw_http = RawHttp {
-        server: address,
-        connection: None,
-    };
-    let transports: &mut [&mut dyn Transport; 5] = &mut [
-        &mut server.client.as_ref(),
-        &mut raw_http,
-        &mut Ureq::new(address, 1),
-        &mut Ureq::new(address, 0),
-        &mut server.client.as_ref(),
-    ];
+    Machine::finish(
+        Cli::parse().run(),
+        lmcpp::shutdown().context("registry shutdown failed"),
+    )
+}
 
-    println!("\n{}, {}", machine.description, machine.backend());
-    for gpu in used {
-        println!("{}", machine.describe(gpu)?);
+impl Cli {
+    fn run(self) -> anyhow::Result<()> {
+        ensure!(!cfg!(debug_assertions), "Use `cargo bench`");
+        let args = ServerArgs::builder()
+            .model(self.model.clone())?
+            .ctx_size(4096)
+            .cache_ram(0)
+            .no_cache_prompt(true);
+        let machine = Machine::detect(&self.selection)?;
+        let address = Machine::free_address()?;
+        let args = args
+            .http(
+                HttpAccess::builder()
+                    .port(address.port().try_into()?)
+                    .build(),
+            )
+            .verbosity(1)
+            .build();
+        let server = machine.server.load(
+            args,
+            LoadBudget::default(),
+            RetryDelay::default(),
+            RequestTimeout::default(),
+        )?;
+        Machine::finish(
+            self.measure(&machine, &server, address),
+            server.stop().context("server shutdown failed"),
+        )
     }
-    println!(
-        "{}, {} bytes, lmcpp {}, llama.cpp {}\n",
-        server.model_name,
-        cli.model.metadata()?.len(),
-        env!("CARGO_PKG_VERSION"),
-        server.props()?.build_info.unwrap_or_default(),
-    );
-    println!("µs as median / 95th percentile / median difference to lmcpp in the same round:\n");
-    println!("{}", Comparison::COLUMNS);
-    let mut failed = false;
-    for request in &Request::all() {
-        let name = request.name;
-        for (pause, pause_name) in [(0, "no pause"), (10, "10 ms pause")] {
-            let comparison = Comparison::run(transports, request, Duration::from_millis(pause));
-            failed |= comparison.0.iter().flatten().any(Option::is_none);
-            if request.is_streamed() {
-                comparison.print_row(&format!("{name}, until the first piece"), |t| t.first_piece);
-                comparison.print_row(&format!("{name}, per token"), Timing::per_token);
-                break;
-            }
-            comparison.print_row(&format!("{name}, {pause_name}"), |t| t.last_piece);
+
+    fn measure(
+        &self,
+        machine: &Machine,
+        server: &LmcppServer,
+        address: SocketAddr,
+    ) -> anyhow::Result<()> {
+        let used = Machine::used_gpus(server)?;
+        ensure!(
+            machine.gpu_count() == 0 || !used.is_empty(),
+            "no model weights on {}",
+            machine.backend()
+        );
+        let mut raw_http = RawHttp {
+            server: address,
+            connection: None,
+        };
+        let transports: &mut [&mut dyn Transport; 5] = &mut [
+            &mut server.client.as_ref(),
+            &mut raw_http,
+            &mut Ureq::new(address, 1),
+            &mut Ureq::new(address, 0),
+            &mut server.client.as_ref(),
+        ];
+
+        println!("\n{}, {}", machine.description, machine.backend());
+        for gpu in used {
+            println!("{}", machine.describe(gpu)?);
         }
+        println!(
+            "{}, {} bytes, lmcpp {}, llama.cpp {}\n",
+            server.model_name,
+            self.model.metadata()?.len(),
+            env!("CARGO_PKG_VERSION"),
+            server.props()?.build_info.unwrap_or_default(),
+        );
+        println!(
+            "µs as median / 95th percentile / median difference to lmcpp in the same round:\n"
+        );
+        println!("{}", Comparison::COLUMNS);
+        let mut failed = false;
+        for request in &Request::all() {
+            let name = request.name;
+            for (pause, pause_name) in [(0, "no pause"), (10, "10 ms pause")] {
+                let comparison = Comparison::run(transports, request, Duration::from_millis(pause));
+                failed |= comparison.0.iter().flatten().any(Option::is_none);
+                if request.is_streamed() {
+                    comparison
+                        .print_row(&format!("{name}, until the first piece"), |t| t.first_piece);
+                    comparison.print_row(&format!("{name}, per token"), Timing::per_token);
+                    break;
+                }
+                comparison.print_row(&format!("{name}, {pause_name}"), |t| t.last_piece);
+            }
+        }
+        ensure!(!failed, "one or more measured transport calls failed");
+        Ok(())
     }
-    ensure!(!failed, "one or more measured transport calls failed");
-    Ok(())
 }

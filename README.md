@@ -58,9 +58,13 @@ fn main() -> LmcppResult<()> {
     )?;
 
     println!("Completion response: {:#?}", res.content);
-    Ok(())
+    server.stop()?;
+    lmcpp::shutdown()
 }
 ```
+
+Stop each server before calling `lmcpp::shutdown()` once at application exit.
+Dropping a server terminates its child and leaves registration cleanup to a later launch.
 
 ```sh
 cargo run --bin lmcpp-server-cli -- -m /path/to/local/model.gguf
