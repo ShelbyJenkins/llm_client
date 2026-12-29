@@ -293,9 +293,10 @@ impl UdsClient {
     /// `host` is the path of the socket, by default a new one in the temp directory.
     pub fn new(executable_name: &str, host: Option<&str>, timeout: RequestTimeout) -> Result<Self> {
         debug_assert!(!executable_name.is_empty());
-        if timeout.0.is_zero() {
+        if timeout.0.is_zero() || Instant::now().checked_add(timeout.0).is_none() {
             return Err(ClientError::Setup {
-                reason: "the request timeout must be longer than zero".into(),
+                reason: "the request timeout must be positive and within the system clock range"
+                    .into(),
             });
         }
         let base_url = Self::endpoint(executable_name, host)?;
@@ -731,7 +732,6 @@ impl ServerClient for UdsClient {
                 });
             }
         } else if SocketId::at(&self.base_url)?.is_some() {
-            *state = SocketState::Released;
             return Err(ClientError::Setup {
                 reason: format!(
                     "left socket {:?} in place because its ownership was never established",

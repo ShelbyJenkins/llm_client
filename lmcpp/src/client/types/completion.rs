@@ -4,10 +4,12 @@ use bon::Builder;
 use serde::{Deserialize, Serialize};
 
 use super::generation_settings::*;
+use crate::error::{LmcppError, LmcppResult};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 #[builder(on(String, into))]
 #[builder(derive(Debug, Clone), state_mod(vis = "pub"))]
+#[non_exhaustive]
 pub struct CompletionRequest {
     /// The input prompt for text generation. This can be a string of text, a sequence of token IDs or text with media.
     ///
@@ -17,31 +19,18 @@ pub struct CompletionRequest {
     #[builder(into)]
     pub prompt: Option<Prompt>,
 
-    /// A BNF-style grammar to constrain the generated text. Provide the grammar rules as a single string.
-    ///
-    /// When set, the model will only produce outputs that conform to this grammar (using grammar-based sampling). See the [GBNF format library](https://github.com/richardanaya/gbnf) for the grammar syntax and examples.
-    /// Default: no grammar (unconstrained generation, except by other sampling parameters).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub grammar: Option<String>,
-
-    /// A JSON Schema to constrain the generated text, using grammar-based sampling.
-    ///
-    /// Provide a JSON object that defines a schema (following the JSON Schema standard, e.g. Draft 2020-12). The output will be constrained to be a JSON structure that validates against this schema. For example:
-    /// ```json
-    /// { "items": { "type": "string" }, "minItems": 10, "maxItems": 100 }
-    /// ```
-    /// would constrain the output to a JSON array of strings with length between 10 and 100. An empty schema `{}` will allow any JSON object.
-    /// *Note:* External `$ref`s are not supported.
-    /// Default: None (no JSON schema constraint).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub json_schema: Option<serde_json::Value>,
+    /// Choose one output constraint with `grammar` or `json_schema` on the builder.
+    #[serde(flatten, deserialize_with = "CompletionConstraint::read")]
+    pub constraint: Option<CompletionConstraint>,
 
     /// The maximum number of tokens to generate in this completion.
     ///
     /// **Note:** If set to `0`, the prompt is evaluated into the cache and one token is still generated.
-    /// Default: the server's `n_predict`, which is `-1` (no limit) unless set.
+    /// Omit to inherit the server setting. [`PredictionLimit::Unlimited`] sends -1,
+    /// which still honors a server-wide limit on b13805.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub n_predict: Option<u64>,
+    #[builder(into)]
+    pub n_predict: Option<PredictionLimit>,
 
     /// Specify the minimum indent (number of leading whitespace characters) for each new line in the generated text.
     ///
@@ -176,7 +165,117 @@ pub struct CompletionRequest {
     pub reasoning_limit: Option<ReasoningLimit>,
 }
 
+use completion_request_builder::{IsUnset, SetConstraint, State};
+
+impl<S: State> CompletionRequestBuilder<S> {
+    /// Constrain the output with a GBNF grammar.
+    pub fn grammar(self, grammar: impl Into<String>) -> CompletionRequestBuilder<SetConstraint<S>>
+    where
+        S::Constraint: IsUnset,
+    {
+        self.constraint(CompletionConstraint::Grammar(grammar.into()))
+    }
+
+    /// Constrain the output with a JSON schema.
+    pub fn json_schema(
+        self,
+        schema: serde_json::Value,
+    ) -> CompletionRequestBuilder<SetConstraint<S>>
+    where
+        S::Constraint: IsUnset,
+    {
+        self.constraint(CompletionConstraint::JsonSchema(schema))
+    }
+}
+
 impl CompletionRequest {
+    /// Validate caller-controlled numbers before the server narrows them to signed integers.
+    pub fn validate(&self) -> LmcppResult<()> {
+        if let Some(limit) = self.n_predict {
+            limit.wire_value()?;
+        }
+        if matches!(
+            self.constraint,
+            Some(CompletionConstraint::JsonSchema(serde_json::Value::Null))
+        ) {
+            return Err(LmcppError::InvalidConfig {
+                field: "json_schema",
+                reason: "a JSON schema cannot be null".into(),
+            });
+        }
+        let sampling = &self.sampling;
+        for token in sampling
+            .logit_bias
+            .iter()
+            .flatten()
+            .filter_map(|pair| pair.first())
+        {
+            if token.is_number() && token.as_u64().is_none_or(|id| id > i32::MAX as u64) {
+                return Err(LmcppError::InvalidConfig {
+                    field: "logit_bias",
+                    reason: format!("each numeric token ID must be in 0..={}", i32::MAX),
+                });
+            }
+        }
+        for (field, value) in [
+            ("n_indent", self.n_indent.map(u64::from)),
+            ("n_discard", self.n_discard),
+            ("n_cache_reuse", self.n_cache_reuse),
+            (
+                "reasoning_budget_tokens",
+                self.reasoning_limit
+                    .as_ref()
+                    .map(|limit| u64::from(limit.tokens)),
+            ),
+            ("dry_allowed_length", sampling.dry_allowed_length),
+            ("n_probs", sampling.n_probs.map(u64::from)),
+            ("min_keep", sampling.min_keep.map(u64::from)),
+        ] {
+            if value.is_some_and(|n| n > i32::MAX as u64) {
+                return Err(LmcppError::InvalidConfig {
+                    field,
+                    reason: format!("must not exceed {}", i32::MAX),
+                });
+            }
+        }
+        for (field, value, min, max) in [
+            ("n_keep", self.n_keep, -1, i64::from(i32::MAX)),
+            (
+                "id_slot",
+                self.id_slot.map(i64::from),
+                -1,
+                i64::from(i32::MAX),
+            ),
+            (
+                "repeat_last_n",
+                sampling.repeat_last_n,
+                0,
+                i64::from(i32::MAX),
+            ),
+            (
+                "dry_penalty_last_n",
+                sampling.dry_penalty_last_n,
+                0,
+                i64::from(i32::MAX),
+            ),
+            ("seed", sampling.seed, -1, i64::from(u32::MAX)),
+        ] {
+            if value.is_some_and(|n| !(min..=max).contains(&n)) {
+                return Err(LmcppError::InvalidConfig {
+                    field,
+                    reason: format!("must be in {min}..={max}"),
+                });
+            }
+        }
+        if self.t_max_predict_ms.is_some_and(|n| n > i64::MAX as u64) {
+            return Err(LmcppError::InvalidConfig {
+                field: "t_max_predict_ms",
+                reason: format!("must not exceed {}", i64::MAX),
+            });
+        }
+        Ok(())
+    }
+
     /// The server returns `a/b` under that whole name, which has no place in
     /// [`CompletionResponse`], so this asks for all of `a`.
     fn write_response_fields<S: serde::Serializer>(
@@ -188,6 +287,90 @@ impl CompletionRequest {
                 .split_once('/')
                 .map_or(field.as_str(), |(group, _)| group)
         }))
+    }
+}
+
+/// The server accepts only one of these wire fields at a time.
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "snake_case")]
+pub enum CompletionConstraint {
+    Grammar(String),
+    JsonSchema(serde_json::Value),
+}
+
+impl CompletionConstraint {
+    fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields {
+            #[serde(default, deserialize_with = "CompletionConstraint::present")]
+            grammar: Option<String>,
+            #[serde(default, deserialize_with = "CompletionConstraint::present")]
+            json_schema: Option<serde_json::Value>,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        match (fields.grammar, fields.json_schema) {
+            (Some(_), Some(_)) => Err(serde::de::Error::custom(
+                "choose either grammar or json_schema",
+            )),
+            (Some(grammar), None) => Ok(Some(Self::Grammar(grammar))),
+            (None, Some(schema)) => Ok(Some(Self::JsonSchema(schema))),
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+        deserializer: D,
+    ) -> Result<Option<T>, D::Error> {
+        match Option::<T>::deserialize(deserializer)? {
+            None => Err(serde::de::Error::custom("omit null grammar or json_schema")),
+            value => Ok(value),
+        }
+    }
+}
+
+/// Explicit generation limit for one completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PredictionLimit {
+    /// Send -1. b13805 inherits the server's `n_predict` in this case.
+    /// Generation is unlimited only if the server has no limit.
+    Unlimited,
+    /// Includes zero and must fit the server's signed 32-bit count.
+    Tokens(u32),
+}
+
+impl PredictionLimit {
+    fn wire_value(self) -> LmcppResult<i32> {
+        match self {
+            Self::Unlimited => Ok(-1),
+            Self::Tokens(n) => i32::try_from(n).map_err(|_| LmcppError::InvalidConfig {
+                field: "n_predict",
+                reason: format!("must not exceed {}", i32::MAX),
+            }),
+        }
+    }
+}
+
+impl From<u32> for PredictionLimit {
+    fn from(tokens: u32) -> Self {
+        Self::Tokens(tokens)
+    }
+}
+
+impl Serialize for PredictionLimit {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_i32(self.wire_value().map_err(serde::ser::Error::custom)?)
+    }
+}
+
+impl<'de> Deserialize<'de> for PredictionLimit {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match i32::deserialize(deserializer)? {
+            -1 => Ok(Self::Unlimited),
+            n if n >= 0 => Ok(Self::Tokens(n as u32)),
+            _ => Err(serde::de::Error::custom(
+                "n_predict must be -1 or nonnegative",
+            )),
+        }
     }
 }
 
@@ -227,6 +410,7 @@ impl ReasoningLimit {
 }
 
 #[derive(Debug, Deserialize, Clone, Serialize)]
+#[non_exhaustive]
 pub struct CompletionResponse {
     /// Completion result as a single string (excluding any stopping word).
     /// In streaming mode, this may contain only the **next** token instead of the full completion.
@@ -397,6 +581,7 @@ pub struct TopTokenProbability {
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct Timings {
     /// Prompt tokens reused from the cache, before processing this request.
     #[serde(skip_serializing_if = "Option::is_none")]

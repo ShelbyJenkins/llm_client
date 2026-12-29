@@ -59,7 +59,7 @@ impl LmcppServer {
         Request::call(
             self,
             endpoint,
-            || Ok(self.client.post(path, body)?),
+            || Ok(self.client().post(path, body)?),
             Request::json,
         )
     }
@@ -69,13 +69,13 @@ impl LmcppServer {
         struct Reply {
             input_tokens: usize,
         }
-        let reply: Reply = self.client.post(path, body)?;
+        let reply: Reply = self.client().post(path, body)?;
         Ok(reply.input_tokens)
     }
 
     /// GET `/v1/models` – returns model metadata list
     pub fn open_ai_v1_models(&self) -> LmcppResult<Value> {
-        Ok(self.client.get("/v1/models")?)
+        Ok(self.client().get("/v1/models")?)
     }
 
     /// POST `/v1/completions` – classic completion endpoint
@@ -136,7 +136,7 @@ impl LmcppServer {
     pub fn open_ai_v1_audio_speech(&self, body: &Value) -> LmcppResult<Vec<u8>> {
         Request::timed(self, Endpoint::Speech, || {
             let sound = self
-                .client
+                .client()
                 .post_raw("/v1/audio/speech", body.to_string().as_bytes())?;
             // The client reads an empty reply as `null`. Here the model just said nothing.
             Ok(if sound == b"null" { vec![] } else { sound })

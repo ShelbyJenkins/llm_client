@@ -8,9 +8,9 @@ use std::path::Path;
 use lmcpp::*;
 
 /// Supported installation modes for the available hardware.
-pub fn runtime_variants() -> Vec<(ComputeBackendConfig, LmcppBuildInstallMode)> {
+pub fn runtime_variants() -> Vec<(ComputeBackendConfig, InstallMode)> {
     use ComputeBackendConfig::*;
-    use LmcppBuildInstallMode::*;
+    use InstallMode::*;
 
     let mut cases = Vec::new();
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -79,15 +79,15 @@ pub fn make_server(root: &Path) -> LmcppResult<LmcppServer> {
     let backend = ComputeBackendConfig::Default;
     let server = LmcppServerLauncher::builder()
         .toolchain(
-            LmcppToolChain::builder()
+            LmcppToolchain::builder()
                 .override_root(root)?
                 .compute_backend(backend)
-                .build_install_mode(LmcppBuildInstallMode::Build)
+                .build_install_mode(InstallMode::Build)
                 .build()?,
         )
         .server_args(server_args()?)
         .build()
         .load()?;
-    assert!(server.memory.is_some(), "no report about the memory");
+    assert!(server.memory().is_some(), "no report about the memory");
     Ok(server)
 }

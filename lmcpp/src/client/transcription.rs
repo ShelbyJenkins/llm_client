@@ -22,8 +22,8 @@ impl LmcppServer {
             Endpoint::Transcription,
             || {
                 Ok(self
-                    .client
-                    .post_form("/v1/audio/transcriptions", &request.form(false))?)
+                    .client()
+                    .post_form("/v1/audio/transcriptions", &request.form(false)?)?)
             },
             Request::json,
         )
@@ -40,8 +40,8 @@ impl LmcppServer {
             1,
             || {
                 let lines = self
-                    .client
-                    .post_form_lines("/v1/audio/transcriptions", &request.form(true))?;
+                    .client()
+                    .post_form_lines("/v1/audio/transcriptions", &request.form(true)?)?;
                 Ok(ResponseStream::new(lines))
             },
             Request::json,
@@ -76,7 +76,13 @@ pub struct TranscriptionRequest {
 }
 
 impl TranscriptionRequest {
-    fn form(&self, stream: bool) -> Form {
+    fn form(&self, stream: bool) -> LmcppResult<Form> {
+        if self.max_tokens.is_some_and(|n| n.get() > i32::MAX as u32) {
+            return Err(LmcppError::InvalidConfig {
+                field: "max_tokens",
+                reason: format!("must not exceed {}", i32::MAX),
+            });
+        }
         let max_tokens = self.max_tokens.map(|n| n.to_string());
         let temperature = self.temperature.map(|t| t.0.to_string());
         let fields: Vec<_> = [
@@ -89,7 +95,7 @@ impl TranscriptionRequest {
         .into_iter()
         .filter_map(|(name, value)| Some((name, value?)))
         .collect();
-        Form::new(&fields, ("file", &self.file))
+        Ok(Form::new(&fields, ("file", &self.file)))
     }
 }
 

@@ -58,7 +58,7 @@
 //! * `2` — argument parsing error (from **clap**)  
 //!
 
-use lmcpp::*;
+use lmcpp::{server::toolchain::RecipeSpec, *};
 
 #[derive(Debug, clap::Parser)]
 #[command(name = "lmcpp-toolchain-cli", version)]

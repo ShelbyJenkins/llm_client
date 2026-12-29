@@ -288,7 +288,7 @@ impl<'a> TryFrom<&'a Path> for ValidFile {
 
 #[expect(
     clippy::try_from_instead_of_from_str,
-    reason = "The model builder accepts strings and paths via TryInto<ValidFile>"
+    reason = "Validation accesses the filesystem"
 )]
 impl TryFrom<&str> for ValidFile {
     type Error = LmcppError;
@@ -327,6 +327,12 @@ impl TryFrom<PathBuf> for AbsolutePath {
     type Error = LmcppError;
     fn try_from(value: PathBuf) -> LmcppResult<Self> {
         Self::new(value)
+    }
+}
+
+impl AsRef<Path> for AbsolutePath {
+    fn as_ref(&self) -> &Path {
+        &self.0
     }
 }
 

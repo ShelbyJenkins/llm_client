@@ -1,21 +1,30 @@
+use std::path::Path;
+
 use cmdstruct::Arg;
 use serde::{Deserialize, Serialize};
 
 use crate::{error::LmcppResult, server::types::file::ValidFile};
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 #[repr(transparent)]
-pub struct LocalModelPath(pub ValidFile);
+pub struct LocalModelPath(ValidFile);
 
 impl LocalModelPath {
-    pub fn new(path: impl Into<std::path::PathBuf>) -> LmcppResult<Self> {
-        Ok(Self(ValidFile::new(path.into())?))
+    pub fn new(path: impl AsRef<Path>) -> LmcppResult<Self> {
+        ValidFile::new(path).map(Self)
+    }
+}
+
+impl AsRef<Path> for LocalModelPath {
+    fn as_ref(&self) -> &Path {
+        self.0.as_ref()
     }
 }
 
 impl Arg for LocalModelPath {
     fn append_arg(&self, cmd: &mut std::process::Command) {
-        cmd.arg(&*self.0);
+        cmd.arg(self.as_ref());
     }
 }
 

@@ -15,7 +15,15 @@ impl LmcppServer {
     /// and `reranking` in [`ServerArgs`](crate::ServerArgs).
     pub fn rerank<A: RerankRequestProvider>(&self, request: A) -> LmcppResult<RerankResponse> {
         Request::timed(self, Endpoint::Rerank, || {
-            request.with_request(|req| Ok(self.client.post("/rerank", req)?))
+            request.with_request(|req| {
+                if req.top_n.is_some_and(|n| n.get() > i32::MAX as u32) {
+                    return Err(LmcppError::InvalidConfig {
+                        field: "top_n",
+                        reason: format!("must not exceed {}", i32::MAX),
+                    });
+                }
+                Ok(self.client().post("/rerank", req)?)
+            })
         })
     }
 }

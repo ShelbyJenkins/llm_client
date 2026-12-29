@@ -15,7 +15,7 @@ impl LmcppServer {
         Request::call(
             self,
             Endpoint::Messages,
-            || Ok(self.client.post("/v1/messages", body)?),
+            || Ok(self.client().post("/v1/messages", body)?),
             Request::json,
         )
     }
@@ -32,7 +32,7 @@ impl LmcppServer {
         struct Reply {
             input_tokens: usize,
         }
-        let reply: Reply = self.client.post("/v1/messages/count_tokens", body)?;
+        let reply: Reply = self.client().post("/v1/messages/count_tokens", body)?;
         Ok(reply.input_tokens)
     }
 }

@@ -15,7 +15,7 @@ impl LmcppServer {
         request: A,
     ) -> LmcppResult<DetokenizeResponse> {
         Request::timed(self, Endpoint::Detokenize, || {
-            request.with_request(|req| Ok(self.client.post("/detokenize", req)?))
+            request.with_request(|req| Ok(self.client().post("/detokenize", req)?))
         })
     }
 }
@@ -27,7 +27,9 @@ pub struct DetokenizeRequest {
     /// The sequence of token IDs to convert back into text (required).
     ///
     /// These should be valid token IDs as produced by the model’s tokenizer. They will be concatenated and decoded into a string.
-    #[builder(into)]
+    #[builder(with = |tokens: impl IntoIterator<Item = impl TryInto<i32>>| -> LmcppResult<_> {
+        TokenIds::new(tokens)
+    })]
     pub tokens: TokenIds,
 }
 
@@ -147,7 +149,7 @@ mod tests {
             .server_args(ServerArgs::builder().default_model()?.build())
             .load()?;
 
-        let detok = client.detokenize(DetokenizeRequest::builder().tokens(vec![0u64, 1, 2, 3]))?;
+        let detok = client.detokenize(DetokenizeRequest::builder().tokens(vec![0u64, 1, 2, 3])?)?;
         println!("Detokenize response: {:?}", detok);
         Ok(())
     }
@@ -162,44 +164,44 @@ mod tests {
 
         // ─────────────────────────  Owned - Immutable ──────────────────
         let req_owned = DetokenizeRequest::builder()
-            .tokens(vec![0u64, 1, 2])
+            .tokens(vec![0u64, 1, 2])?
             .build();
         let _ = client.detokenize(req_owned);
 
         // ─────────────────────────  Owned - Mutable ───────────────────
         let mut req_owned = DetokenizeRequest::builder()
-            .tokens(vec![0u64, 1, 2])
+            .tokens(vec![0u64, 1, 2])?
             .build();
         let _ = client.detokenize(req_owned);
 
         // ─────────────────────────  Ref - Immutable ───────────────────
         let req_owned = DetokenizeRequest::builder()
-            .tokens(vec![0u64, 1, 2])
+            .tokens(vec![0u64, 1, 2])?
             .build();
         let _ = client.detokenize(&req_owned);
 
         // ─────────────────────────  Ref - Mutable ─────────────────────
         let mut req_owned = DetokenizeRequest::builder()
-            .tokens(vec![0u64, 1, 2])
+            .tokens(vec![0u64, 1, 2])?
             .build();
         let _ = client.detokenize(&mut req_owned);
 
         // ───────────────────  DetokenizeRequestBuilder ────────────────
 
         // ─────────────────────────  Owned - Immutable ─────────────────
-        let req_owned = DetokenizeRequest::builder().tokens(vec![0u64, 1, 2]);
+        let req_owned = DetokenizeRequest::builder().tokens(vec![0u64, 1, 2])?;
         let _ = client.detokenize(req_owned);
 
         // ─────────────────────────  Owned - Mutable ───────────────────
-        let mut req_owned = DetokenizeRequest::builder().tokens(vec![0u64, 1, 2]);
+        let mut req_owned = DetokenizeRequest::builder().tokens(vec![0u64, 1, 2])?;
         let _ = client.detokenize(req_owned);
 
         // ─────────────────────────  Ref - Immutable ───────────────────
-        let req_owned = DetokenizeRequest::builder().tokens(vec![0u64, 1, 2]);
+        let req_owned = DetokenizeRequest::builder().tokens(vec![0u64, 1, 2])?;
         let _ = client.detokenize(&req_owned);
 
         // ─────────────────────────  Ref - Mutable ─────────────────────
-        let mut req_owned = DetokenizeRequest::builder().tokens(vec![0u64, 1, 2]);
+        let mut req_owned = DetokenizeRequest::builder().tokens(vec![0u64, 1, 2])?;
         let _ = client.detokenize(&mut req_owned);
 
         Ok(())

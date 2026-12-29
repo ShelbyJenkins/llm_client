@@ -16,7 +16,7 @@ impl LmcppServer {
         request: A,
     ) -> LmcppResult<TokenizeResponse> {
         Request::timed(self, Endpoint::Tokenize, || {
-            request.with_request(|req| Ok(self.client.post("/tokenize", req)?))
+            request.with_request(|req| Ok(self.client().post("/tokenize", req)?))
         })
     }
 }

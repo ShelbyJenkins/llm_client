@@ -2,6 +2,8 @@ use bon::Builder;
 use cmdstruct::Arg;
 use serde::{Deserialize, Serialize};
 
+use crate::error::{LmcppError, LmcppResult};
+
 /// Represents the prompt for a completion request, which can be provided as text, as tokens
 /// or as text with images, audio or video.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,12 +32,9 @@ impl From<&str> for Prompt {
     }
 }
 
-impl<T> From<T> for Prompt
-where
-    T: Into<TokenIds>,
-{
-    fn from(t: T) -> Self {
-        Prompt::Tokens(t.into())
+impl From<TokenIds> for Prompt {
+    fn from(tokens: TokenIds) -> Self {
+        Prompt::Tokens(tokens)
     }
 }
 
@@ -48,39 +47,53 @@ pub struct MediaPrompt {
     pub multimodal_data: Vec<String>,
 }
 
-/// Wrapper around a vector of token-IDs.
-///
-/// This transparent new-type lets callers pass `Vec<u32>`, `Vec<u64>` or
-/// `Vec<usize>`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Nonnegative IDs that fit llama.cpp's signed 32-bit token type.
+/// The model determines which IDs are in its vocabulary.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct TokenIds(pub Vec<u64>);
+pub struct TokenIds(Vec<i32>);
 
-impl From<Vec<u32>> for TokenIds {
-    #[inline]
-    fn from(v: Vec<u32>) -> Self {
-        TokenIds(v.into_iter().map(|n| n as u64).collect())
+impl TokenIds {
+    pub fn new(tokens: impl IntoIterator<Item = impl TryInto<i32>>) -> LmcppResult<Self> {
+        tokens
+            .into_iter()
+            .map(|id| {
+                id.try_into()
+                    .ok()
+                    .filter(|id| *id >= 0)
+                    .ok_or_else(|| LmcppError::InvalidConfig {
+                        field: "tokens",
+                        reason: format!("each token ID must be in 0..={}", i32::MAX),
+                    })
+            })
+            .collect::<LmcppResult<Vec<_>>>()
+            .map(Self)
+    }
+
+    pub fn as_slice(&self) -> &[i32] {
+        &self.0
     }
 }
 
-impl From<Vec<u64>> for TokenIds {
-    #[inline]
-    fn from(v: Vec<u64>) -> Self {
-        TokenIds(v)
+impl IntoIterator for TokenIds {
+    type Item = i32;
+    type IntoIter = std::vec::IntoIter<i32>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
     }
 }
 
-impl From<Vec<usize>> for TokenIds {
-    #[inline]
-    fn from(v: Vec<usize>) -> Self {
-        TokenIds(v.into_iter().map(|n| n as u64).collect())
+impl<'de> Deserialize<'de> for TokenIds {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(Vec::<i32>::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }
 
 /// Specifies a LoRA (Low-Rank Adaptation) adapter to apply.
 #[derive(Clone, Serialize, Debug, Deserialize)]
 pub struct LoraAdapter {
-    pub id: i64,
+    pub id: i32,
     pub scale: f32,
 }
 

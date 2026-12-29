@@ -62,7 +62,7 @@ impl Machine {
     }
 
     pub fn detect(args: &BackendArgs) -> anyhow::Result<Self> {
-        let builder = LmcppToolChain::builder().compute_backend(args.backend);
+        let builder = LmcppToolchain::builder().compute_backend(args.backend);
         #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
         let builder = builder.maybe_cuda_version(args.cuda_version);
         let server = builder.build()?.prepare()?;
@@ -105,7 +105,7 @@ impl Machine {
         }
         // A CPU-only run still identifies the same machine as a default run.
         let inventory = if self.server.outcome().compute_backend == ComputeBackend::Cpu {
-            LmcppToolChain::default()
+            LmcppToolchain::default()
                 .prepare()
                 .inspect_err(|e| eprintln!("Could not identify GPUs for the machine column: {e}"))
                 .ok()
@@ -170,7 +170,7 @@ impl Machine {
     }
 
     pub fn used_gpus(server: &LmcppServer) -> anyhow::Result<Vec<&str>> {
-        let memory = server.memory.as_ref().context("no report on the memory")?;
+        let memory = server.memory().context("no report on the memory")?;
         Ok(memory
             .devices
             .iter()

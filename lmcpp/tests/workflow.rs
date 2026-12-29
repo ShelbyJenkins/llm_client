@@ -12,7 +12,7 @@
 //! For every `(backend, mode)` pair we launch a server and validate it by invoking
 //! the completion, tokenize and detokenize endpoints through `common::endpoints`.
 
-use lmcpp::*;
+use lmcpp::{server::process::pid_alive, *};
 use serial_test::serial;
 
 mod common;
@@ -28,7 +28,7 @@ fn workflow_variants_windows() -> LmcppResult<()> {
             /* ── Build or install tool-chain ─────────────────────────── */
             let tmp_root = root.join(case_idx.to_string());
 
-            let toolchain = LmcppToolChain::builder()
+            let toolchain = LmcppToolchain::builder()
                 .compute_backend(backend)
                 .build_install_mode(mode)
                 .override_root(tmp_root)
@@ -38,8 +38,8 @@ fn workflow_variants_windows() -> LmcppResult<()> {
 
             let outcome = toolchain.run().expect("tool-chain workflow failed");
             let expected_status = match mode {
-                LmcppBuildInstallMode::Download => LmcppBuildInstallStatus::Installed,
-                LmcppBuildInstallMode::Build => LmcppBuildInstallStatus::Built,
+                InstallMode::Download => InstallStatus::Installed,
+                InstallMode::Build => InstallStatus::Built,
             };
             assert_eq!(
                 outcome.status, expected_status,
@@ -62,7 +62,7 @@ fn workflow_variants_windows() -> LmcppResult<()> {
             ))]
             if backend == ComputeBackendConfig::Vulkan {
                 assert!(
-                    server.memory.is_some(),
+                    server.memory().is_some(),
                     "missing Vulkan model memory report"
                 );
             }

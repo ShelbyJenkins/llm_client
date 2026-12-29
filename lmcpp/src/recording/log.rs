@@ -18,7 +18,16 @@ use holobase::{
     record_table,
 };
 
-use super::{AnswerMetrics, Endpoint, RequestMetrics, RequestOutcome, RequestSchema};
+use super::RequestMetrics;
+
+/// A busy log can be retried. A writer error is final.
+#[derive(Debug, thiserror::Error)]
+pub enum TryCloseErr {
+    #[error("request log still in use")]
+    InUse(RequestLog),
+    #[error(transparent)]
+    Write(#[from] io::Error),
+}
 
 /// A bounded queue and one background writer shared by all clones.
 ///
@@ -142,7 +151,17 @@ impl RequestLog {
         Ok(count)
     }
 
+    /// Close the last handle, or recover it in [`TryCloseErr::InUse`] while clones remain.
+    pub fn try_close(mut self) -> Result<(), TryCloseErr> {
+        let Some(writer) = Arc::get_mut(&mut self.writer) else {
+            return Err(TryCloseErr::InUse(self));
+        };
+        writer.finish()?;
+        Ok(())
+    }
+
     /// Consume this handle. Returns [`io::ErrorKind::WouldBlock`] if clones remain.
+    /// Use [`Self::try_close`] to keep the handle for a retry.
     /// The final owner drains the queue and reports storage errors and sample loss.
     pub fn close(self) -> io::Result<()> {
         Arc::into_inner(self.writer)
@@ -209,6 +228,82 @@ enum Event {
     Stop,
 }
 
+// The storage order belongs to Requests<1>. Match by name at the API boundary
+// so a public enum edit cannot silently reinterpret existing rows.
+macro_rules! stored_enum {
+    ($name:ident { $($variant:ident),+ $(,)? }) => {
+        #[holobase]
+        #[derive(PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+
+        impl From<super::$name> for $name {
+            fn from(value: super::$name) -> Self {
+                match value { $(super::$name::$variant => Self::$variant),+ }
+            }
+        }
+
+        impl From<$name> for super::$name {
+            fn from(value: $name) -> Self {
+                match value { $($name::$variant => Self::$variant),+ }
+            }
+        }
+    };
+}
+
+stored_enum!(RequestSchema { V1 });
+stored_enum!(Endpoint {
+    Completion,
+    Infill,
+    Embedding,
+    Embeddings,
+    Rerank,
+    OpenAiCompletion,
+    Chat,
+    Responses,
+    OpenAiEmbeddings,
+    Messages,
+    Speech,
+    Transcription,
+    SystemOne,
+    Tokenize,
+    Detokenize,
+});
+stored_enum!(RequestOutcome {
+    Completed,
+    Failed,
+    TimedOut,
+    Abandoned,
+    Incomplete
+});
+
+#[holobase]
+#[derive(Default)]
+pub struct AnswerMetrics {
+    pub index: Option<u64>,
+    pub prompt_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub processed_tokens: Option<u64>,
+    pub generated_tokens: Option<u64>,
+    pub prompt_us: Option<u64>,
+    pub generation_us: Option<u64>,
+    pub truncated: Option<bool>,
+}
+
+impl From<AnswerMetrics> for super::AnswerMetrics {
+    fn from(answer: AnswerMetrics) -> Self {
+        Self {
+            index: answer.index,
+            prompt_tokens: answer.prompt_tokens,
+            cached_tokens: answer.cached_tokens,
+            processed_tokens: answer.processed_tokens,
+            generated_tokens: answer.generated_tokens,
+            prompt_us: answer.prompt_us,
+            generation_us: answer.generation_us,
+            truncated: answer.truncated,
+        }
+    }
+}
+
 // Keep the original Requests<1> layout readable. Join session metadata on export.
 #[holobase]
 pub struct Sample {
@@ -240,7 +335,7 @@ impl Sample {
             None => (None, None, None),
         };
         RequestMetrics {
-            schema: self.schema,
+            schema: self.schema.into(),
             request_id: self.request_id,
             session_id: self.session_id,
             lmcpp_version: self.lmcpp_version,
@@ -249,13 +344,13 @@ impl Sample {
             model_label: self.model_label,
             model_bytes: self.model_bytes,
             context_tokens: self.context_tokens,
-            endpoint: self.endpoint,
+            endpoint: self.endpoint.into(),
             streaming: self.streaming,
             started_unix_ms: self.started_unix_ms,
             elapsed_us: self.elapsed_us,
             first_text_us: self.first_text_us,
-            outcome: self.outcome,
-            answers: self.answers,
+            outcome: self.outcome.into(),
+            answers: self.answers.into_iter().map(Into::into).collect(),
             model_id,
             hardware_label,
             log_id,

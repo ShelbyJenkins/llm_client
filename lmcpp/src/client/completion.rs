@@ -7,9 +7,9 @@ use crate::{
     client::types::completion::{
         CompletionRequest, CompletionRequestBuilder, CompletionResponse, completion_request_builder,
     },
-    error::LmcppResult,
+    error::{LmcppError, LmcppResult},
     recording::{Endpoint, Request},
-    server::ipc::{ResponseStream, ServerClientExt},
+    server::ipc::{ClientError, ResponseStream, ServerClientExt},
 };
 
 impl LmcppServer {
@@ -20,7 +20,12 @@ impl LmcppServer {
         Request::call(
             self,
             Endpoint::Completion,
-            || request.with_request(|req| Ok(self.client.post("/completion", req)?)),
+            || {
+                request.with_request(|req| {
+                    req.validate()?;
+                    Ok(self.client().post("/completion", req)?)
+                })
+            },
             Request::native,
         )
     }
@@ -35,7 +40,12 @@ impl LmcppServer {
             self,
             Endpoint::Completion,
             1,
-            || request.with_request(|req| Ok(self.client.post_stream("/completion", req)?)),
+            || {
+                request.with_request(|req| {
+                    req.validate()?;
+                    Ok(self.client().post_stream("/completion", req)?)
+                })
+            },
             Request::native,
         )
     }
@@ -57,10 +67,15 @@ impl LmcppServer {
             Endpoint::Completion,
             || {
                 request.with_request(|request| {
-                    let answers: Vec<_> = self
-                        .client
-                        .post("/completion", &CompletionsRequest { request, n_cmpl: n })?;
-                    debug_assert_eq!(answers.len(), n.get() as usize);
+                    let body = CompletionsRequest::new(request, n)?;
+                    let answers: Vec<_> = self.client().post("/completion", &body)?;
+                    if answers.len() != n.get() as usize {
+                        return Err(ClientError::ResponseCount {
+                            expected: n.get() as usize,
+                            received: answers.len(),
+                        }
+                        .into());
+                    }
                     Ok(answers)
                 })
             },
@@ -81,9 +96,8 @@ impl LmcppServer {
             n.get(),
             || {
                 request.with_request(|request| {
-                    Ok(self
-                        .client
-                        .post_stream("/completion", &CompletionsRequest { request, n_cmpl: n })?)
+                    let body = CompletionsRequest::new(request, n)?;
+                    Ok(self.client().post_stream("/completion", &body)?)
                 })
             },
             Request::native,
@@ -187,8 +201,18 @@ where
 struct CompletionsRequest<'a> {
     #[serde(flatten)]
     request: &'a CompletionRequest,
-    /// The server silently cuts numbers of more than 32 bits.
-    n_cmpl: NonZeroU32,
+    n_cmpl: i32,
+}
+
+impl<'a> CompletionsRequest<'a> {
+    fn new(request: &'a CompletionRequest, count: NonZeroU32) -> LmcppResult<Self> {
+        request.validate()?;
+        let n_cmpl = i32::try_from(count.get()).map_err(|_| LmcppError::InvalidConfig {
+            field: "n_cmpl",
+            reason: format!("must not exceed {}", i32::MAX),
+        })?;
+        Ok(Self { request, n_cmpl })
+    }
 }
 
 #[cfg(test)]

@@ -19,8 +19,8 @@ impl LmcppServer {
             Endpoint::Infill,
             || {
                 request.with_request(|req| {
-                    req.require_text_prompt()?;
-                    Ok(self.client.post("/infill", req)?)
+                    req.validate()?;
+                    Ok(self.client().post("/infill", req)?)
                 })
             },
             Request::native,
@@ -39,8 +39,8 @@ impl LmcppServer {
             1,
             || {
                 request.with_request(|req| {
-                    req.require_text_prompt()?;
-                    Ok(self.client.post_stream("/infill", req)?)
+                    req.validate()?;
+                    Ok(self.client().post_stream("/infill", req)?)
                 })
             },
             Request::native,
@@ -98,7 +98,8 @@ pub struct InfillRequest {
 
 impl InfillRequest {
     /// The server means to refuse other prompts, but answers as if there was none.
-    fn require_text_prompt(&self) -> LmcppResult<()> {
+    fn validate(&self) -> LmcppResult<()> {
+        self.completion.validate()?;
         match self.completion.prompt {
             None | Some(Prompt::Text(_)) => Ok(()),
             Some(Prompt::Tokens(_) | Prompt::Media(_)) => Err(LmcppError::InvalidConfig {
@@ -220,7 +221,7 @@ mod tests {
         LmcppServer,
         error::LmcppResult,
         server::{
-            builder::LmcppServerLauncher, toolchain::builder::LmcppToolChain,
+            builder::LmcppServerLauncher, toolchain::builder::LmcppToolchain,
             types::start_args::ServerArgs,
         },
     };
@@ -231,7 +232,7 @@ mod tests {
     fn test_lmcpp_server_infill() -> LmcppResult<()> {
         // We need an infill model to run this test.
         let client = LmcppServerLauncher::builder()
-            .toolchain(LmcppToolChain::builder().download().build()?)
+            .toolchain(LmcppToolchain::builder().download().build()?)
             .server_args(ServerArgs::builder().default_model()?.build())
             .load()?;
 

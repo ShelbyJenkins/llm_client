@@ -9,7 +9,7 @@ use crate::{
 
 impl LmcppServer {
     pub fn props(&self) -> LmcppResult<PropsResponse> {
-        self.client.get("/props").map_err(Into::into)
+        self.client().get("/props").map_err(Into::into)
     }
 }
 

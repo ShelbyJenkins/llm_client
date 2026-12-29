@@ -5,20 +5,20 @@ mod report;
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use holobase::holobase;
-pub use log::RequestLog;
+pub use log::{RequestLog, TryCloseErr};
 pub use report::{ModelStats, RequestReport};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
-    CompletionResponse, LmcppBuildInstallStatus, LmcppError, LmcppResult, LmcppServer,
-    LmcppToolchainOutcome, ResponseStream, ServerArgs,
+    CompletionResponse, InstallStatus, LmcppError, LmcppResult, LmcppServer, LmcppToolchainOutcome,
+    ResponseStream, ServerArgs,
     server::ipc::{ClientError, ServerClientExt},
 };
 
 /// One observed call. Controlled benchmarks have a separate schema.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RequestMetrics {
     pub schema: RequestSchema,
     pub request_id: String,
@@ -52,16 +52,16 @@ pub struct RequestMetrics {
     pub answers: Vec<AnswerMetrics>,
 }
 
-#[holobase]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RequestSchema {
     #[serde(rename = "lmcpp.request.v1")]
     V1,
 }
 
-#[holobase]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Endpoint {
     Completion,
     Infill,
@@ -80,9 +80,9 @@ pub enum Endpoint {
     Detokenize,
 }
 
-#[holobase]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RequestOutcome {
     Completed,
     Failed,
@@ -94,8 +94,8 @@ pub enum RequestOutcome {
 }
 
 /// Server measurements, absent when unavailable.
-#[holobase]
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnswerMetrics {
     /// Choice number, or finish order for streams without choice numbers.
     /// Absent when the server combines usage across multiple choices.
@@ -110,7 +110,7 @@ pub struct AnswerMetrics {
 }
 
 #[derive(Debug)]
-pub struct Recording {
+pub(crate) struct Recording {
     log: RequestLog,
     session_id: String,
     tag: Option<String>,
@@ -120,11 +120,11 @@ pub struct Recording {
 
 impl Recording {
     pub fn new(mut log: RequestLog, toolchain: &LmcppToolchainOutcome, args: &ServerArgs) -> Self {
-        let model_bytes = log.attach_model(args.model.0.as_ref());
+        let model_bytes = log.attach_model(args.model.as_ref());
         Self {
             log,
             session_id: uuid::Uuid::new_v4().to_string(),
-            tag: (toolchain.status != LmcppBuildInstallStatus::CustomBinPath)
+            tag: (toolchain.status != InstallStatus::CustomBinPath)
                 .then(|| toolchain.repo_tag.clone()),
             backend: toolchain.compute_backend.to_string(),
             model_bytes,
@@ -132,7 +132,7 @@ impl Recording {
     }
 }
 
-pub struct Request {
+pub(crate) struct Request {
     log: RequestLog,
     start: Instant,
     sample: log::Sample,
@@ -149,7 +149,7 @@ impl Request {
     ) -> Option<Self> {
         let recorder = server.recording.as_deref()?;
         let sample = log::Sample {
-            schema: RequestSchema::V1,
+            schema: log::RequestSchema::V1,
             request_id: uuid::Uuid::new_v4().to_string(),
             session_id: recorder.session_id.clone(),
             lmcpp_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -157,8 +157,8 @@ impl Request {
             backend: recorder.backend.clone(),
             model_label: recorder.log.model_label.clone(),
             model_bytes: recorder.model_bytes,
-            context_tokens: server.memory.as_ref().map(|m| m.n_ctx as u64),
-            endpoint,
+            context_tokens: server.memory().map(|m| m.n_ctx as u64),
+            endpoint: endpoint.into(),
             streaming,
             started_unix_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -166,7 +166,7 @@ impl Request {
                 .and_then(|d| d.as_millis().try_into().ok()),
             elapsed_us: 0,
             first_text_us: None,
-            outcome: RequestOutcome::Incomplete,
+            outcome: log::RequestOutcome::Incomplete,
             answers: Vec::new(),
         };
         Some(Self {
@@ -191,7 +191,7 @@ impl Request {
         request.sample.elapsed_us = request.elapsed();
         match &reply {
             Ok(response) => {
-                request.sample.outcome = RequestOutcome::Completed;
+                request.sample.outcome = log::RequestOutcome::Completed;
                 observe(&mut request, response);
                 request.log.record(request.sample);
             }
@@ -232,7 +232,7 @@ impl Request {
         path: &str,
         body: &Value,
     ) -> LmcppResult<ResponseStream<Value>> {
-        let send = || Ok(server.client.post_stream(path, body)?);
+        let send = || Ok(server.client().post_stream(path, body)?);
         if server.recording.is_none() {
             return send();
         }
@@ -278,7 +278,7 @@ impl Request {
 
     pub fn finish(mut self, outcome: RequestOutcome) {
         self.sample.elapsed_us = self.elapsed();
-        self.sample.outcome = outcome;
+        self.sample.outcome = outcome.into();
         self.log.record(self.sample);
     }
 
@@ -310,7 +310,7 @@ impl Request {
         let processed_tokens = timing.map(|t| t.prompt_n as u64);
         let cached_tokens = timing.and_then(|t| t.cache_n);
         // A response_fields filter can leave only the counters inside timings.
-        self.sample.answers.push(AnswerMetrics {
+        self.sample.answers.push(log::AnswerMetrics {
             index: Some(index),
             prompt_tokens: response
                 .tokens_evaluated
@@ -387,7 +387,7 @@ impl Request {
                     terminal = true;
                 }
                 // Responses deltas lack a choice index and may interleave.
-                _ if self.sample.endpoint == Endpoint::Responses => return,
+                _ if self.sample.endpoint == log::Endpoint::Responses => return,
                 _ => {}
             }
         }
@@ -417,7 +417,7 @@ impl Request {
         let a = match answers.iter_mut().find(|a| a.index == index) {
             Some(a) => a,
             None => {
-                answers.push(AnswerMetrics {
+                answers.push(log::AnswerMetrics {
                     index,
                     ..Default::default()
                 });

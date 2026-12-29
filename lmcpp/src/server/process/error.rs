@@ -1,4 +1,5 @@
 #[derive(serde::Serialize, Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ProcessError {
     #[error("the server registry is still in use or closing")]
     RegistryInUse,

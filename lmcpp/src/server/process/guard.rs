@@ -15,6 +15,7 @@ use crate::server::{ipc::uds::SocketId, persistence::Registration, types::start_
 
 /// Drop terminates the child. Call [`Self::stop`] for immediate registration cleanup.
 #[derive(Debug)]
+#[must_use = "dropping the guard terminates the child"]
 pub struct ServerProcessGuard {
     pid: NonZeroU32,
     launch_id: NonZeroU128,
@@ -33,7 +34,22 @@ enum ProcessState {
 }
 
 impl ServerProcessGuard {
+    /// Validate the settings and spawn a process. The caller handles readiness and socket cleanup.
     pub fn new(bin_path: &Path, bin_dir: &Path, server_args: &ServerArgs) -> Result<Self> {
+        server_args
+            .prepare()
+            .map_err(|source| ProcessError::CommandFailed {
+                action: "prepare server",
+                source: source.into(),
+            })?;
+        Self::from_prepared(bin_path, bin_dir, server_args)
+    }
+
+    pub(in crate::server) fn from_prepared(
+        bin_path: &Path,
+        bin_dir: &Path,
+        server_args: &ServerArgs,
+    ) -> Result<Self> {
         let host = server_args
             .host
             .as_deref()

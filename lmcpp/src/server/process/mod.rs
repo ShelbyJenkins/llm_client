@@ -5,8 +5,10 @@ pub mod output;
 pub mod pid;
 
 pub use error::ProcessError;
-pub use kill::*;
-pub use pid::*;
+#[cfg(windows)]
+pub use kill::force_kill_pid;
+pub use kill::{kill_all_servers, kill_by_client, kill_pid};
+pub use pid::{get_all_server_pids, get_server_pid_by_cmd_args, pid_alive};
 
 const POLITE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const POLL_INTERVAL_MS: u64 = 100;

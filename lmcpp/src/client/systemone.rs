@@ -14,7 +14,7 @@ impl LmcppServer {
         Request::call(
             self,
             Endpoint::SystemOne,
-            || Ok(self.client.post("/v1/systemone", body)?),
+            || Ok(self.client().post("/v1/systemone", body)?),
             Request::json,
         )
     }

@@ -13,16 +13,14 @@ use crate::{
     server::{
         handle::{LoadBudget, RequestTimeout, RetryDelay},
         ipc::{ServerClient, uds::UdsClient},
-        toolchain::builder::{
-            ComputeBackend, LmcppBuildInstallStatus, LmcppToolChain, PreparedServer,
-        },
+        toolchain::builder::{ComputeBackend, InstallStatus, LmcppToolchain, PreparedServer},
         types::{DeviceKind, ServerArgs, SplitMode},
     },
 };
 
 /// Fluent one‑shot *builder & bootstrapper* that
 ///
-/// 1. **Installs / validates** a `llama‑server` binary through [`LmcppToolChain`].  
+/// 1. **Installs / validates** a `llama‑server` binary through [`LmcppToolchain`].
 /// 2. **Picks the Unix socket**: `host`, or a new one in the temp directory.  
 /// 3. **Spawns** the process and blocks until the model
 ///    reaches the `RunningModel` state.
@@ -33,7 +31,7 @@ use crate::{
 /// * **`RequestTimeout`** – longest wait for the server during a call.
 ///
 /// ### Concurrency & safety
-/// [`LmcppToolChain::run`] uses **cross‑process locks** on the cache
+/// [`LmcppToolchain::run`] uses **cross‑process locks** on the cache
 /// directory, so multiple threads—or even distinct programs—may call
 /// [`load`](Self::load) concurrently without corrupting the build cache.
 ///
@@ -42,11 +40,12 @@ use crate::{
 /// * **Server Types**    – CLI surface forwarded through [`ServerArgs`].  
 /// * **Tool‑chain**      – binary discovery, build, and install logic.  
 #[derive(Debug, Clone, Builder)]
+#[non_exhaustive]
 pub struct LmcppServerLauncher {
     /// Tool‑chain that guarantees a valid `llama‑server` binary
     /// (builds, installs, or re‑uses a cached one).
-    #[builder(default = LmcppToolChain::default())]
-    pub toolchain: LmcppToolChain,
+    #[builder(default = LmcppToolchain::default())]
+    pub toolchain: LmcppToolchain,
 
     /// Strongly‑typed CLI configuration forwarded to the server
     /// process (e.g. `model`, `host`).
@@ -62,8 +61,7 @@ pub struct LmcppServerLauncher {
     #[builder(default, into)]
     pub retry_delay: RetryDelay,
 
-    /// How long a call may go without a sign of life from the server, by default 180
-    /// seconds. A reply that isn't streamed has to be complete within that time.
+    /// Maximum wait for activity during a call, by default 180 seconds.
     #[builder(default, into)]
     pub request_timeout: RequestTimeout,
 
@@ -88,6 +86,12 @@ impl LmcppServerLauncher {
     /// and block until the model is healthy.  
     /// Returns a fully‑initialised [`LmcppServer`] handle.
     pub fn load(&self) -> LmcppResult<LmcppServer> {
+        LmcppServer::validate_timing(
+            self.load_budget,
+            self.retry_delay,
+            Some(self.request_timeout),
+        )?;
+        self.server_args.validate()?;
         let prepared = self.toolchain.prepare()?;
         crate::info!(
             "Toolchain:{}\nResult:{}",
@@ -120,11 +124,12 @@ impl PreparedServer {
         retry_delay: RetryDelay,
         request_timeout: RequestTimeout,
     ) -> LmcppResult<LmcppServer> {
+        LmcppServer::validate_timing(load_budget, retry_delay, Some(request_timeout))?;
         let outcome = self.outcome();
         let backend = outcome.compute_backend;
         let tensor = matches!(server_args.split_mode, Some(SplitMode::Tensor));
         let cpu_only = backend == ComputeBackend::Cpu
-            && (self.explicit || outcome.status != LmcppBuildInstallStatus::CustomBinPath);
+            && (self.explicit || outcome.status != InstallStatus::CustomBinPath);
         let selected = if cpu_only || !self.devices().is_empty() {
             self.select_devices(&mut server_args, tensor)?
         } else {
@@ -150,8 +155,8 @@ impl PreparedServer {
         )?;
 
         let mut weights = server
-            .memory
-            .iter()
+            .memory()
+            .into_iter()
             .flat_map(|m| &m.devices)
             .filter(|d| matches!(d.kind, DeviceKind::Gpu { .. }) && d.model > 0)
             .peekable();

@@ -29,7 +29,13 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use lmcpp::*;
+use lmcpp::{
+    server::{
+        process::{get_all_server_pids, kill_all_servers},
+        toolchain::{LMCPP_SERVER_EXECUTABLE, RecipeSpec},
+    },
+    *,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = "lmcpp-server-cli", version, subcommand_negates_reqs = true)]
@@ -166,7 +172,7 @@ impl Cli {
 
         // A crash or an external stop must also reach explicit cleanup.
         while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_millis(250)) {
-            if let Some(status) = server.guard.exit_status()? {
+            if let Some(status) = server.exit_status()? {
                 if !status.success() {
                     return Err(ProcessError::CommandFailed {
                         action: "run server",

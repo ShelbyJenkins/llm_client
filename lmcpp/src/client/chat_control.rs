@@ -17,7 +17,7 @@ impl LmcppServer {
             #[serde(default)]
             message: String,
         }
-        let reply: Reply = self.client.post(
+        let reply: Reply = self.client().post(
             "/v1/chat/completions/control",
             &json!({ "id": id, "action": "reasoning_end" }),
         )?;

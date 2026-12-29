@@ -45,10 +45,11 @@ use crate::{
 #[derive(Serialize, Deserialize, Debug, Clone, Command, Builder)]
 #[builder(derive(Debug, Clone), on(String, into))]
 #[command(executable = "overwritten_at_runtime")]
+#[non_exhaustive]
 pub struct ServerArgs {
     // ──────────────── Model selection ─────────────────
     /// Path to the local model file (GGUF format).
-    #[builder(setters(vis = "", name = model_internal))]
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { LocalModelPath::new(path) })]
     #[arg(option = "-m")]
     pub model: LocalModelPath,
 
@@ -426,19 +427,19 @@ pub struct ServerArgs {
     pub no_kv_offload: bool,
 
     /// Map sparse attention keys and values to a file in this directory.
-    /// Requires a supported model on Linux or macOS.
+    /// Requires a supported model on Linux or macOS. Created at launch if missing.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { ValidDir::new(path) })]
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { AbsolutePath::new(path) })]
     #[arg(option = "--kv-offload-dir")]
-    pub kv_offload_dir: Option<ValidDir>,
+    pub kv_offload_dir: Option<AbsolutePath>,
 
     // Reject a configured directory on platforms where the server cannot map the cache.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     #[doc(hidden)]
     #[builder(skip)]
-    #[serde(default, skip_serializing)]
-    pub kv_offload_dir: (),
+    #[serde(skip_serializing, rename = "kv_offload_dir")]
+    _disabled_kv_offload_dir: Option<()>,
 
     /// Activation precision. The server uses f32 where the model or device lacks bf16 support.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -481,7 +482,7 @@ pub struct ServerArgs {
     #[arg(option = "--cache-ram")]
     pub cache_ram: Option<i64>,
 
-    /// Persist prompts evicted from RAM across restarts. Ignored with the RAM cache off.
+    /// Persist prompts evicted from RAM across restarts. Requires the RAM cache.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--cache-disk")]
     pub cache_disk: Option<DiskCache>,
@@ -842,6 +843,7 @@ pub struct ServerArgs {
     #[arg(option = "--logit-bias")]
     pub logit_bias: Option<Vec<String>>,
 
+    /// Choose at most one of `grammar`, `grammar_file`, `json_schema` or `json_schema_file`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--grammar")]
     pub grammar: Option<String>,
@@ -1288,11 +1290,164 @@ pub struct ServerArgs {
     pub spec_synth_rates: Option<String>,
 }
 
+impl ServerArgs {
+    /// Check model files, launch limits and conflicting options without creating directories.
+    /// The launcher repeats these checks on the final settings before spawning.
+    pub fn validate(&self) -> LmcppResult<()> {
+        // A saved launch configuration may outlive the files it references.
+        ValidFile::new(&self.model)?;
+        if let Some(shards) = &self.shards {
+            for shard in &shards.0 {
+                ValidFile::new(shard)?;
+            }
+        }
+        for (field, value) in [
+            ("n_predict", self.n_predict),
+            ("n_keep", self.n_keep),
+            ("cache_ram", self.cache_ram),
+            ("sse_ping_interval", self.sse_ping_interval),
+        ] {
+            if let Some(n) = value
+                && !(-1..=i64::from(i32::MAX)).contains(&n)
+            {
+                return Err(LmcppError::InvalidConfig {
+                    field,
+                    reason: format!("expected -1 or a nonnegative 32-bit integer, got {n}"),
+                });
+            }
+        }
+
+        // These sizes are parsed as signed ints by llama-server.
+        let disk = self.cache_disk.as_ref();
+        for (field, value) in [
+            ("threads", self.threads),
+            ("threads_batch", self.threads_batch),
+            ("threads_http", self.threads_http),
+            ("timeout", self.timeout),
+            ("sleep_idle_seconds", self.sleep_idle_seconds.map(u64::from)),
+            ("ctx_size", self.ctx_size),
+            ("parallel", self.parallel.map(NonZeroU64::get)),
+            ("batch_size", self.batch_size),
+            ("ubatch_size", self.ubatch_size),
+            ("gpu_layers", self.gpu_layers),
+            ("draft_min", self.draft_min),
+            ("draft_max", self.draft_max),
+            ("image_min_tokens", self.image_min_tokens),
+            ("image_max_tokens", self.image_max_tokens),
+            ("moe_cache_mib", self.moe_cache_mib),
+            ("moe_cache_host_mib", self.moe_cache_host_mib.map(u64::from)),
+            (
+                "cache_disk.max_size_mib",
+                disk.and_then(|d| d.max_size_mib)
+                    .map(|n| u64::from(n.get())),
+            ),
+            (
+                "cache_disk.min_tokens",
+                disk.and_then(|d| d.min_tokens).map(u64::from),
+            ),
+        ] {
+            if let Some(n) = value
+                && n > i32::MAX as u64
+            {
+                return Err(LmcppError::InvalidConfig {
+                    field,
+                    reason: format!("must fit in a signed 32-bit integer, got {n}"),
+                });
+            }
+        }
+        if self.moe_cache_host_mib.unwrap_or(0) > 0
+            && self.moe_cache_mib.unwrap_or(0) == 0
+            && !self.moe_cache_fit
+        {
+            return Err(LmcppError::InvalidConfig {
+                field: "moe_cache_host_mib",
+                reason: "requires a nonzero moe_cache_mib or moe_cache_fit".into(),
+            });
+        }
+        for (field, value) in [
+            ("moe_cache_cpu_share", self.moe_cache_cpu_share),
+            ("draft_p_min", self.draft_p_min),
+            ("slot_prompt_similarity", self.slot_prompt_similarity),
+        ] {
+            if value.is_some_and(|s| !(0.0..=1.0).contains(&s)) {
+                return Err(LmcppError::InvalidConfig {
+                    field,
+                    reason: "must be between 0 and 1".into(),
+                });
+            }
+        }
+        if self.sleep_idle_seconds == Some(0) {
+            return Err(LmcppError::InvalidConfig {
+                field: "sleep_idle_seconds",
+                reason: "must be positive".into(),
+            });
+        }
+        if disk.is_some() && self.cache_ram == Some(0) {
+            return Err(LmcppError::InvalidConfig {
+                field: "cache_disk",
+                reason: "requires the RAM cache, but cache_ram is 0".into(),
+            });
+        }
+        for (field, min, max) in [
+            ("draft_min", self.draft_min, self.draft_max),
+            (
+                "image_min_tokens",
+                self.image_min_tokens,
+                self.image_max_tokens,
+            ),
+        ] {
+            if let (Some(min), Some(max)) = (min, max)
+                && min > max
+            {
+                return Err(LmcppError::InvalidConfig {
+                    field,
+                    reason: format!("minimum {min} exceeds maximum {max}"),
+                });
+            }
+        }
+        // The server silently uses the last of these flags.
+        let mut constraints = [
+            ("grammar", self.grammar.is_some()),
+            ("grammar_file", self.grammar_file.is_some()),
+            ("json_schema", self.json_schema.is_some()),
+            ("json_schema_file", self.json_schema_file.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, set)| set.then_some(name));
+        if let (Some(first), Some(field)) = (constraints.next(), constraints.next()) {
+            return Err(LmcppError::InvalidConfig {
+                field,
+                reason: format!("cannot be combined with {first}"),
+            });
+        }
+        if self.chat_template.is_some() && self.chat_template_file.is_some() {
+            return Err(LmcppError::InvalidConfig {
+                field: "chat_template_file",
+                reason: "cannot be combined with chat_template".into(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(in crate::server) fn prepare(&self) -> LmcppResult<()> {
+        self.validate()?;
+        if let Some(disk) = &self.cache_disk {
+            ValidDir::new(&disk.directory)?;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(dir) = &self.kv_offload_dir {
+            ValidDir::new(dir)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 use server_args_builder::{IsUnset, SetModel, State};
 
+#[cfg(test)]
 impl<S: State> ServerArgsBuilder<S> {
     /// Uses the GGUF file at `LMCPP_TEST_MODEL`.
-    #[cfg(test)]
     pub fn default_model(self) -> LmcppResult<ServerArgsBuilder<SetModel<S>>>
     where
         S::Model: IsUnset,
@@ -1300,17 +1455,6 @@ impl<S: State> ServerArgsBuilder<S> {
         let path = std::env::var_os("LMCPP_TEST_MODEL")
             .expect("LMCPP_TEST_MODEL must be the path of a GGUF file");
         self.model(std::path::PathBuf::from(path))
-    }
-
-    /// Set the [ServerArgs::model] field.
-    pub fn model<V>(self, value: V) -> LmcppResult<ServerArgsBuilder<SetModel<S>>>
-    where
-        V: TryInto<crate::server::types::file::ValidFile, Error = LmcppError>,
-        S::Model: IsUnset,
-    {
-        let path = value.try_into()?;
-
-        Ok(self.model_internal(LocalModelPath(path)))
     }
 }
 
@@ -1353,9 +1497,9 @@ impl HttpAccess {
 /// Anyone with access to the cache can recover the prompts from the stored tokens.
 #[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 pub struct DiskCache {
-    /// Directory for cached prompts, created if missing.
-    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { ValidDir::new(path) })]
-    pub directory: ValidDir,
+    /// Directory for cached prompts, created at launch if missing.
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { AbsolutePath::new(path) })]
+    pub directory: AbsolutePath,
 
     /// Evict the least recently used files above this limit in MiB (default unlimited).
     #[serde(skip_serializing_if = "Option::is_none")]

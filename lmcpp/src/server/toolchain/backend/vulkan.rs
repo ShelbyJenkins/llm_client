@@ -23,8 +23,8 @@ impl ServerBackend {
         GpuErr::Doubtful(Self::vulkan_unavailable(reason))
     }
 
-    pub fn vulkan(chain: &LmcppToolChain) -> Result<Self, GpuErr> {
-        if chain.custom_bin_path.is_none() && chain.mode == LmcppBuildInstallMode::Build {
+    pub fn vulkan(chain: &LmcppToolchain) -> Result<Self, GpuErr> {
+        if chain.custom_bin_path().is_none() && chain.mode() == InstallMode::Build {
             return Err(GpuErr::Absent(Self::vulkan_unavailable(
                 "Vulkan is prebuilt only",
             )));

@@ -10,7 +10,7 @@ use crate::{
 impl LmcppServer {
     /// GET `/lora-adapters` – the adapters loaded with `lora` and `lora_scaled`
     pub fn lora_adapters(&self) -> LmcppResult<Vec<LoadedLoraAdapter>> {
-        self.client.get("/lora-adapters").map_err(Into::into)
+        self.client().get("/lora-adapters").map_err(Into::into)
     }
 
     /// POST `/lora-adapters` – sets the scales for all later requests without their own `lora`
@@ -18,7 +18,7 @@ impl LmcppServer {
     /// Adapters missing from the list get scale 0, so an empty list turns all of them off.
     /// The server ignores unknown ids without an error.
     pub fn set_lora_adapters(&self, adapters: &[LoraAdapter]) -> LmcppResult<()> {
-        let _: IgnoredAny = self.client.post("/lora-adapters", &adapters)?;
+        let _: IgnoredAny = self.client().post("/lora-adapters", &adapters)?;
         Ok(())
     }
 }
@@ -26,7 +26,7 @@ impl LmcppServer {
 /// An adapter as listed by `/lora-adapters`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadedLoraAdapter {
-    pub id: i64,
+    pub id: i32,
     pub path: PathBuf,
     pub scale: f32,
     /// Empty if the file doesn't name one.

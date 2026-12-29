@@ -7,7 +7,13 @@
 
 mod common;
 use common::*;
-use lmcpp::*;
+use lmcpp::{
+    server::{
+        process::{get_server_pid_by_cmd_args, kill_by_client, kill_pid},
+        toolchain::LMCPP_SERVER_EXECUTABLE,
+    },
+    *,
+};
 use serial_test::serial;
 use socket2::{Domain, SockAddr, Socket, Type};
 
@@ -17,7 +23,7 @@ fn server_launch_is_discoverable_by_host() -> LmcppResult<()> {
     common::isolated(|root| {
         let srv = make_server(root)?;
         let pid = srv.pid();
-        let host = srv.client.host();
+        let host = srv.host();
         assert_eq!(
             get_server_pid_by_cmd_args(LMCPP_SERVER_EXECUTABLE, &[&["--host", &host]]),
             Some(pid)
@@ -33,13 +39,13 @@ fn guard_stop_graceful() -> lmcpp::LmcppResult<()> {
     common::isolated(|root| {
         let srv = make_server(root)?;
         let pid = srv.pid();
-        let socket = std::path::PathBuf::from(srv.client.host());
-        assert_eq!(srv.guard.exit_status()?, None);
+        let socket = std::path::PathBuf::from(srv.host());
+        assert_eq!(srv.exit_status()?, None);
         srv.stop()?; // polite path
         assert_eq!(srv.pid(), pid);
-        let status = srv.guard.exit_status()?.expect("stopped server has exited");
+        let status = srv.exit_status()?.expect("stopped server has exited");
         srv.stop()?;
-        assert_eq!(srv.guard.exit_status()?, Some(status));
+        assert_eq!(srv.exit_status()?, Some(status));
         assert!(
             !socket.try_exists().unwrap(),
             "socket {socket:?} survived stop()"
@@ -53,7 +59,7 @@ fn guard_stop_graceful() -> lmcpp::LmcppResult<()> {
         replacement.bind(&SockAddr::unix(&socket).unwrap()).unwrap();
         replacement.listen(1).unwrap();
         let response = srv
-            .client
+            .client()
             .get_raw_within("/health", std::time::Duration::from_millis(100));
         drop(replacement);
         std::fs::remove_file(socket).unwrap();
@@ -78,7 +84,7 @@ fn guard_drop_cleans_up() -> LmcppResult<()> {
             server::process::pid::pid_alive(pid).unwrap(),
             "child should be alive right after launch"
         );
-        let socket = std::path::PathBuf::from(server.client.host());
+        let socket = std::path::PathBuf::from(server.host());
 
         drop(server);
 
@@ -109,7 +115,7 @@ fn kill_by_client_end_to_end() -> LmcppResult<()> {
     common::isolated(|root| {
         let server = make_server(root)?;
         let pid = server.pid();
-        let host = server.client.host();
+        let host = server.host();
         kill_by_client(LMCPP_SERVER_EXECUTABLE, &host)?;
         assert!(
             !server::process::pid::pid_alive(pid).expect("pid_alive failed"),

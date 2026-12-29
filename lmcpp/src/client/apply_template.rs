@@ -15,7 +15,7 @@ impl LmcppServer {
         struct Reply {
             prompt: String,
         }
-        let reply: Reply = self.client.post("/apply-template", body)?;
+        let reply: Reply = self.client().post("/apply-template", body)?;
         Ok(reply.prompt)
     }
 }

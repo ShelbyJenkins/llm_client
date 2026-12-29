@@ -6,7 +6,7 @@ use super::*;
 #[derive(Debug, Clone, Serialize)]
 pub struct RequestReport {
     schema: &'static str,
-    pub request_count: u64,
+    request_count: u64,
     models: Vec<ModelStats>,
 }
 
@@ -27,6 +27,10 @@ impl RequestReport {
         let mut groups = Groups::default();
         let count = RequestLog::visit_existing(path.as_ref(), |call| groups.observe(call))?;
         Ok(groups.finish(count))
+    }
+
+    pub fn request_count(&self) -> u64 {
+        self.request_count
     }
 
     pub fn models(&self) -> &[ModelStats] {
@@ -51,6 +55,7 @@ impl fmt::Display for RequestReport {
 /// completed requests with at least two generated tokens and positive decode
 /// time for every answer. Missing measurements serialize as JSON null.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct ModelStats {
     /// First nonblank label, falling back to the model ID or session.
     pub name: String,

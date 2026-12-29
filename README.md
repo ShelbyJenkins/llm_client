@@ -21,7 +21,7 @@ Run [llama.cpp's `llama-server`](https://github.com/ggml-org/llama.cpp/tree/b138
 You supply a local GGUF model. On first use, lmcpp selects a backend, downloads
 the server and caches it. Later launches reuse the installation.
 The default is the [b13805 nightly](https://github.com/ggml-org/llama.cpp/releases/tag/b13805).
-To use a different build, set `LmcppToolChain::builder().repo_tag("b13368")`
+To use a different build, set `LmcppToolchain::builder().repo_tag("b13368")`
 or pass `--repo-tag b13368` to the CLI.
 
 [Website](https://shelbyjenkins.github.io/llm_client/) |
@@ -146,7 +146,9 @@ Without a final stop marker, a drained stream is marked `incomplete`.
 
 A background writer buffers up to 1,024 samples. A full queue drops samples
 without failing inference. Check `log.dropped()` and `log.flush()`. Drop servers
-and streams before closing the last handle. The file grows until you rotate it.
+and streams before closing the last handle. If other clones might still be
+active, `log.try_close()` returns the handle in `TryCloseErr::InUse(log)` so
+you can retry. The file grows until you rotate it.
 Each export includes all committed records. Nothing is sent over the network.
 
 ### Per-model reports
@@ -159,6 +161,7 @@ use lmcpp::RequestReport;
 
 fn main() -> std::io::Result<()> {
     let report = RequestReport::read("requests.holobase")?;
+    println!("{} recorded calls", report.request_count());
     for model in report.models() {
         if let Some(rate) = model.mean_tps {
             println!("{} averaged {rate:.1} tok/s over {} measured requests",
@@ -203,26 +206,38 @@ Check your format and migrate existing data with the old reader before upgrading
 - The server CLI takes `-m PATH`. The old `-l`, `-u`, default model and `--webui`
   options are gone. For the web UI, pass an `HttpAccess` with a port and
   `web_ui` enabled to `ServerArgs::builder().http(...)` and use a downloaded server.
-- Replace `BuildOnly` with `Build` and `InstallOnly` with `Download`. For
-  `BuildOrInstall`, choose one explicitly. The new default is `Download`.
+- Rename `LmcppToolChain` to `LmcppToolchain`, `LmcppBuildInstallMode` to
+  `InstallMode` and `LmcppBuildInstallStatus` to `InstallStatus`. Use
+  `InstallMode::Build` for source builds and `InstallMode::Download` (the default)
+  for prebuilt servers. Replace `BuildOrInstall` with an explicit choice.
+  Read toolchain settings through methods such as `repo_tag()` and `mode()`.
 - Previous `state.toml` records stay untouched. If an old installation occupies
   the same tag and backend, set `LLAMA_CPP_INSTALL_DIR` to a fresh directory
   or pass the existing executable to `custom_bin_path`. On Unix the managed
   cache needs a filesystem that reports creation times.
-- Update exhaustive matches on `ComputeBackendConfig` and `ComputeBackend` for
-  Vulkan. `ComputeBackend::Metal` and `LmcppToolChain::METAL_ON` are macOS-only.
+- Include a fallback arm when matching backends or errors. Available backends
+  depend on platform and features. `ComputeBackend::Metal` and
+  `LmcppToolchain::METAL_ON` are macOS-only.
   Use `ComputeBackendConfig::Default` on macOS. Exchange settings as JSON or
   TOML because numeric enum indices can differ between builds.
-- For `LmcppServer::server_status`, pass `server.client.as_ref()`, the total
+- For `LmcppServer::server_status`, pass `server.client()`, the total
   budget, the minimum time per answer and the retry delay. Custom `ServerClient`
   implementations can provide `get_lines_within` for the optional memory report.
-- Use the launcher to construct `LmcppServer`. Struct literals for
-  `LmcppServerLauncher` and `Timings` need `request_log` and `cache_n`,
-  respectively. Both default to `None` when omitted by the builder or server.
-- Use the builders for `ServerArgs` and `EmbeddingsRequest` to pick up the new
-  server options and `pool_groups` and `pool_unit` defaults. For `MetricsResponse`
-  literals, set missing KV preemption and disk cache counters to `None` and
-  `prompt_cache_disk_skips_total` to an empty map.
+- Use builders for server options and requests. Read the server through
+  `host()`, `model_name()`, `memory()`, `exit_status()` and `last_output()`.
+  Call `server.stop()` to shut down the process and release its socket.
+- Import process helpers from `lmcpp::server::process`, path types from
+  `lmcpp::server::types` and CLI options from `lmcpp::server::toolchain`.
+  Request provider traits live in their endpoint modules under `lmcpp::client`.
+- Pass checked tokens with `.prompt(TokenIds::new(ids)?)` or `.tokens(ids)?`
+  for detokenization. `LoraAdapter::id` is now `i32`.
+- Pass a `u32` up to `i32::MAX` to `.n_predict(...)`. `PredictionLimit::Unlimited`
+  sends `-1`, which inherits the server limit on b13805. Choose one output
+  constraint with `.grammar(...)` or `.json_schema(...)`.
+- Use `ServerArgs::validate()` and `CompletionRequest::validate()` to check
+  settings early. The launcher checks model files and options before installing
+  a server. Completion and embedding count mismatches now return
+  `LmcppError::Client(ClientError::ResponseCount { .. })`.
 
 ## Talking to the server
 
@@ -327,7 +342,7 @@ lmcpp-server-cli --backend vulkan -m /path/to/local/model.gguf
 ```rust
 use lmcpp::*;
 
-let toolchain = LmcppToolChain::builder()
+let toolchain = LmcppToolchain::builder()
     .compute_backend(ComputeBackendConfig::Vulkan)
     .build()?;
 let prepared = toolchain.prepare()?;
@@ -350,7 +365,7 @@ For source builds, select the backend through `--backend` or `compute_backend`.
 The corresponding CMake switches are reserved.
 
 `install` and startup require `llama-server --list-devices` to report a device
-for the selected CUDA or Vulkan backend. `LmcppToolChain::prepare` returns
+for the selected CUDA or Vulkan backend. `LmcppToolchain::prepare` returns
 the validated binary and device list for reuse. For a custom binary, the
 launcher enforces explicit CPU and pins the selected CUDA or Vulkan devices if
 the binary also lists others. If automatic selection reaches CPU, the custom

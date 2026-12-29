@@ -535,8 +535,7 @@ mod tests {
             assert!(ServerProcessGuard::launch(bad, "failed").is_err());
             assert!(self.lookup("failed").is_none());
 
-            let mut first = crate::LmcppServer::dummy();
-            first.guard = Self::launch("first");
+            let first = crate::LmcppServer::with_dummy_client(Self::launch("first"));
             let pid = first.pid();
             assert_eq!(Self::wait(Self::spawn(self.path, "peer"), 15), Some(0));
             assert_eq!(self.lookup("first").unwrap().pid.get(), pid);
@@ -602,8 +601,7 @@ mod tests {
                 self.db.stale("reuse").unwrap(),
                 vec![("other".into(), record)]
             );
-            let mut last = crate::LmcppServer::dummy();
-            last.guard = Self::launch("other");
+            let last = crate::LmcppServer::with_dummy_client(Self::launch("other"));
             let pid = last.pid();
             replacement.stop().unwrap();
             drop(replacement);

@@ -31,7 +31,7 @@ pub enum GpuErr {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-type GpuCheck = fn(&LmcppToolChain) -> Result<ServerBackend, GpuErr>;
+type GpuCheck = fn(&LmcppToolchain) -> Result<ServerBackend, GpuErr>;
 
 #[cfg(any(windows, target_os = "linux"))]
 impl From<GpuErr> for LmcppError {
@@ -71,12 +71,12 @@ impl ServerBackend {
     ];
 
     pub fn select<T>(
-        chain: &LmcppToolChain,
+        chain: &LmcppToolchain,
         mut try_backend: impl FnMut(Self) -> LmcppResult<T>,
     ) -> LmcppResult<T> {
         use ComputeBackendConfig::*;
 
-        match chain.backend_policy() {
+        match chain.compute_backend() {
             #[cfg(target_os = "macos")]
             Default => try_backend(Self::Metal),
             #[cfg(any(windows, target_os = "linux"))]
@@ -91,7 +91,7 @@ impl ServerBackend {
             Vulkan => try_backend(Self::Vulkan),
             #[cfg(any(windows, target_os = "linux"))]
             Default => {
-                let custom = chain.custom_bin_path.is_some();
+                let custom = chain.custom_bin_path().is_some();
                 let mut unusable = None;
                 let mut warning = None;
                 for check in Self::AUTOMATIC {

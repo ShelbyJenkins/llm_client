@@ -1,4 +1,7 @@
-use lmcpp::*;
+use lmcpp::{
+    server::process::{get_server_pid_by_cmd_args, kill_by_client, pid_alive},
+    *,
+};
 use serial_test::serial;
 
 mod common;
@@ -23,9 +26,9 @@ fn multiple_servers_at_once() -> LmcppResult<()> {
             pids.contains(&pid1) && pids.contains(&pid2) && pids.contains(&pid3),
             "Expected pids {pid1} & {pid2} & {pid3} in list, got {pids:?}"
         );
-        let host1 = srv1.client.host().to_owned();
-        let host2 = srv2.client.host().to_owned();
-        let host3 = srv3.client.host().to_owned();
+        let host1 = srv1.host();
+        let host2 = srv2.host();
+        let host3 = srv3.host();
         // All hosts must be unique
         assert_ne!(host1, host2);
         assert_ne!(host1, host3);
@@ -59,8 +62,8 @@ fn kill_by_client_preserves_other_instances() -> LmcppResult<()> {
         let pid1 = srv1.pid();
         let pid2 = srv2.pid();
         let exe_name = current_server_exe_name(pid1);
-        let host1 = srv1.client.host();
-        let host2 = srv2.client.host();
+        let host1 = srv1.host();
+        let host2 = srv2.host();
         assert_ne!(host1, host2);
         kill_by_client(&exe_name, &host1)?;
         assert!(!pid_alive(pid1)?);

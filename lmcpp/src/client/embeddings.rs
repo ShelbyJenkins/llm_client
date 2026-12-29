@@ -1,4 +1,4 @@
-use bon::Builder;
+use bon::bon;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -6,7 +6,7 @@ use crate::{
     client::types::generation_settings::MediaPrompt,
     error::{LmcppError, LmcppResult},
     recording::{Endpoint, Request},
-    server::ipc::ServerClientExt,
+    server::ipc::{ClientError, ServerClientExt},
 };
 
 impl LmcppServer {
@@ -17,13 +17,19 @@ impl LmcppServer {
     ) -> LmcppResult<EmbeddingResponse> {
         Request::timed(self, Endpoint::Embedding, || {
             request.with_request(|req| {
+                if matches!(&req.input, EmbeddingInput::Batch(inputs) if inputs.len() > 1) {
+                    return Err(LmcppError::InvalidConfig {
+                        field: "input",
+                        reason: "use embeddings() for multiple inputs".into(),
+                    });
+                }
                 let embds = self.post_embeddings("/embedding", req)?;
                 let [item]: [EmbeddingResponse; 1] =
                     embds
                         .try_into()
-                        .map_err(|v: Vec<_>| LmcppError::InvalidConfig {
-                            field: "input",
-                            reason: format!("must be a single input, got {}", v.len()),
+                        .map_err(|v: Vec<_>| ClientError::ResponseCount {
+                            expected: 1,
+                            received: v.len(),
                         })?;
                 Ok(item)
             })
@@ -36,7 +42,21 @@ impl LmcppServer {
         request: A,
     ) -> LmcppResult<EmbeddingsResponse> {
         Request::timed(self, Endpoint::Embeddings, || {
-            request.with_request(|req| self.post_embeddings("/embeddings", req))
+            request.with_request(|req| {
+                let items = self.post_embeddings("/embeddings", req)?;
+                let expected = match req.input() {
+                    EmbeddingInput::Batch(texts) => texts.len(),
+                    EmbeddingInput::Single(_) | EmbeddingInput::Media(_) => 1,
+                };
+                if items.len() != expected {
+                    return Err(ClientError::ResponseCount {
+                        expected,
+                        received: items.len(),
+                    }
+                    .into());
+                }
+                Ok(items)
+            })
         })
     }
 
@@ -45,31 +65,28 @@ impl LmcppServer {
         path: &str,
         request: &EmbeddingsRequest,
     ) -> LmcppResult<EmbeddingsResponse> {
-        let Some(groups) = &request.pool_groups else {
-            let items: EmbeddingsResponse = self.client.post(path, request)?;
-            if items.is_empty() {
-                return Err(LmcppError::Internal(
-                    "Expected at least one embedding in response, got zero".into(),
-                ));
-            }
-            return Ok(items);
+        let Some(pooling) = &request.pooling else {
+            return Ok(self.client().post(path, request)?);
         };
 
         // Older servers silently pool the entire input. Repeating a lone group
         // distinguishes that reply without adding any token spans or a second call.
+        let groups = &pooling.pool_groups;
         let paired;
         let body = if let [group] = groups.as_slice() {
             paired = EmbeddingsRequest {
-                pool_groups: Some(vec![group.clone(), group.clone()]),
                 input: request.input.clone(),
                 embd_normalize: request.embd_normalize,
-                pool_unit: request.pool_unit,
+                pooling: Some(PoolGroups {
+                    pool_groups: vec![group.clone(), group.clone()],
+                    pool_unit: pooling.pool_unit,
+                }),
             };
             &paired
         } else {
             request
         };
-        let mut items: EmbeddingsResponse = self.client.post(path, body)?;
+        let mut items: EmbeddingsResponse = self.client().post(path, body)?;
         if let [item] = items.as_mut_slice()
             && match (groups.len(), item.embedding.as_slice()) {
                 (1, [first, second]) => first == second,
@@ -88,26 +105,73 @@ impl LmcppServer {
 
 /// Request body for **`POST /embedding`** (single) *and*
 /// **`POST /embeddings`** (batch).
-#[derive(Builder, Debug, Clone, Serialize)]
-#[builder(derive(Debug, Clone), finish_fn(vis = "", name = build_internal))]
+#[derive(Debug, Clone, Serialize)]
 pub struct EmbeddingsRequest {
-    /// A single string, an array of strings *or* a text with images, audio or video to embed.
-    #[builder(into)]
-    pub input: EmbeddingInput,
+    input: EmbeddingInput,
 
     /// Overrides `embd_normalize` of the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embd_normalize: Option<i32>,
 
-    /// One vector per group of half-open ranges in a single text input.
-    /// Requires `embeddings_only` with `pooling` set to mean, cls or last.
-    /// The server checks token bounds and the limit of 64 spans after splitting.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pool_groups: Option<Vec<Vec<[usize; 2]>>>,
+    #[serde(flatten)]
+    pooling: Option<PoolGroups>,
+}
 
-    /// Positions in `pool_groups` default to tokens.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pool_unit: Option<PoolUnit>,
+#[bon]
+impl EmbeddingsRequest {
+    #[builder(derive(Debug, Clone))]
+    pub fn new(
+        #[builder(into)] input: EmbeddingInput,
+        embd_normalize: Option<i32>,
+        /// One vector per group of half-open ranges in a single text input.
+        /// Requires `embeddings_only` with `pooling` set to mean, cls or last.
+        /// The server checks token bounds and the limit of 64 spans after splitting.
+        pool_groups: Option<Vec<Vec<[usize; 2]>>>,
+        /// Positions in `pool_groups` default to tokens.
+        pool_unit: Option<PoolUnit>,
+    ) -> LmcppResult<Self> {
+        let empty = match &input {
+            EmbeddingInput::Single(text) => text.is_empty(),
+            EmbeddingInput::Batch(texts) => texts.is_empty() || texts.iter().any(String::is_empty),
+            EmbeddingInput::Media(_) => false,
+        };
+        if empty {
+            return Err(LmcppError::InvalidConfig {
+                field: "input",
+                reason: "expected non-empty text or a non-empty batch of non-empty texts".into(),
+            });
+        }
+        let pooling = match (pool_groups, pool_unit) {
+            (Some(groups), unit) => Some(PoolGroups::new(&input, groups, unit)?),
+            (None, None) => None,
+            (None, Some(_)) => {
+                return Err(LmcppError::InvalidConfig {
+                    field: "pool_unit",
+                    reason: "requires pool_groups".into(),
+                });
+            }
+        };
+        Ok(Self {
+            input,
+            embd_normalize,
+            pooling,
+        })
+    }
+
+    pub fn input(&self) -> &EmbeddingInput {
+        &self.input
+    }
+
+    /// Half-open ranges in request order. The default unit is tokens.
+    pub fn pool_groups(&self) -> Option<&[Vec<[usize; 2]>]> {
+        self.pooling
+            .as_ref()
+            .map(|groups| groups.pool_groups.as_slice())
+    }
+
+    pub fn pool_unit(&self) -> Option<PoolUnit> {
+        self.pooling.as_ref().and_then(|groups| groups.pool_unit)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,7 +189,9 @@ impl<'de> Deserialize<'de> for EmbeddingsRequest {
         struct Fields {
             input: EmbeddingInput,
             embd_normalize: Option<i32>,
+            #[serde(default, deserialize_with = "PoolGroups::present")]
             pool_groups: Option<Vec<Vec<[usize; 2]>>>,
+            #[serde(default, deserialize_with = "PoolGroups::present")]
             pool_unit: Option<PoolUnit>,
         }
         let fields = Fields::deserialize(deserializer)?;
@@ -139,64 +205,57 @@ impl<'de> Deserialize<'de> for EmbeddingsRequest {
     }
 }
 
-impl<S: embeddings_request_builder::IsComplete> EmbeddingsRequestBuilder<S> {
-    pub fn build(self) -> LmcppResult<EmbeddingsRequest> {
-        // Delegate to `build_internal()` to get the request.
-        let req = self.build_internal();
+#[derive(Debug, Clone, Serialize)]
+struct PoolGroups {
+    pool_groups: Vec<Vec<[usize; 2]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pool_unit: Option<PoolUnit>,
+}
 
-        match req.input {
-            EmbeddingInput::Single(ref s) if s.is_empty() => {
-                return Err(LmcppError::InvalidConfig {
-                    field: "input: EmbeddingInput::Single",
-                    reason: "`input` must contain a non-empty string or a non-empty array of non-empty strings".into(),
-                });
-            }
-            EmbeddingInput::Batch(ref v) if v.is_empty() || v.iter().any(String::is_empty) => {
-                return Err(LmcppError::InvalidConfig {
-                    field: "input: EmbeddingInput::Batch",
-                    reason: "`input` must contain a non-empty string or a non-empty array of non-empty strings".into(),
-                });
-            }
-            _ => {}
-        }
+impl PoolGroups {
+    fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+        deserializer: D,
+    ) -> Result<Option<T>, D::Error> {
+        T::deserialize(deserializer).map(Some)
+    }
 
-        if let Some(groups) = &req.pool_groups {
-            let limit = match (&req.input, req.pool_unit) {
-                (EmbeddingInput::Single(text), Some(PoolUnit::Byte)) => text.len(),
-                (EmbeddingInput::Single(_), _) => usize::MAX,
-                (EmbeddingInput::Batch(inputs), None | Some(PoolUnit::Token))
-                    if inputs.len() == 1 =>
-                {
-                    usize::MAX
-                }
-                _ => {
-                    return Err(LmcppError::InvalidConfig {
-                        field: "input",
-                        reason: "pool_groups requires one text input, a string for byte offsets"
-                            .into(),
-                    });
-                }
-            };
-            if groups.is_empty()
-                || groups.iter().any(|group| {
-                    group.is_empty()
-                        || group
-                            .iter()
-                            .any(|[start, end]| start >= end || *end > limit)
-                })
-            {
+    fn new(
+        input: &EmbeddingInput,
+        groups: Vec<Vec<[usize; 2]>>,
+        pool_unit: Option<PoolUnit>,
+    ) -> LmcppResult<Self> {
+        let limit = match (input, pool_unit) {
+            (EmbeddingInput::Single(text), Some(PoolUnit::Byte)) => text.len(),
+            (EmbeddingInput::Single(_), _) => usize::MAX,
+            (EmbeddingInput::Batch(inputs), None | Some(PoolUnit::Token)) if inputs.len() == 1 => {
+                usize::MAX
+            }
+            _ => {
                 return Err(LmcppError::InvalidConfig {
-                    field: "pool_groups",
-                    reason: "expected non-empty groups of non-empty [start, end) ranges within the input".into(),
+                    field: "input",
+                    reason: "pool_groups requires one text input, a string for byte offsets".into(),
                 });
             }
-        } else if req.pool_unit.is_some() {
+        };
+        if groups.is_empty()
+            || groups.iter().any(|group| {
+                group.is_empty()
+                    || group
+                        .iter()
+                        .any(|[start, end]| start >= end || *end > limit)
+            })
+        {
             return Err(LmcppError::InvalidConfig {
-                field: "pool_unit",
-                reason: "requires pool_groups".into(),
+                field: "pool_groups",
+                reason:
+                    "expected non-empty groups of non-empty [start, end) ranges within the input"
+                        .into(),
             });
         }
-        Ok(req)
+        Ok(Self {
+            pool_groups: groups,
+            pool_unit,
+        })
     }
 }
 

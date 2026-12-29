@@ -56,7 +56,7 @@ pub fn exercise_all(server: &lmcpp::LmcppServer) -> lmcpp::error::LmcppResult<()
         }
     }
 
-    let detokenised = server.detokenize(DetokenizeRequest::builder().tokens(tokens).build())?;
+    let detokenised = server.detokenize(DetokenizeRequest::builder().tokens(tokens)?.build())?;
 
     assert!(
         detokenised.content.contains("round-trip"),

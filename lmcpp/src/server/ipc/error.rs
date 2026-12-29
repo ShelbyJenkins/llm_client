@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ClientError {
     #[error("I/O error: {0}")]
     #[serde(serialize_with = "crate::error::std_io_error_to_string")]
@@ -19,6 +20,9 @@ pub enum ClientError {
         kind: RemoteErrorKind,
         message: String,
     },
+
+    #[error("expected {expected} responses, got {received}")]
+    ResponseCount { expected: usize, received: usize },
 
     #[error("client setup error: {reason}")]
     Setup { reason: String },
@@ -50,6 +54,7 @@ impl ClientError {
 
 /// The `type` of an error from the server.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RemoteErrorKind {
     #[serde(rename = "invalid_request_error")]
     InvalidRequest,

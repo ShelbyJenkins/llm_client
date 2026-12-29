@@ -3,9 +3,9 @@ pub mod form;
 pub mod stream;
 pub mod uds;
 
-pub use error::*;
-pub use form::*;
-pub use stream::*;
+pub use error::{ClientError, RemoteErrorKind, Result};
+pub use form::Form;
+pub use stream::ResponseStream;
 
 /// Lines of a reply that is still arriving.
 pub type Lines = Box<dyn Iterator<Item = Result<String>> + Send>;
@@ -27,6 +27,8 @@ pub trait ServerClient: std::fmt::Display + std::fmt::Debug + Send + Sync {
     fn post_form_raw(&self, path: &str, form: &Form) -> Result<Vec<u8>>;
     /// Like [`Self::post_lines`]. The form itself has to ask for a stream.
     fn post_form_lines(&self, path: &str, form: &Form) -> Result<Lines>;
+    /// Release the endpoint after the server exits and reject further calls.
+    /// The handle serializes cleanup and retries only after an error.
     fn stop(&self) -> Result<()>;
     /// Identity verified on connection, for recovery of a crashed server's socket.
     fn socket_id(&self) -> Option<uds::SocketId> {

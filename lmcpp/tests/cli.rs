@@ -16,7 +16,9 @@ fn pids_reports_the_server_executable() -> anyhow::Result<()> {
         .arg("pids")
         .assert()
         .success()
-        .stdout(predicates::str::contains(lmcpp::LMCPP_SERVER_EXECUTABLE));
+        .stdout(predicates::str::contains(
+            lmcpp::server::toolchain::LMCPP_SERVER_EXECUTABLE,
+        ));
     Ok(())
 }
 

@@ -16,11 +16,11 @@ impl ServerBackend {
     pub const CUDA_PROBE_HINT: &str =
         "Check the NVIDIA driver, CUDA runtime libraries and CUDA_VISIBLE_DEVICES.";
 
-    pub fn cuda(chain: &LmcppToolChain) -> Result<Self, GpuErr> {
+    pub fn cuda(chain: &LmcppToolchain) -> Result<Self, GpuErr> {
         use nvml_wrapper::error::NvmlError;
 
         // NVML still sees GPUs hidden from the CUDA runtime.
-        if chain.backend_policy() == ComputeBackendConfig::Default
+        if chain.compute_backend() == ComputeBackendConfig::Default
             && matches!(
                 std::env::var("CUDA_VISIBLE_DEVICES").as_deref(),
                 Ok("" | "-1")
@@ -86,9 +86,9 @@ impl ServerBackend {
             )));
         }
 
-        match chain.custom_bin_path.is_none().then_some(chain.mode) {
+        match chain.custom_bin_path().is_none().then_some(chain.mode()) {
             None => return Ok(Self::LocalCuda),
-            Some(LmcppBuildInstallMode::Build) => {
+            Some(InstallMode::Build) => {
                 if !Command::new("nvcc")
                     .arg("--version")
                     .output()
@@ -100,12 +100,12 @@ impl ServerBackend {
                 }
                 return Ok(Self::LocalCuda);
             }
-            Some(LmcppBuildInstallMode::Download) => {}
+            Some(InstallMode::Download) => {}
         }
 
         let capability = (major, minor);
         let windows_rtx50 = cfg!(windows) && capability == (12, 0);
-        let version = chain.cuda_version.unwrap_or(if windows_rtx50 {
+        let version = chain.cuda_version().unwrap_or(if windows_rtx50 {
             CudaVersion::V13
         } else {
             CudaVersion::V12

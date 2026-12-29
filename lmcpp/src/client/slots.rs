@@ -13,13 +13,13 @@ use crate::{
 /// and wait until the slot is idle.
 impl LmcppServer {
     pub fn slots(&self) -> LmcppResult<Vec<Slot>> {
-        self.client.get("/slots").map_err(Into::into)
+        self.client().get("/slots").map_err(Into::into)
     }
 
     /// Saves the processed prompt of a slot, with the text generated after it, to a file in
     /// `slot_save_path`. Replaces an existing file.
     pub fn save_slot(&self, id_slot: usize, filename: &str) -> LmcppResult<SaveSlotResponse> {
-        self.client
+        self.client()
             .post(
                 &format!("/slots/{id_slot}?action=save"),
                 &json!({ "filename": filename }),
@@ -30,7 +30,7 @@ impl LmcppServer {
     /// Loads a file of [`Self::save_slot`], into any slot. The server must have the same model and
     /// number of slots as the one that saved it. The slot is empty if that fails.
     pub fn restore_slot(&self, id_slot: usize, filename: &str) -> LmcppResult<RestoreSlotResponse> {
-        self.client
+        self.client()
             .post(
                 &format!("/slots/{id_slot}?action=restore"),
                 &json!({ "filename": filename }),
@@ -40,7 +40,7 @@ impl LmcppServer {
 
     /// Makes a slot forget its processed prompt. Saved files stay.
     pub fn erase_slot(&self, id_slot: usize) -> LmcppResult<EraseSlotResponse> {
-        self.client
+        self.client()
             .post(&format!("/slots/{id_slot}?action=erase"), &json!({}))
             .map_err(Into::into)
     }

@@ -8,7 +8,7 @@ impl LmcppServer {
     ///
     /// Each call starts a new time window for the two speeds.
     pub fn metrics(&self) -> LmcppResult<MetricsResponse> {
-        let text = self.client.get_raw("/metrics")?;
+        let text = self.client().get_raw("/metrics")?;
         MetricsResponse::parse(&text).map_err(|e| ClientError::from(e).into())
     }
 }
@@ -17,6 +17,7 @@ impl LmcppServer {
 ///
 /// The server rounds fractional values to six significant digits.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct MetricsResponse {
     /// Prompt tokens processed, without those from the cache.
     pub prompt_tokens_total: f64,

@@ -23,7 +23,7 @@ pub struct RecipeSpec {
 
     /// Build / install strategy.
     #[arg(long, default_value = "download", value_enum)]
-    pub mode: LmcppBuildInstallMode,
+    pub mode: InstallMode,
 
     /// Extra CMake flags for source builds (repeatable). Choose the backend with --backend.
     #[arg(long, num_args = 1, allow_hyphen_values = true)]
@@ -31,8 +31,8 @@ pub struct RecipeSpec {
 }
 
 impl RecipeSpec {
-    pub fn into_toolchain(self, root: Option<PathBuf>) -> LmcppResult<LmcppToolChain> {
-        let builder = LmcppToolChain::builder()
+    pub fn into_toolchain(self, root: Option<PathBuf>) -> LmcppResult<LmcppToolchain> {
+        let builder = LmcppToolchain::builder()
             .compute_backend(self.backend)
             .maybe_repo_tag(self.repo_tag)
             .build_install_mode(self.mode)

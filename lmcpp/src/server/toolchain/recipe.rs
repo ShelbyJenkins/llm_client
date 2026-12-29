@@ -31,7 +31,7 @@ pub struct LmcppRecipe {
     backend: ServerBackend,
     key: InstallationKey,
     initial: Option<InstallationRecord>,
-    mode: LmcppBuildInstallMode,
+    mode: InstallMode,
     expected_build_args: ArgSet,
     root_dir: ValidDir,
     version: String,
@@ -48,7 +48,7 @@ impl LmcppRecipe {
         override_root: &Option<PathBuf>,
         repo_tag: &str,
         backend: ServerBackend,
-        mode: &LmcppBuildInstallMode,
+        mode: &InstallMode,
         build_args: ArgSet,
         if_missing: IfMissing,
     ) -> LmcppResult<Self> {
@@ -66,12 +66,12 @@ impl LmcppRecipe {
         let mut expected_build_args = expected_build_args;
         #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
         if matches!(backend, ServerBackend::LocalCuda) {
-            expected_build_args.insert(LmcppToolChain::CUDA_ARG.to_owned());
+            expected_build_args.insert(LmcppToolchain::CUDA_ARG.to_owned());
         }
         #[cfg(target_os = "macos")]
         {
             expected_build_args.insert("-DBUILD_SHARED_LIBS=OFF".to_owned());
-            expected_build_args.insert(LmcppToolChain::METAL_ON.to_owned());
+            expected_build_args.insert(LmcppToolchain::METAL_ON.to_owned());
         }
 
         let version = format!("llama_cpp_{}_{}", repo_tag, compute_backend);
@@ -184,8 +184,8 @@ impl LmcppRecipe {
         self.reset_toolchain(dirs, &current)?;
         let working_dir = dirs.attempt_dir()?;
         match self.mode {
-            LmcppBuildInstallMode::Download => self.install_prebuilt(&working_dir),
-            LmcppBuildInstallMode::Build => self.build_from_source(&working_dir),
+            InstallMode::Download => self.install_prebuilt(&working_dir),
+            InstallMode::Build => self.build_from_source(&working_dir),
         }
         .and_then(|src_binary| self.finalise(dirs, current.working, src_binary))
         .inspect_err(|e| crate::error!("Failed to run recipe for {}: {e}", Self::RECIPE_NAME))
@@ -366,12 +366,10 @@ impl LmcppRecipe {
         Ok(p)
     }
 
-    fn fingerprint_matches(&self, state: &Installation) -> LmcppResult<LmcppBuildInstallStatus> {
+    fn fingerprint_matches(&self, state: &Installation) -> LmcppResult<InstallStatus> {
         match (self.mode, state) {
-            (LmcppBuildInstallMode::Download, Installation::Installed(_)) => {
-                Ok(LmcppBuildInstallStatus::Installed)
-            }
-            (LmcppBuildInstallMode::Build, Installation::Built(_, args)) => {
+            (InstallMode::Download, Installation::Installed(_)) => Ok(InstallStatus::Installed),
+            (InstallMode::Build, Installation::Built(_, args)) => {
                 if self.expected_build_args.iter().ne(args) {
                     return Err(LmcppError::Fingerprint {
                         reason: format!(
@@ -380,7 +378,7 @@ impl LmcppRecipe {
                         ),
                     });
                 }
-                Ok(LmcppBuildInstallStatus::Built)
+                Ok(InstallStatus::Built)
             }
             _ => Err(LmcppError::Fingerprint {
                 reason: format!(
@@ -445,8 +443,8 @@ impl LmcppRecipe {
             });
         }
         record.state = match self.mode {
-            LmcppBuildInstallMode::Download => Installation::Installed(binary),
-            LmcppBuildInstallMode::Build => {
+            InstallMode::Download => Installation::Installed(binary),
+            InstallMode::Build => {
                 Installation::Built(binary, self.expected_build_args.iter().cloned().collect())
             }
         };
@@ -637,11 +635,7 @@ mod tests {
 
     use super::*;
 
-    fn recipe(
-        root: &Path,
-        mode: LmcppBuildInstallMode,
-        if_missing: IfMissing,
-    ) -> LmcppResult<LmcppRecipe> {
+    fn recipe(root: &Path, mode: InstallMode, if_missing: IfMissing) -> LmcppResult<LmcppRecipe> {
         let mut args = ArgSet::default();
         args.extend(["-DB=2".to_owned(), "-DA=1".to_owned(), "-DB=2".to_owned()]);
         LmcppRecipe::new(
@@ -668,7 +662,7 @@ mod tests {
     #[test]
     fn validation_rereads_the_fingerprint_without_mutating_the_cache() -> LmcppResult<()> {
         let tmp = tempdir().unwrap();
-        let build = |if_missing| recipe(tmp.path(), LmcppBuildInstallMode::Build, if_missing);
+        let build = |if_missing| recipe(tmp.path(), InstallMode::Build, if_missing);
         let read_only = build(IfMissing::Fail)?;
         assert!(read_only.validate().is_err());
         assert!(read_only.key.read_existing(tmp.path())?.is_none());
@@ -696,17 +690,13 @@ mod tests {
         assert!(matches!(waiting.run(), Err(LmcppError::Fingerprint { .. })));
         replacement.validate()?;
 
-        let download = recipe(
-            tmp.path(),
-            LmcppBuildInstallMode::Download,
-            IfMissing::Create,
-        )?;
+        let download = recipe(tmp.path(), InstallMode::Download, IfMissing::Create)?;
         publish(&download)?;
         assert!(matches!(
             replacement.validate(),
             Err(LmcppError::Fingerprint { .. })
         ));
-        assert_eq!(download.run()?.0.status, LmcppBuildInstallStatus::Installed);
+        assert_eq!(download.run()?.0.status, InstallStatus::Installed);
         Ok(())
     }
 
@@ -714,11 +704,7 @@ mod tests {
     fn untracked_artifacts_survive_stale_or_missing_records() -> LmcppResult<()> {
         for target in ["legacy", "bin", "working_dir", "binary"] {
             let tmp = tempdir().unwrap();
-            let download = recipe(
-                tmp.path(),
-                LmcppBuildInstallMode::Download,
-                IfMissing::Create,
-            )?;
+            let download = recipe(tmp.path(), InstallMode::Download, IfMissing::Create)?;
             let dirs = if target == "legacy" {
                 let _lock = download.lock_file(Access::Install)?;
                 download.directories(IfMissing::Create)?
@@ -748,11 +734,7 @@ mod tests {
                 }
             };
             std::fs::write(&untracked, b"other").unwrap();
-            let reopened = recipe(
-                tmp.path(),
-                LmcppBuildInstallMode::Download,
-                IfMissing::Create,
-            )?;
+            let reopened = recipe(tmp.path(), InstallMode::Download, IfMissing::Create)?;
             assert!(matches!(
                 reopened.validate(),
                 Err(LmcppError::Fingerprint { .. })
@@ -774,13 +756,7 @@ mod tests {
     fn interrupted_publication_and_removal_can_resume_under_lock() -> LmcppResult<()> {
         for renamed in [false, true] {
             let tmp = tempdir().unwrap();
-            let download = || {
-                recipe(
-                    tmp.path(),
-                    LmcppBuildInstallMode::Download,
-                    IfMissing::Create,
-                )
-            };
+            let download = || recipe(tmp.path(), InstallMode::Download, IfMissing::Create);
             let first = download()?;
             let dirs = publish(&first)?;
             let lock = first.lock_file(Access::Install)?;
@@ -834,7 +810,7 @@ mod tests {
     #[test]
     fn in_process_lock_blocks_second_thread() {
         let tmp = tempdir().unwrap();
-        let build = || recipe(tmp.path(), LmcppBuildInstallMode::Build, IfMissing::Create).unwrap();
+        let build = || recipe(tmp.path(), InstallMode::Build, IfMissing::Create).unwrap();
         let first = build();
         let _lock = first.lock_file(Access::Install).unwrap();
         let recipe = build();
@@ -867,7 +843,7 @@ mod tests {
                 &None,
                 &tag,
                 ServerBackend::Cpu,
-                &LmcppBuildInstallMode::Download,
+                &InstallMode::Download,
                 ArgSet::default(),
                 IfMissing::Create,
             )?;

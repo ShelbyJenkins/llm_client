@@ -396,11 +396,11 @@ impl Cli {
             connection: None,
         };
         let transports: &mut [&mut dyn Transport; 5] = &mut [
-            &mut server.client.as_ref(),
+            &mut server.client(),
             &mut raw_http,
             &mut Ureq::new(address, 1),
             &mut Ureq::new(address, 0),
-            &mut server.client.as_ref(),
+            &mut server.client(),
         ];
 
         println!("\n{}, {}", machine.description, machine.backend());
@@ -409,7 +409,7 @@ impl Cli {
         }
         println!(
             "{}, {} bytes, lmcpp {}, llama.cpp {}\n",
-            server.model_name,
+            server.model_name(),
             self.model.metadata()?.len(),
             env!("CARGO_PKG_VERSION"),
             server.props()?.build_info.unwrap_or_default(),

@@ -1,6 +1,7 @@
 // top-level error for the public API
 
 #[derive(serde::Serialize, Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum LmcppError {
     #[error(transparent)]
     Process(#[from] crate::server::process::error::ProcessError),
