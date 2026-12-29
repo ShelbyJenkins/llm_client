@@ -17,9 +17,12 @@
 
 # lmcpp
 
-Run [llama.cpp's `llama-server`](https://github.com/ggml-org/llama.cpp/tree/b13368/tools/server) from Rust.
+Run [llama.cpp's `llama-server`](https://github.com/ggml-org/llama.cpp/tree/b13805/tools/server) from Rust.
 You supply a local GGUF model. On first use, lmcpp selects a backend, downloads
 the server and caches it. Later launches reuse the installation.
+The default is the [b13805 nightly](https://github.com/ggml-org/llama.cpp/releases/tag/b13805).
+To use a different build, set `LmcppToolChain::builder().repo_tag("b13368")`
+or pass `--repo-tag b13368` to the CLI.
 
 [Website](https://shelbyjenkins.github.io/llm_client/) |
 [API reference](https://docs.rs/lmcpp/0.2.0/lmcpp/) |
@@ -157,6 +160,18 @@ programs reach the same server over HTTP.
 
 `completion_stream()`, `completions_stream()`, `infill_stream()`, `open_ai_v1_*_stream()`
 and `anthropic_v1_messages_stream()` return the reply piece by piece, as a `ResponseStream`.
+
+### Grouped embeddings and prompt caching
+
+With `embeddings_only(true)` and mean, CLS or last pooling, use
+`EmbeddingsRequest::pool_groups` to embed selected ranges of one text input.
+Each group returns one vector. Ranges use token positions by default or UTF-8
+byte offsets with `PoolUnit::Byte`. The end position is exclusive.
+
+Set `ServerArgs::cache_disk` to a `DiskCache` to keep prompts evicted from RAM
+across restarts. This experimental feature requires the RAM cache. Choose a
+private directory because the files contain readable prompt tokens. Set
+`max_size_mib` to limit disk usage. The default is unlimited.
 
 ## Supported platforms
 

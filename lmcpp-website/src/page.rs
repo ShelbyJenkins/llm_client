@@ -109,6 +109,7 @@ pub fn InBrowser() -> Element {
 
 #[component]
 pub fn Layout(page: Page) -> Element {
+    let tag = Code::LLAMA_CPP_TAG;
     rsx! {
         header {
             div {
@@ -152,18 +153,24 @@ pub fn Layout(page: Page) -> Element {
         footer {
             div {
                 p {
-                    "lmcpp is MIT licensed. Everything here was checked on 26 December 2026. The main sources:"
+                    "lmcpp is MIT licensed. The default server in lmcpp 0.2 is the llama.cpp nightly build {tag}."
                 }
                 p { class: "sources",
                     a { href: Code::RESULTS, "our speed results" }
-                    a { href: "https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-arch.cpp",
-                        "llama.cpp’s model types"
+                    a { href: "https://github.com/ggml-org/llama.cpp/blob/{tag}/src/llama-arch.cpp",
+                        "GGUF architecture names"
                     }
-                    a { href: "https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/README.md",
+                    a { href: "https://github.com/ggml-org/llama.cpp/blob/{tag}/tools/server/README.md",
                         "llama-server’s documentation"
                     }
-                    a { href: "https://github.com/ggml-org/llama.cpp/blob/b13368/docs/multimodal/tts.md",
-                        "llama.cpp’s voice models"
+                    a { href: "https://github.com/ggml-org/llama.cpp/blob/{tag}/tools/mtmd/mtmd.cpp#L1072-L1627",
+                        "image and audio projectors"
+                    }
+                    a { href: "https://github.com/ggml-org/llama.cpp/blob/{tag}/docs/multimodal/tts.md",
+                        "speech models"
+                    }
+                    a { href: "https://github.com/ggml-org/llama.cpp/blob/{tag}/common/common.cpp#L1191-L1210",
+                        "decision models"
                     }
                     a { href: "https://github.com/EricLBuehler/mistral.rs/blob/v0.9.5/docs/src/content/docs/reference/gguf-support.md",
                         "mistral.rs and GGUF"
@@ -179,10 +186,11 @@ pub fn Layout(page: Page) -> Element {
     }
 }
 
-/// lmcpp's code on GitHub.
+/// Sources for the site and the server it describes.
 pub struct Code;
 
 impl Code {
+    pub const LLAMA_CPP_TAG: &str = "b13805";
     pub const REPOSITORY: &str = "https://github.com/ShelbyJenkins/llm_client";
     pub const RESULTS: &str =
         "https://github.com/ShelbyJenkins/llm_client/blob/main/lmcpp/benches/RESULTS.md";

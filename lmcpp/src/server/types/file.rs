@@ -114,6 +114,12 @@ impl AsRef<Path> for ValidDir {
     }
 }
 
+impl Arg for ValidDir {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        command.arg(&self.0);
+    }
+}
+
 impl TryFrom<PathBuf> for ValidDir {
     type Error = LmcppError;
     fn try_from(value: PathBuf) -> LmcppResult<Self> {

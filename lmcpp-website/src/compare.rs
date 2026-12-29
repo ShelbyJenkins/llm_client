@@ -6,6 +6,7 @@ use crate::needs::{Answer, Example, Fit, Group, Need};
 
 #[component]
 pub fn Compare() -> Element {
+    let tag = crate::page::Code::LLAMA_CPP_TAG;
     let mut picked = use_signal(BTreeSet::<&'static str>::new);
 
     let needs: Vec<&'static Need> = Group::ALL
@@ -170,11 +171,11 @@ pub fn Compare() -> Element {
                         }
                         p {
                             b { "Check your model’s format." }
-                            " lmcpp uses local GGUF files supported by your version of llama.cpp. The default server in lmcpp 0.2 is b13368. mistral.rs 0.9.5 documents 34 GGUF model types and also loads original Hugging Face files."
+                            " lmcpp uses local GGUF files supported by your version of llama.cpp. The default server in lmcpp 0.2 is {tag}. mistral.rs 0.9.5 documents 34 GGUF model types and also loads original Hugging Face files."
                         }
                         p {
-                            b { "Voice is a strength of llama.cpp." }
-                            " It speaks with more than a dozen models, Qwen3-TTS and Kokoro among them, and takes audio input with more than 20 model types. mistral.rs speaks with one model, Dia. lmcpp has calls for text to speech and for speech to text."
+                            b { "lmcpp can transcribe recordings and generate speech." }
+                            " llama.cpp documents 13 text-to-speech models, including Qwen3-TTS and Kokoro. mistral.rs 0.9.5 offers Dia."
                         }
                         p {
                             b { "Against vLLM, it’s about who you serve." }

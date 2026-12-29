@@ -246,7 +246,7 @@ impl ServerBackend {
             Some(output) => output,
             None => listing.insert(Self::list_devices(server, hint)?),
         };
-        // b13368 prints a heading followed by indented device rows or "(none)".
+        // --list-devices prints a heading followed by indented device rows or "(none)".
         let mut lines = output.lines();
         if !lines.any(|line| line.trim() == "Available devices:") {
             return Err(LmcppError::ServerLaunch(format!(

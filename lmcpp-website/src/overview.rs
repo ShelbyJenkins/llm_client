@@ -4,6 +4,7 @@ use crate::page::Page;
 
 #[component]
 pub fn Overview() -> Element {
+    let tag = crate::page::Code::LLAMA_CPP_TAG;
     rsx! {
         section { id: "top",
             div {
@@ -28,35 +29,35 @@ pub fn Overview() -> Element {
                 div { class: "uses",
                     h2 { "What your app can use it for" }
                     ul {
-                        Use { name: "Text", models: "Over 150 model types",
+                        Use { name: "Text", models: "Llama, Qwen and Gemma",
                             "Completions, chat, tool calls and JSON that follows your schema, whole or streamed."
                         }
                         Use {
                             name: "Images as input",
-                            models: "Over 50 model types",
+                            models: "58 vision projector types",
                             "Ask about photos, read documents and scans."
                         }
                         Use {
                             name: "Audio as input",
-                            models: "Over 20 model types",
+                            models: "Over 20 audio projector types",
                             "Turn speech into text, or ask about a recording."
                         }
                         Use {
                             name: "Speech as output",
-                            models: "13 voice models",
+                            models: "13 text-to-speech models",
                             "Turn text into spoken audio."
                         }
                         Use {
                             name: "Embeddings and reranking",
-                            models: "Over 10 model types",
-                            "Search by meaning, and sort results by how well they fit."
+                            models: "EmbeddingGemma and BGE",
+                            "Embed selected parts of a document, search by meaning and rerank the results."
                         }
-                        Use { name: "Decisions", models: "Over 12 models",
-                            "Choose, score or answer yes or no, with probabilities instead of text."
+                        Use { name: "Decisions", models: "18 decision model types",
+                            "Choose, score or answer yes or no. LFM3-D1 can also locate objects in images."
                         }
                     }
                     p { class: "quiet",
-                        "These counts describe llama.cpp b13368, the default in lmcpp 0.2. Supported tasks depend on the model, and some models do several jobs."
+                        "llama.cpp {tag} lists 191 GGUF architecture names, including aliases and helper models. Supported tasks depend on the model. For images or audio, use the matching projector file (mmproj) to turn the input into embeddings."
                     }
                 }
             }

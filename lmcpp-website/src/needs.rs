@@ -262,7 +262,7 @@ impl Group {
         },
         Self {
             name: "Features",
-            shared: "All four stream answers, understand images, handle chat with tool calls, keep answers to a JSON schema, take several requests at once, and can offer an address that works like OpenAI’s and Anthropic’s. llama.cpp still labels image, audio and video input experimental. Images, audio and speech worked when we tested them through lmcpp.",
+            shared: "All four stream answers, understand images, handle chat with tool calls, keep answers to a JSON schema, take several requests at once, and can offer an address that works like OpenAI’s and Anthropic’s. llama.cpp labels multimodal input experimental.",
             needs: &[
                 need(
                     "Many users at once",
@@ -281,7 +281,7 @@ impl Group {
                 need(
                     "Audio as input",
                     [
-                        yes("Over 20 model types"),
+                        yes("Recordings with a matching projector"),
                         limits("Three model families"),
                         yes(""),
                         yes("Over 20 model types"),
@@ -290,7 +290,7 @@ impl Group {
                 need(
                     "Video as input",
                     [
-                        limits("Needs ffmpeg"),
+                        limits("Needs ffmpeg and ffprobe"),
                         limits("Some models, needs ffmpeg"),
                         no(""),
                         yes("Over 40 model types"),
@@ -308,7 +308,7 @@ impl Group {
                 need(
                     "Text to speech",
                     [
-                        yes("Over a dozen models"),
+                        yes("13 text-to-speech models"),
                         limits("Dia only"),
                         limits("Few models"),
                         limits("Separate project vLLM-Omni"),
@@ -348,7 +348,7 @@ impl Group {
                 need(
                     "Saving processed prompts",
                     [
-                        yes(""),
+                        yes("Manual saves or an experimental disk cache"),
                         no(""),
                         limits("MLX models only"),
                         limits("GPU only, set up at start"),
@@ -396,7 +396,7 @@ impl Group {
                 need(
                     "Chat page in the browser",
                     [
-                        yes(""),
+                        yes("With a downloaded server"),
                         yes(""),
                         no("Desktop app instead"),
                         no("Terminal chat instead"),

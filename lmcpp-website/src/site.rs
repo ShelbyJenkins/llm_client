@@ -112,7 +112,10 @@ impl Site {
             let length = html[from..].find(end).expect("the end of the tag") + end.len();
             html.replace_range(from..from + length, "");
         }
-        assert!(!html.contains(".js"), "a page without a program loads one");
+        assert!(
+            !html.contains("<script") && !html.contains(r#"as="script""#),
+            "a page without a program loads one"
+        );
         html
     }
 

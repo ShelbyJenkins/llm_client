@@ -72,9 +72,9 @@
 //! The crate ships with a tiny companion binary,
 //!
 //! ```text
-//! $ lmcpp-toolchain-cli install  --backend vulkan --repo-tag b13368
-//! $ lmcpp-toolchain-cli validate --backend vulkan --repo-tag b13368
-//! $ lmcpp-toolchain-cli remove   --backend vulkan --repo-tag b13368
+//! $ lmcpp-toolchain-cli install  --backend vulkan --repo-tag b13805
+//! $ lmcpp-toolchain-cli validate --backend vulkan --repo-tag b13805
+//! $ lmcpp-toolchain-cli remove   --backend vulkan --repo-tag b13805
 //! ```
 //!
 //! ensuring the same functionality is available from the shell.
@@ -98,9 +98,9 @@ use crate::{
     },
 };
 
-/// https://github.com/ggml-org/llama.cpp/releases/tag/b13368
-/// 2026/12/16
-const LLAMA_CPP_DEFAULT_TAG: &str = "b13368";
+/// https://github.com/ggml-org/llama.cpp/releases/tag/b13805
+/// 2026/12/29
+const LLAMA_CPP_DEFAULT_TAG: &str = "b13805";
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub const LMCPP_SERVER_EXECUTABLE: &str = "llama-server";

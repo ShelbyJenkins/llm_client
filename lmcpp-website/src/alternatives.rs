@@ -2,6 +2,7 @@ use dioxus::prelude::*;
 
 #[component]
 pub fn Alternatives() -> Element {
+    let tag = crate::page::Code::LLAMA_CPP_TAG;
     rsx! {
         section { id: "else", class: "white",
             div {
@@ -19,7 +20,7 @@ pub fn Alternatives() -> Element {
                     }
                     Alternative {
                         name: "llama-server",
-                        href: "https://github.com/ggml-org/llama.cpp/tree/master/tools/server",
+                        href: "https://github.com/ggml-org/llama.cpp/blob/{tag}/tools/server/README.md",
                         "The server has its own computer or container, serves programs in several languages, switches between models, or needs API keys or the ROCm, SYCL or OpenVINO builds for AMD and Intel."
                     }
                     Alternative {
@@ -42,7 +43,7 @@ pub fn Alternatives() -> Element {
 }
 
 #[component]
-fn Alternative(name: &'static str, href: &'static str, children: Element) -> Element {
+fn Alternative(name: &'static str, href: String, children: Element) -> Element {
     rsx! {
         div {
             h3 {

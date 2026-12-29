@@ -27,7 +27,7 @@
 use std::{
     fmt::{self, Display},
     net::{IpAddr, Ipv4Addr},
-    num::{NonZeroU16, NonZeroU64},
+    num::{NonZeroU16, NonZeroU32, NonZeroU64},
     ops::Not,
     path::{Path, PathBuf},
 };
@@ -425,6 +425,26 @@ pub struct ServerArgs {
     #[arg(flag = "--no-kv-offload")]
     pub no_kv_offload: bool,
 
+    /// Map sparse attention keys and values to a file in this directory.
+    /// Requires a supported model on Linux or macOS.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { ValidDir::new(path) })]
+    #[arg(option = "--kv-offload-dir")]
+    pub kv_offload_dir: Option<ValidDir>,
+
+    // Reject a configured directory on platforms where the server cannot map the cache.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[doc(hidden)]
+    #[builder(skip)]
+    #[serde(default, skip_serializing)]
+    pub kv_offload_dir: (),
+
+    /// Activation precision. The server uses f32 where the model or device lacks bf16 support.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--act-type")]
+    pub act_type: Option<ActivationType>,
+
     /// Data type to use for the **key** part of the KV cache. Options include `f32`,
     /// `f16`, `bf16` (and various quantized types like `q4_0`, `q5_1`, etc.). Using
     /// lower precision or quantized types can save memory at some accuracy cost.  
@@ -460,6 +480,11 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--cache-ram")]
     pub cache_ram: Option<i64>,
+
+    /// Persist prompts evicted from RAM across restarts. Ignored with the RAM cache off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--cache-disk")]
+    pub cache_disk: Option<DiskCache>,
 
     /// Don't reuse the last prompt for requests that don't set `cache_prompt`.
     #[serde(default, skip_serializing_if = "<&bool>::not")]
@@ -544,6 +569,19 @@ pub struct ServerArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--moe-cache-mib")]
     pub moe_cache_mib: Option<u64>,
+
+    /// Host RAM in MiB for expert weights read from disk. A positive value requires
+    /// a nonzero `moe_cache_mib` or `moe_cache_fit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--moe-cache-host-mib")]
+    pub moe_cache_host_mib: Option<u32>,
+
+    /// Choose unset expert placement, cache, loading, thread and batch settings
+    /// from the available memory and CPUs.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    #[builder(default)]
+    #[arg(flag = "--moe-cache-fit")]
+    pub moe_cache_fit: bool,
 
     /// Share of the experts missing in a full cache that the CPU computes itself, from 0
     /// to 1 (default 0).
@@ -925,6 +963,11 @@ pub struct ServerArgs {
     #[arg(flag = "--no-jinja")]
     pub no_jinja: bool,
 
+    /// Add tool-choice hints to chat prompts by default (on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[arg(option = "--prompt-hints")]
+    pub prompt_hints: Option<OnOff>,
+
     /// Select how the server handles `<think> … </think>` tags in model
     /// output.  
     ///  
@@ -1303,6 +1346,50 @@ pub struct HttpAccess {
 impl HttpAccess {
     fn localhost() -> IpAddr {
         Ipv4Addr::LOCALHOST.into()
+    }
+}
+
+/// Experimental disk prompt cache. Its file format can change between server releases.
+/// Anyone with access to the cache can recover the prompts from the stored tokens.
+#[derive(Serialize, Deserialize, Debug, Clone, Builder)]
+pub struct DiskCache {
+    /// Directory for cached prompts, created if missing.
+    #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { ValidDir::new(path) })]
+    pub directory: ValidDir,
+
+    /// Evict the least recently used files above this limit in MiB (default unlimited).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_size_mib: Option<NonZeroU32>,
+
+    /// Minimum tokens to save or recover from a prompt (default 1024).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_tokens: Option<u32>,
+}
+
+impl Arg for DiskCache {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        self.directory.append_arg(command);
+        if let Some(limit) = self.max_size_mib {
+            limit.get().append_option("--cache-disk-max-size", command);
+        }
+        self.min_tokens
+            .append_option("--cache-disk-min-tokens", command);
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivationType {
+    F32,
+    Bf16,
+}
+
+impl Arg for ActivationType {
+    fn append_arg(&self, command: &mut std::process::Command) {
+        command.arg(match self {
+            Self::F32 => "f32",
+            Self::Bf16 => "bf16",
+        });
     }
 }
 

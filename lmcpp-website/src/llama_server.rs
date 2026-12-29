@@ -67,8 +67,8 @@ pub fn LlamaServer() -> Element {
             "Not offered",
         ),
         (
-            "A path prefix, your own static files, preset chat page settings",
-            "Not offered",
+            "A path prefix, your own static files and startup settings for Llama Chat",
+            "No startup flags for these. On loopback, the built-in chat page can save settings in ui.json",
         ),
     ];
 
@@ -105,7 +105,7 @@ pub fn LlamaServer() -> Element {
                     Step {
                         name: "Setting it up",
                         yourself: "The settings are strings. A misspelled one doesn’t show until the server starts and quits with an error.",
-                        lmcpp: "193 settings are typed fields, so a misspelled one doesn’t compile. That covers most of llama-server’s options, not all.",
+                        lmcpp: "ServerArgs has typed fields for context size, tool-choice hints and the experimental disk cache for prompts. A misspelled field won’t compile.",
                     }
                     Step {
                         name: "Checking the graphics card",

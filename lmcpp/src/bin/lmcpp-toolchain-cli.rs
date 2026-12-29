@@ -46,9 +46,9 @@
 //! ## Examples
 //! Install, validate and remove the same Vulkan cache entry.
 //! ```bash
-//! lmcpp-toolchain-cli --root /tmp/campion install  --repo-tag b13368 --backend vulkan
-//! lmcpp-toolchain-cli --root /tmp/campion validate --repo-tag b13368 --backend vulkan
-//! lmcpp-toolchain-cli --root /tmp/campion remove   --repo-tag b13368 --backend vulkan
+//! lmcpp-toolchain-cli --root /tmp/campion install  --repo-tag b13805 --backend vulkan
+//! lmcpp-toolchain-cli --root /tmp/campion validate --repo-tag b13805 --backend vulkan
+//! lmcpp-toolchain-cli --root /tmp/campion remove   --repo-tag b13805 --backend vulkan
 //! ```
 //!
 //! ---

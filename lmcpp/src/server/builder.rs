@@ -151,7 +151,7 @@ impl PreparedServer {
         }
         for device in weights {
             let id = device.name.as_str();
-            // b13368 hides the individual GPU IDs in tensor mode, even on one GPU.
+            // The server can hide the individual GPU IDs in tensor mode, even on one GPU.
             let meta = tensor
                 && !selected.is_empty()
                 && (id.eq_ignore_ascii_case("Meta()")

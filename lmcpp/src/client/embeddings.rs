@@ -49,7 +49,7 @@ impl LmcppServer {
 
 /// Request body for **`POST /embedding`** (single) *and*
 /// **`POST /embeddings`** (batch).
-#[derive(Builder, Debug, Clone, Serialize, Deserialize)]
+#[derive(Builder, Debug, Clone, Serialize)]
 #[builder(derive(Debug, Clone), finish_fn(vis = "", name = build_internal))]
 pub struct EmbeddingsRequest {
     /// A single string, an array of strings *or* a text with images, audio or video to embed.
@@ -59,6 +59,45 @@ pub struct EmbeddingsRequest {
     /// Overrides `embd_normalize` of the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embd_normalize: Option<i32>,
+
+    /// One vector per group of half-open ranges in a single text input.
+    /// Requires `embeddings_only` with `pooling` set to mean, cls or last.
+    /// The server checks token bounds and the limit of 64 spans after splitting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_groups: Option<Vec<Vec<[usize; 2]>>>,
+
+    /// Positions in `pool_groups` default to tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_unit: Option<PoolUnit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PoolUnit {
+    /// Positions from `/tokenize` with `add_special` enabled.
+    Token,
+    /// UTF-8 byte offsets. Includes every token that overlaps the range.
+    Byte,
+}
+
+impl<'de> Deserialize<'de> for EmbeddingsRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields {
+            input: EmbeddingInput,
+            embd_normalize: Option<i32>,
+            pool_groups: Option<Vec<Vec<[usize; 2]>>>,
+            pool_unit: Option<PoolUnit>,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        Self::builder()
+            .input(fields.input)
+            .maybe_embd_normalize(fields.embd_normalize)
+            .maybe_pool_groups(fields.pool_groups)
+            .maybe_pool_unit(fields.pool_unit)
+            .build()
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 impl<S: embeddings_request_builder::IsComplete> EmbeddingsRequestBuilder<S> {
@@ -82,6 +121,42 @@ impl<S: embeddings_request_builder::IsComplete> EmbeddingsRequestBuilder<S> {
             _ => {}
         }
 
+        if let Some(groups) = &req.pool_groups {
+            let limit = match (&req.input, req.pool_unit) {
+                (EmbeddingInput::Single(text), Some(PoolUnit::Byte)) => text.len(),
+                (EmbeddingInput::Single(_), _) => usize::MAX,
+                (EmbeddingInput::Batch(inputs), None | Some(PoolUnit::Token))
+                    if inputs.len() == 1 =>
+                {
+                    usize::MAX
+                }
+                _ => {
+                    return Err(LmcppError::InvalidConfig {
+                        field: "input",
+                        reason: "pool_groups requires one text input, a string for byte offsets"
+                            .into(),
+                    });
+                }
+            };
+            if groups.is_empty()
+                || groups.iter().any(|group| {
+                    group.is_empty()
+                        || group
+                            .iter()
+                            .any(|[start, end]| start >= end || *end > limit)
+                })
+            {
+                return Err(LmcppError::InvalidConfig {
+                    field: "pool_groups",
+                    reason: "expected non-empty groups of non-empty [start, end) ranges within the input".into(),
+                });
+            }
+        } else if req.pool_unit.is_some() {
+            return Err(LmcppError::InvalidConfig {
+                field: "pool_unit",
+                reason: "requires pool_groups".into(),
+            });
+        }
         Ok(req)
     }
 }
@@ -231,7 +306,8 @@ pub struct EmbeddingResponse {
 
     /// Embedding vectors.
     ///
-    /// *If pooling ≠ `none`*: a **single** vector of length `dim`  
+    /// With `pool_groups`, one vector per group in request order.
+    /// Otherwise, a **single** vector of length `dim` for pooled embeddings.
     /// *If pooling = `none`*: one vector **per input token**  
     /// (shape `[n_tokens][dim]`), matching llama.cpp output.
     pub embedding: Vec<Vec<f32>>,

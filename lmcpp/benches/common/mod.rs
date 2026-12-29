@@ -113,7 +113,7 @@ impl Machine {
             None
         };
         for gpu in inventory.as_ref().unwrap_or(&self.server).devices() {
-            // b13368 lists "name (total MiB, available MiB free)".
+            // --list-devices lists "name (total MiB, available MiB free)".
             let (name, memory) = gpu
                 .description
                 .rsplit_once(" (")

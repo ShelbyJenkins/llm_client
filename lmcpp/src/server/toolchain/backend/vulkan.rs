@@ -1,6 +1,6 @@
 //! Lmcpp - Vulkan detection
 //! ========================
-//! Check b13368's prerequisites without creating a logical device.
+//! Check llama.cpp's prerequisites without creating a logical device.
 
 use ash::vk;
 
@@ -36,7 +36,7 @@ impl ServerBackend {
         let mut devices = unsafe { instance.enumerate_physical_devices() }.map_err(|e| {
             Self::vulkan_doubtful(format!("Could not enumerate Vulkan devices: {e}"))
         })?;
-        // b13368 uses every explicit index verbatim, bypassing GPU filtering and deduplication.
+        // llama.cpp uses every explicit index verbatim, bypassing GPU filtering and deduplication.
         let mask = std::env::var_os("GGML_VK_VISIBLE_DEVICES");
         if let Some(indices) = &mask {
             let mut visible = Vec::new();
