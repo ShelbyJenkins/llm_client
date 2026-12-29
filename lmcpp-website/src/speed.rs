@@ -7,8 +7,7 @@ use std::collections::BTreeSet;
 
 #[component]
 pub fn Speed() -> Element {
-    const DOWNLOAD_AND_RUN: &str =
-        "git clone --branch lmcpp-b13368 https://github.com/YOUR-NAME/llm_client
+    const DOWNLOAD_AND_RUN: &str = "git clone https://github.com/YOUR-NAME/llm_client
 cd llm_client
 cargo bench --bench throughput -- /full/path/to/Qwen3-4B-Q4_K_M.gguf";
 
