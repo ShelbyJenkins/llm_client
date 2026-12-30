@@ -15,9 +15,11 @@ pub fn Get() -> Element {
                 }
                 pre { tabindex: 0, "cargo add lmcpp@0.2" }
                 p {
-                    "Already storing data with rkyv 0.8? Check the "
+                    "Upgrading from 0.1? Read "
+                    a { href: "https://docs.rs/lmcpp/0.2.0/lmcpp/#upgrading-from-01", "what to change" }
+                    " first. If you already store data with rkyv 0.8, also check the "
                     a { href: "https://docs.rs/lmcpp/0.2.0/lmcpp/#compatibility", "archive format requirements" }
-                    " before upgrading."
+                    "."
                 }
                 div { class: "actions",
                     a { class: "action", href: "https://docs.rs/lmcpp/0.2.0/lmcpp/", "Read the Rust docs" }

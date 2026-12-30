@@ -105,7 +105,7 @@ pub fn LlamaServer() -> Element {
                     Step {
                         name: "Setting it up",
                         yourself: "The settings are strings. A misspelled one doesn’t show until the server starts and quits with an error.",
-                        lmcpp: "ServerArgs has typed fields for context size, tool-choice hints and the experimental disk cache for prompts. A misspelled field won’t compile.",
+                        lmcpp: "ServerArgs has typed fields for context size, tool-choice hints and the experimental disk cache for prompts. A misspelled field won’t compile. lmcpp also checks your settings and the model file before it downloads or starts a server.",
                     }
                     Step {
                         name: "Checking the graphics card",
@@ -122,12 +122,18 @@ pub fn LlamaServer() -> Element {
                         name: "Talking to it",
                         running: true,
                         yourself: "You pick a free port or a socket path. Then you write the requests and the streaming, or bring a client that has them.",
-                        lmcpp: "There are Rust calls for chat, streaming, several requests at once, embeddings, reranking, speech to text, text to speech and saved prompts. They go over a private socket, so there’s no port to pick and nothing open to the network unless you ask for it.",
+                        lmcpp: "There are Rust calls for chat, streaming, several requests at once, embeddings of a whole text or selected parts, reranking, speech to text, text to speech and saved prompts. Completion and embedding requests are checked before they’re sent. All calls go over a private socket, so there’s no port to pick and nothing open to the network unless you ask for it.",
+                    }
+                    Step {
+                        name: "Measuring it",
+                        running: true,
+                        yourself: "llama-server reports timings with its answers. You collect them, count the failures, and work out speed and latency for each model.",
+                        lmcpp: "Turn on the request log, and lmcpp records speed, latency, reused prompt tokens and failures for your Rust calls. You get a report for each model, in your program or on the command line. The log stays on your computer and holds no prompts or answers.",
                     }
                     Step {
                         name: "Stopping it",
                         yourself: "Rust doesn’t stop a child process when its value goes away. You have to stop it on every way out of your program, crashes included, or it keeps running.",
-                        lmcpp: "Call server.stop() for each server, then lmcpp::shutdown() once to close the registry. Dropping a server stops its process but leaves registration cleanup to a later launch.",
+                        lmcpp: "Call server.stop() for each server, then lmcpp::shutdown() once at the end. If your code never gets there, the server still ends with the Rust value. It also ends if your program crashes or is killed, on Linux, macOS and Windows. A later launch cleans up its registration.",
                     }
                 }
                 p {

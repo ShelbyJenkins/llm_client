@@ -1188,8 +1188,22 @@ tbody tr:last-child :is(th, td) {
     }
 }
 
-#get pre {
-    line-height: 26px;
+#get {
+    > div > p {
+        max-width: 44em;
+    }
+
+    h2 {
+        font-size: clamp(28px, 3vw, 38px);
+    }
+
+    .intro:not(:first-child) {
+        padding-top: 20px;
+    }
+
+    pre {
+        line-height: 26px;
+    }
 }
 
 /* Smaller screens and fingers */
