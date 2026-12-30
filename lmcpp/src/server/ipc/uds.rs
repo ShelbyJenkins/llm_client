@@ -1106,7 +1106,7 @@ mod tests {
         ];
 
         for case in cases {
-            let sock_path = UdsClient::endpoint(&case.name, None).expect("should get a free path");
+            let sock_path = UdsClient::endpoint(case.name, None).expect("should get a free path");
             let _srv = spawn_uds_server(&sock_path, case.http.as_bytes(), case.keep_open);
 
             let mut client = UdsClient::dummy();

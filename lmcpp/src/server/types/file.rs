@@ -118,6 +118,7 @@ impl<'a> TryFrom<&'a Path> for ValidDir {
     }
 }
 
+#[allow(unknown_lints, reason = "Clippy 1.100 lacks the following lint")]
 #[expect(
     clippy::try_from_instead_of_from_str,
     reason = "Conversion may create a directory on disk"
@@ -189,7 +190,7 @@ impl ValidFile {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&self, std::fs::Permissions::from_mode(0o755))
+            std::fs::set_permissions(self, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| LmcppError::file_system("make executable", &self.0, e))?;
         }
         Ok(())
@@ -264,6 +265,7 @@ impl<'a> TryFrom<&'a Path> for ValidFile {
     }
 }
 
+#[allow(unknown_lints, reason = "Clippy 1.100 lacks the following lint")]
 #[expect(
     clippy::try_from_instead_of_from_str,
     reason = "Validation accesses the filesystem"
