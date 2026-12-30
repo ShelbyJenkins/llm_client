@@ -876,6 +876,11 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::server::ipc::ServerClientExt;
+    use crate::server::process::tests_helpers::retry_in_use;
+
+    fn stop_closed(client: &UdsClient) -> Result<()> {
+        retry_in_use(|e| matches!(e, ClientError::Setup { .. }), || client.stop())
+    }
 
     /// ────────────────────────────────────────────────────────────────────────
     /// Tiny one-shot Unix-domain HTTP server used by several scenarios below.
@@ -929,7 +934,7 @@ mod tests {
             io::ErrorKind::TimedOut
         );
         drop((peer, reply, listener));
-        client.stop().unwrap();
+        stop_closed(&client).unwrap();
     }
 
     #[test]
@@ -977,7 +982,7 @@ mod tests {
         assert!(matches!(owner.stop(), Err(ClientError::Setup { .. })));
         drop(listener);
         assert_eq!(SocketId::at(&path).unwrap(), Some(id));
-        owner.stop().unwrap();
+        stop_closed(&owner).unwrap();
         assert!(!path.try_exists().unwrap());
 
         let stopped_server = || {
@@ -987,7 +992,7 @@ mod tests {
             drop(owner.open_stream(Duration::from_secs(1)).unwrap());
             owner
         };
-        stopped_server().stop().unwrap();
+        stop_closed(&stopped_server()).unwrap();
         assert!(!path.try_exists().unwrap(), "dead socket was left behind");
 
         // A new owner has bound the path but may not yet be listening.

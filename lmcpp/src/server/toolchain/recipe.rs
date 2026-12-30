@@ -634,6 +634,14 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::server::process::tests_helpers::retry_in_use;
+
+    fn when_unlocked<T>(attempt: impl Fn() -> LmcppResult<T>) -> LmcppResult<T> {
+        retry_in_use(
+            |e| matches!(e, LmcppError::FileSystem { source, .. } if source.kind() == ErrorKind::WouldBlock),
+            attempt,
+        )
+    }
 
     fn recipe(root: &Path, mode: InstallMode, if_missing: IfMissing) -> LmcppResult<LmcppRecipe> {
         let mut args = ArgSet::default();
@@ -744,7 +752,7 @@ mod tests {
                 Err(LmcppError::Fingerprint { .. })
             ));
             assert!(matches!(
-                reopened.remove(),
+                when_unlocked(|| reopened.remove()),
                 Err(LmcppError::Fingerprint { .. })
             ));
             assert_eq!(std::fs::read(untracked).unwrap(), b"other");
@@ -788,7 +796,7 @@ mod tests {
             let waiter = download()?;
             let sibling = tmp.path().join(&first.version).join("unrelated");
             std::fs::write(&sibling, b"keep").unwrap();
-            waiting.remove()?;
+            when_unlocked(|| waiting.remove())?;
             assert!(!dirs.bin.exists() && !dirs.working.exists());
             assert!(first.key.read_existing(tmp.path())?.is_none());
             // This caller constructed its recipe before the other caller removed the tree.
@@ -797,11 +805,11 @@ mod tests {
             assert_eq!(std::fs::read(sibling).unwrap(), b"keep");
 
             // Retry a removal interrupted after deleting only the working directory.
-            let lock = waiter.lock_file(Access::Remove)?;
+            let lock = when_unlocked(|| waiter.lock_file(Access::Remove))?;
             waiter.invalidate(&waiter.key.load(tmp.path())?.unwrap())?;
             dirs.working.remove()?;
             drop(lock);
-            download()?.remove()?;
+            when_unlocked(|| download()?.remove())?;
             assert!(first.key.read_existing(tmp.path())?.is_none());
         }
         Ok(())

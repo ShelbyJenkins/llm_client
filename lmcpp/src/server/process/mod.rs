@@ -54,4 +54,20 @@ pub(in crate::server) mod tests_helpers {
         command.stdin(Stdio::piped()).stdout(Stdio::null());
         command
     }
+
+    // A process that another test is starting holds copies of our sockets and
+    // locks until it execs, so they can stay in use briefly after we close them.
+    pub fn retry_in_use<T, E>(
+        in_use: impl Fn(&E) -> bool,
+        attempt: impl Fn() -> Result<T, E>,
+    ) -> Result<T, E> {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match attempt() {
+                Err(e) if in_use(&e) && Instant::now() < deadline => std::thread::yield_now(),
+                result => return result,
+            }
+        }
+    }
 }
