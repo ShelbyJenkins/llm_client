@@ -913,6 +913,14 @@ mod tests {
         })
     }
 
+    fn stop_listener(listener: Socket) {
+        // A concurrent fork can keep the listener open until exec. On Linux,
+        // shutdown stops new connections through all copies of the descriptor.
+        #[cfg(target_os = "linux")]
+        listener.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(listener);
+    }
+
     #[test]
     fn startup_deadline_applies_even_when_more_data_is_ready() {
         let client = UdsClient::new("budget", None, RequestTimeout::default()).unwrap();
@@ -933,7 +941,8 @@ mod tests {
             reply.read(&mut ping).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
-        drop((peer, reply, listener));
+        drop((peer, reply));
+        stop_listener(listener);
         stop_closed(&client).unwrap();
     }
 
@@ -980,7 +989,10 @@ mod tests {
         drop(owner.open_stream(Duration::from_secs(1)).unwrap());
         let id = owner.socket_id().unwrap();
         assert!(matches!(owner.stop(), Err(ClientError::Setup { .. })));
-        drop(listener);
+        // Model a child holding the listener between fork and exec.
+        #[cfg(target_os = "linux")]
+        let _inherited = listener.try_clone().unwrap();
+        stop_listener(listener);
         assert_eq!(SocketId::at(&path).unwrap(), Some(id));
         stop_closed(&owner).unwrap();
         assert!(!path.try_exists().unwrap());
@@ -990,6 +1002,7 @@ mod tests {
             let listener = bind();
             listener.listen(1).unwrap();
             drop(owner.open_stream(Duration::from_secs(1)).unwrap());
+            stop_listener(listener);
             owner
         };
         stop_closed(&stopped_server()).unwrap();
