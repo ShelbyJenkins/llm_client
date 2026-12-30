@@ -876,6 +876,11 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::server::ipc::ServerClientExt;
+    use crate::server::process::tests_helpers::retry_in_use;
+
+    fn stop_closed(client: &UdsClient) -> Result<()> {
+        retry_in_use(|e| matches!(e, ClientError::Setup { .. }), || client.stop())
+    }
 
     /// ────────────────────────────────────────────────────────────────────────
     /// Tiny one-shot Unix-domain HTTP server used by several scenarios below.
@@ -908,6 +913,14 @@ mod tests {
         })
     }
 
+    fn stop_listener(listener: Socket) {
+        // A concurrent fork can keep the listener open until exec. On Linux,
+        // shutdown stops new connections through all copies of the descriptor.
+        #[cfg(target_os = "linux")]
+        listener.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(listener);
+    }
+
     #[test]
     fn startup_deadline_applies_even_when_more_data_is_ready() {
         let client = UdsClient::new("budget", None, RequestTimeout::default()).unwrap();
@@ -928,8 +941,9 @@ mod tests {
             reply.read(&mut ping).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
-        drop((peer, reply, listener));
-        client.stop().unwrap();
+        drop((peer, reply));
+        stop_listener(listener);
+        stop_closed(&client).unwrap();
     }
 
     #[test]
@@ -975,9 +989,12 @@ mod tests {
         drop(owner.open_stream(Duration::from_secs(1)).unwrap());
         let id = owner.socket_id().unwrap();
         assert!(matches!(owner.stop(), Err(ClientError::Setup { .. })));
-        drop(listener);
+        // Model a child holding the listener between fork and exec.
+        #[cfg(target_os = "linux")]
+        let _inherited = listener.try_clone().unwrap();
+        stop_listener(listener);
         assert_eq!(SocketId::at(&path).unwrap(), Some(id));
-        owner.stop().unwrap();
+        stop_closed(&owner).unwrap();
         assert!(!path.try_exists().unwrap());
 
         let stopped_server = || {
@@ -985,9 +1002,10 @@ mod tests {
             let listener = bind();
             listener.listen(1).unwrap();
             drop(owner.open_stream(Duration::from_secs(1)).unwrap());
+            stop_listener(listener);
             owner
         };
-        stopped_server().stop().unwrap();
+        stop_closed(&stopped_server()).unwrap();
         assert!(!path.try_exists().unwrap(), "dead socket was left behind");
 
         // A new owner has bound the path but may not yet be listening.
@@ -1088,7 +1106,7 @@ mod tests {
         ];
 
         for case in cases {
-            let sock_path = UdsClient::endpoint(&case.name, None).expect("should get a free path");
+            let sock_path = UdsClient::endpoint(case.name, None).expect("should get a free path");
             let _srv = spawn_uds_server(&sock_path, case.http.as_bytes(), case.keep_open);
 
             let mut client = UdsClient::dummy();

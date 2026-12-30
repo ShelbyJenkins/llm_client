@@ -188,7 +188,8 @@ pub(in crate::server) mod identity {
         pub fn start(pid: u32) -> Result<Option<u64>> {
             use nix::{errno::Errno, sys::signal::kill};
 
-            match kill(Self::unix_pid(pid)?, None) {
+            let target = Self::unix_pid(pid)?;
+            match kill(target, None) {
                 Err(Errno::ESRCH) => return Ok(None),
                 Err(Errno::EPERM) => {
                     return Err(ProcessError::PermissionDenied {
@@ -204,9 +205,15 @@ pub(in crate::server) mod identity {
                 }
                 Ok(()) => {}
             }
-            Self::birth(pid).map_err(|source| ProcessError::CommandFailed {
-                action: "read start time of",
-                source: source.into(),
+            Self::birth(pid).or_else(|source| {
+                // The parent can collect an exited process right after the probe.
+                if kill(target, None) == Err(Errno::ESRCH) {
+                    return Ok(None);
+                }
+                Err(ProcessError::CommandFailed {
+                    action: "read start time of",
+                    source: source.into(),
+                })
             })
         }
 
@@ -248,7 +255,7 @@ pub(in crate::server) mod identity {
                 if libc::proc_pidinfo(
                     pid as i32,
                     libc::PROC_PIDTBSDINFO,
-                    0,
+                    1, // Include zombies, which the probe reports as alive.
                     info.as_mut_ptr().cast(),
                     size,
                 ) != size
@@ -427,7 +434,7 @@ mod tests {
         let pid = child.id();
         let alive = pid_alive(pid);
         child.kill().unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let zombie = {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while matches!(pid_alive(pid), Ok(true)) && std::time::Instant::now() < deadline {
@@ -437,9 +444,21 @@ mod tests {
         };
         child.wait().unwrap();
         assert!(alive?);
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         assert!(!zombie.0? && !zombie.1, "a zombie is no longer running");
         assert!(!pid_alive(pid)?);
+
+        // The parent can also collect the process during a check.
+        #[cfg(unix)]
+        {
+            let mut child = waiting_shell().spawn().unwrap();
+            let pid = child.id();
+            child.kill().unwrap();
+            let parent = std::thread::spawn(move || child.wait().unwrap());
+            while !parent.is_finished() {
+                pid_alive(pid)?;
+            }
+        }
         Ok(())
     }
 }

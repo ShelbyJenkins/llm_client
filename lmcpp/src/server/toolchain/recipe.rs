@@ -452,7 +452,7 @@ impl LmcppRecipe {
         Ok(record)
     }
 
-    fn lock_file(&self, access: Access) -> LmcppResult<(File, MutexGuard<'_, ()>)> {
+    fn lock_file(&self, access: Access) -> LmcppResult<InstallationLock<'_>> {
         let lock_path = self.root_dir.join(format!("{}.lock", self.version));
         let guard = match access {
             Access::Install | Access::Validate => {
@@ -492,7 +492,10 @@ impl LmcppRecipe {
             }
         };
         match locked {
-            Ok(true) => Ok((file, guard)),
+            Ok(true) => Ok(InstallationLock {
+                file,
+                _guard: guard,
+            }),
             Ok(false) => Err(LmcppError::file_system(
                 "installation is in use by another process",
                 lock_path,
@@ -503,6 +506,21 @@ impl LmcppRecipe {
                 lock_path,
                 e,
             )),
+        }
+    }
+}
+
+struct InstallationLock<'a> {
+    file: File,
+    _guard: MutexGuard<'a, ()>,
+}
+
+impl Drop for InstallationLock<'_> {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the file open until exec. Release the
+        // filesystem lock explicitly before letting another thread proceed.
+        if let Err(e) = FileExt::unlock(&self.file) {
+            crate::error!("Failed to release installation lock: {e}");
         }
     }
 }
@@ -634,6 +652,14 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::server::process::tests_helpers::retry_in_use;
+
+    fn when_unlocked<T>(attempt: impl Fn() -> LmcppResult<T>) -> LmcppResult<T> {
+        retry_in_use(
+            |e| matches!(e, LmcppError::FileSystem { source, .. } if source.kind() == ErrorKind::WouldBlock),
+            attempt,
+        )
+    }
 
     fn recipe(root: &Path, mode: InstallMode, if_missing: IfMissing) -> LmcppResult<LmcppRecipe> {
         let mut args = ArgSet::default();
@@ -744,7 +770,7 @@ mod tests {
                 Err(LmcppError::Fingerprint { .. })
             ));
             assert!(matches!(
-                reopened.remove(),
+                when_unlocked(|| reopened.remove()),
                 Err(LmcppError::Fingerprint { .. })
             ));
             assert_eq!(std::fs::read(untracked).unwrap(), b"other");
@@ -788,7 +814,7 @@ mod tests {
             let waiter = download()?;
             let sibling = tmp.path().join(&first.version).join("unrelated");
             std::fs::write(&sibling, b"keep").unwrap();
-            waiting.remove()?;
+            when_unlocked(|| waiting.remove())?;
             assert!(!dirs.bin.exists() && !dirs.working.exists());
             assert!(first.key.read_existing(tmp.path())?.is_none());
             // This caller constructed its recipe before the other caller removed the tree.
@@ -797,22 +823,22 @@ mod tests {
             assert_eq!(std::fs::read(sibling).unwrap(), b"keep");
 
             // Retry a removal interrupted after deleting only the working directory.
-            let lock = waiter.lock_file(Access::Remove)?;
+            let lock = when_unlocked(|| waiter.lock_file(Access::Remove))?;
             waiter.invalidate(&waiter.key.load(tmp.path())?.unwrap())?;
             dirs.working.remove()?;
             drop(lock);
-            download()?.remove()?;
+            when_unlocked(|| download()?.remove())?;
             assert!(first.key.read_existing(tmp.path())?.is_none());
         }
         Ok(())
     }
 
     #[test]
-    fn in_process_lock_blocks_second_thread() {
+    fn installation_lock_blocks_only_while_held() {
         let tmp = tempdir().unwrap();
         let build = || recipe(tmp.path(), InstallMode::Build, IfMissing::Create).unwrap();
         let first = build();
-        let _lock = first.lock_file(Access::Install).unwrap();
+        let lock = first.lock_file(Access::Install).unwrap();
         let recipe = build();
         assert!(Arc::ptr_eq(&first.lock, &recipe.lock));
         let (send, receive) = std::sync::mpsc::channel();
@@ -826,6 +852,12 @@ mod tests {
                 .unwrap()
         );
         worker.join().unwrap();
+
+        // A forked child may still hold its copy when removal starts.
+        #[cfg(unix)]
+        let _inherited = lock.file.try_clone().unwrap();
+        drop(lock);
+        let _removal = first.lock_file(Access::Remove).unwrap();
     }
 
     #[test]

@@ -245,7 +245,12 @@ mod tests {
             InfillRequest::builder()
                 .input_prefix("Hello, ")
                 .input_suffix(" world!")
-                .completion(CompletionRequest::builder().prompt("Hello, world!").build())
+                .completion(
+                    CompletionRequest::builder()
+                        .prompt("Hello, world!")
+                        .n_predict(100)
+                        .build(),
+                )
                 .build(),
         )?;
         println!("Infill response: {:#?}", response);
