@@ -1,3 +1,9 @@
+//! lmcpp - Server slots
+//! ====================
+//!
+//! [`LmcppServer::slots`] lists the server slots. Set `slot_save_path` on
+//! [`ServerArgs`](crate::ServerArgs) for save, restore and erase operations.
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

@@ -1,5 +1,5 @@
-//! Server Process - Termination
-//! ============================
+//! lmcpp process termination
+//! =========================
 //!
 //! Discovery uses executable names and, for a single client, its socket argument.
 //! Linux and Windows bind signals to native process handles. On macOS a PID
@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::{error::*, pid::identity::ProcessIdentity, *};
 
-/// Stop the process running this executable with the given socket as its host.
+/// Find a process matching the executable name and socket argument and wait
+/// for it to stop. Returns [`ProcessError::NoSuchProcess`] if none matches.
 pub fn kill_by_client(executable_name: &str, host: &str) -> Result<()> {
     let patterns: &[&[&str]] = &[&["--host", host], &["-h", host]];
     let missing = || ProcessError::NoSuchProcess {
@@ -112,7 +113,8 @@ fn kill_pids(targets: &[ProcessIdentity], polite_wait: Duration) -> Result<()> {
     })
 }
 
-/// Send a polite termination signal to the process identified by the caller.
+/// Send `SIGTERM` without waiting for exit. The caller must verify the PID
+/// still identifies the intended process.
 #[cfg(unix)]
 pub fn kill_pid(pid: u32) -> Result<()> {
     signal_pid(pid, nix::sys::signal::Signal::SIGTERM, None)
@@ -186,11 +188,14 @@ fn signal_pid(pid: u32, signal: nix::sys::signal::Signal, expected: Option<u64>)
     }
 }
 
+/// Request termination without waiting for exit. The caller must verify
+/// the PID still identifies the intended process.
 #[cfg(windows)]
 pub fn kill_pid(pid: u32) -> Result<()> {
     terminate(pid, None)
 }
 
+/// Equivalent to [`kill_pid`] on Windows.
 #[cfg(windows)]
 pub fn force_kill_pid(pid: u32) -> Result<()> {
     terminate(pid, None)

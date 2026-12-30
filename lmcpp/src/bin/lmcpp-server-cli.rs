@@ -1,24 +1,19 @@
-//! Lmcpp Server CLI — Binary crate entry‑point
-//! ===========================================
+//! lmcpp server CLI
+//! ================
 //!
-//! Thin, ergonomic command‑line wrapper around the `lmcpp` orchestration layer.
-//! Its job is to **locate or install** a `llama.cpp` server binary, **spawn**
-//! the process, and then **block until the model is healthy** – all
-//! from one command.  In addition it exposes a few convenience sub‑commands for
-//! everyday operations such as listing or terminating running servers.
+//! Start a local GGUF model on a Unix-domain socket. The CLI prints the socket
+//! path after loading and waits for Ctrl-C or server exit. The load budget
+//! defaults to 120 seconds after spawn.
 //!
-//! ## Typical usage
 //! ```text
-//! # Start a local model
-//! $ lmcpp-server-cli --backend vulkan -m ./google_gemma-3-1b-it-qat-Q4_K_M.gguf
-//!
-//! # Maintenance helpers
-//! $ lmcpp-server-cli pids      # list running servers
-//! $ lmcpp-server-cli kill-all  # send SIGTERM to all servers
-//! $ lmcpp-server-cli report requests.holobase --json
+//! lmcpp-server-cli -m ./model.gguf
+//! lmcpp-server-cli pids
+//! lmcpp-server-cli report requests.holobase --json
 //! ```
 //!
-//! After loading the model, the CLI waits for Ctrl-C or server exit.
+//! `report` reads an existing log from the Rust recorder without launching
+//! a model. `pids` finds servers by executable name. `kill-all` also stops
+//! matching servers that were started outside lmcpp.
 
 // cargo run --bin lmcpp-server-cli -- -m <path>
 
@@ -40,7 +35,7 @@ use lmcpp::{
 #[derive(Debug, Parser)]
 #[command(name = "lmcpp-server-cli", version, subcommand_negates_reqs = true)]
 struct Cli {
-    /// Re‑use all “recipe” flags from the tool‑chain CLI
+    /// Server installation and backend options
     #[command(flatten)]
     recipe: RecipeSpec,
 
@@ -61,7 +56,7 @@ enum Cmd {
     /// Show PIDs of all running llama.cpp servers
     Pids,
 
-    /// Send a terminate signal to every running server process
+    /// Stop all matching llama-server processes, including servers started outside lmcpp
     KillAll,
 
     /// Summarize an existing request log without starting a server
@@ -77,6 +72,7 @@ enum Cmd {
 
 #[derive(Debug, Args)]
 struct Budgets {
+    /// Seconds allowed for startup checks after spawning the server
     #[arg(long, default_value_t = 120)]
     load_budget_secs: u32,
 }

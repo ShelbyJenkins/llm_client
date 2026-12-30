@@ -1,3 +1,9 @@
+//! lmcpp native completions
+//! ========================
+//!
+//! Use [`LmcppServer::completion`] for one answer or [`LmcppServer::completions`]
+//! for several answers to the same prompt. Both have streaming variants.
+
 use std::num::NonZeroU32;
 
 use serde::Serialize;
@@ -13,6 +19,8 @@ use crate::{
 };
 
 impl LmcppServer {
+    /// Send one prompt to `/completion` and wait for the answer. The client calls
+    /// [`CompletionRequest::validate`] before sending the request.
     pub fn completion<A: CompletionRequestProvider>(
         &self,
         request: A,
@@ -30,8 +38,8 @@ impl LmcppServer {
         )
     }
 
-    /// Like [`Self::completion`], but returns the text piece by piece. The last piece has
-    /// `stop: Some(true)`, the settings and the timings.
+    /// Stream one answer. By default the final piece includes `stop: Some(true)`,
+    /// settings and timings. [`CompletionRequest::response_fields`] can omit them.
     pub fn completion_stream<A: CompletionRequestProvider>(
         &self,
         request: A,
@@ -50,9 +58,10 @@ impl LmcppServer {
         )
     }
 
-    /// `n` answers to the same prompt. Each counts as one of the parallel requests, so `n` can
-    /// be at most `parallel` in `ServerArgs`, and the call waits until there is room for all
-    /// at once.
+    /// Request `n` answers to one prompt. Each answer needs a slot, so `n` must fit
+    /// in `i32` and cannot exceed [`parallel`](crate::ServerArgs::parallel). The server
+    /// waits for enough free slots. A response array of the wrong length returns
+    /// [`ClientError::ResponseCount`].
     pub fn completions<A: CompletionRequestProvider>(
         &self,
         request: A,
@@ -83,8 +92,8 @@ impl LmcppServer {
         )
     }
 
-    /// Like [`Self::completions`], but returns the texts piece by piece, see
-    /// [`Self::completion_stream`]. The pieces of all answers are mixed, `index` tells them apart.
+    /// Stream several answers to one prompt. Pieces can arrive interleaved.
+    /// Use `index` to separate answers and `stop` to detect the end of each one.
     pub fn completions_stream<A: CompletionRequestProvider>(
         &self,
         request: A,
@@ -105,8 +114,8 @@ impl LmcppServer {
     }
 }
 
-/// Anything that can present a `&CompletionRequest` for the duration
-/// of one synchronous operation.
+/// Supplies a [`CompletionRequest`] for one call. Borrowing a builder clones it.
+/// Build once and pass `&request` to reuse the same settings without cloning.
 pub trait CompletionRequestProvider {
     /// Run `f` with a reference to the (possibly freshly-built) request.
     fn with_request<F, R>(self, f: F) -> R

@@ -1,3 +1,9 @@
+//! lmcpp tokenization
+//! ==================
+//!
+//! [`LmcppServer::tokenize`] returns token IDs, optionally paired with their
+//! text or bytes. Use the same model when sending those IDs back to the server.
+
 use std::ops::Not;
 
 use bon::Builder;
@@ -11,6 +17,8 @@ use crate::{
 };
 
 impl LmcppServer {
+    /// Tokenize text. Set `add_special(true)` to locate token ranges for
+    /// [`PoolUnit::Token`](crate::PoolUnit::Token) in grouped embeddings.
     pub fn tokenize<A: TokenizeRequestProvider>(
         &self,
         request: A,

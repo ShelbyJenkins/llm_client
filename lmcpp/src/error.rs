@@ -1,4 +1,10 @@
-// top-level error for the public API
+//! lmcpp errors
+//! ============
+//!
+//! Most launcher and inference methods return [`LmcppResult`]. Match
+//! [`LmcppError::InvalidConfig`] for rejected settings and [`LmcppError::Client`]
+//! for transport or response errors. Include a fallback arm for future variants.
+//! Request logs and reports return [`std::io::Result`].
 
 #[derive(serde::Serialize, Debug, thiserror::Error)]
 #[non_exhaustive]

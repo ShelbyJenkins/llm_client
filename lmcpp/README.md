@@ -3,14 +3,16 @@
 # lmcpp
 
 Run [llama.cpp's `llama-server`](https://github.com/ggml-org/llama.cpp/tree/b13805/tools/server) from Rust.
-You supply a local GGUF model. On first use, lmcpp selects a backend, downloads
-the server and caches it. Later launches reuse the installation.
-The default is the [b13805 nightly](https://github.com/ggml-org/llama.cpp/releases/tag/b13805).
-To use a different build, set `LmcppToolchain::builder().repo_tag("b13368")`
+Pass a local GGUF file to `ServerArgs::builder`. On the first launch,
+`LmcppServerLauncher` selects a backend and caches the server binary.
+Later launches reuse it. The default download is
+[llama.cpp nightly b13805](https://github.com/ggml-org/llama.cpp/releases/tag/b13805).
+To pin another release, use `LmcppToolchain::builder().repo_tag("b13368")`
 or pass `--repo-tag b13368` to the CLI.
 
 [Website](https://shelbyjenkins.github.io/llm_client/) |
 [API reference](https://docs.rs/lmcpp/0.2.0/lmcpp/) |
+[Upgrading from 0.1](#upgrading-from-01) |
 [crates.io](https://crates.io/crates/lmcpp) |
 [GitHub](https://github.com/ShelbyJenkins/llm_client)
 
@@ -56,15 +58,15 @@ fn run() -> LmcppResult<()> {
 }
 ```
 
-Call `stop()` on each server and `lmcpp::shutdown()` once at application exit.
-The example stops the server even when completion fails. Passing `shutdown()`
-to `Result::and` ensures it runs even if `run()` returns an error and preserves
-the first error.
+Call `stop()` on each server, then `lmcpp::shutdown()`
+once at application exit. The example stops the child even if the request
+fails. Passing `shutdown()` to `Result::and` runs it on either outcome and
+preserves the first error.
 
-Dropping a server terminates its child and leaves registration cleanup to a later launch.
-A fixed socket can be recovered after a crash if lmcpp recorded its identity on connection.
-If the child exits before that point, lmcpp leaves the socket in place and reports the path.
-Verify that no listener owns it before removing it.
+Dropping a server terminates the child and defers registration cleanup.
+After a crash, lmcpp can reclaim a fixed socket if it recorded the socket's
+identity. Otherwise it reports the path. Check that no listener owns the
+socket before removing it.
 
 ## Command-line tools
 
@@ -75,16 +77,97 @@ cargo install lmcpp --version 0.2.0 --locked
 lmcpp-server-cli -m /path/to/model.gguf
 ```
 
-`lmcpp-toolchain-cli` installs, validates and removes cached servers.
-`lmcpp-server-cli pids` lists running server processes.
+The server CLI prints the socket path and waits for Ctrl-C or server exit.
+`lmcpp-server-cli pids` lists server processes. `lmcpp-toolchain-cli` installs,
+validates and removes cached binaries. Set `LLAMA_CPP_INSTALL_DIR` to share a
+custom cache location between Rust and both tools. Use the Rust launcher to
+record requests and the CLI to [report on an existing log](#per-model-reports).
+
+## Talking to the server
+
+`LmcppServer` uses a Unix-domain socket, including on Windows. Each server
+gets its own socket by default. Configure `HttpAccess` with
+`ServerArgs::builder().http(...)` if another program needs a TCP port.
+HTTP defaults to loopback and has no API key.
+
+All launcher durations must be positive. The default `load_budget` starts
+after spawning and allows 45 seconds for startup. The server CLI uses 120
+seconds. `request_timeout` limits inactivity during a call to 180 seconds by
+default. Use `status()` to probe `/health` and `/props`.
+
+### Streaming
+
+Pass a completion builder directly or call `.build()` to reuse a request by
+reference. Opening a `ResponseStream` and reading each piece can both fail.
+Dropping the stream closes the connection.
+
+```rust
+use lmcpp::{CompletionRequest, LmcppResult, LmcppServer};
+
+fn stream(server: &LmcppServer) -> LmcppResult<()> {
+    let request = CompletionRequest::builder().prompt("Once upon a time").n_predict(64);
+    for piece in server.completion_stream(request)? {
+        if let Some(text) = piece?.content {
+            print!("{text}");
+        }
+    }
+    Ok(())
+}
+```
+
+For multiple answers, pass a `NonZeroU32` to `completions_stream()`.
+The pieces can interleave. Group them by `index`. The answer count cannot
+exceed the server's parallel slots.
+
+### Endpoints
+
+See the [endpoint reference](https://docs.rs/lmcpp/0.2.0/lmcpp/client/#endpoints)
+for routes, request types and results. Native methods such as `completion`
+accept typed requests. OpenAI-compatible chat and Anthropic messages accept
+`&serde_json::Value`.
+
+Set `metrics_endpoint(true)` for server metrics, `reranking(true)` for a
+reranking model and `slot_save_path(...)` for slot management. Server metrics
+are separate from the [local request log](#recording-requests-locally).
+
+### Grouped embeddings and prompt caching
+
+Launch an embedding model with `.embeddings_only(true).pooling(Pooling::Mean)`.
+CLS and last pooling also support groups. Specify half-open ranges in one
+input. Offsets count tokens by default. This example selects the UTF-8 byte
+ranges for Paris and Berlin and returns one vector for each city.
+
+```rust
+use lmcpp::{EmbeddingsRequest, LmcppResult, LmcppServer, PoolUnit};
+
+fn embed_places(server: &LmcppServer) -> LmcppResult<Vec<Vec<f32>>> {
+    let request = EmbeddingsRequest::builder()
+        .input("Paris and Berlin")
+        .pool_unit(PoolUnit::Byte)
+        .pool_groups(vec![vec![[0, 5]], vec![[10, 16]]])
+        .build()?;
+    Ok(server.embedding(request)?.embedding)
+}
+```
+
+Use b13805 or a compatible server. Some older builds, including b13368,
+silently pool the entire input. lmcpp rejects a grouped reply with the wrong
+vector layout as `InvalidConfig` for `pool_groups`.
+
+Set `.cache_disk(...)` on the server arguments to a `DiskCache` to save
+prompts evicted from RAM across restarts. This experimental feature requires
+the RAM cache. Choose a private directory because the files contain readable
+prompt tokens. The launcher creates the directory if needed. Set `max_size_mib`
+to limit disk usage. The default is unlimited.
 
 ## Recording requests locally
 
-Open a `RequestLog` and pass a clone to the launcher to record inference calls
-from this Rust handle. Recording is off by default. Direct HTTP requests,
-low-level client calls and server health checks bypass the recorder.
+Recording is off by default. Pass a clone of a `RequestLog` to the launcher
+to record calls through that Rust handle, including tokenization and
+detokenization. Direct HTTP requests, calls through `server.client()` and
+health checks bypass the recorder.
 
-```rust,no_run
+```rust
 use lmcpp::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -99,11 +182,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run(log: &RequestLog) -> Result<(), Box<dyn std::error::Error>> {
+    let labeled = log.clone()
+        .with_model_label("small-demo")
+        .with_hardware_label("desktop");
     let server = LmcppServerLauncher::builder()
         .server_args(ServerArgs::builder().model("model.gguf")?.build())
-        .request_log(log.clone().with_model_label("small-demo").with_hardware_label("desktop"))
+        .request_log(labeled)
         .load()?;
-    let reply = server.completion(CompletionRequest::builder().prompt("Once upon a time"));
+    let request = CompletionRequest::builder().prompt("Once upon a time").n_predict(64);
+    let reply = server.completion(request);
     let stopped = server.stop();
     eprintln!("{}", log.report()?);
     log.export_jsonl(std::io::stdout().lock())?;
@@ -113,44 +200,51 @@ fn run(log: &RequestLog) -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Each `lmcpp.request.v1` line is a `RequestMetrics` value. Use `log.for_each`
-to read the same snapshot as Rust values. Prompts, replies and error messages
-are excluded. **Keep the Holobase file private.** It maps each canonical model
-path, file size and modification time to a random `model_id` within that log.
-Moving or touching a file can change its ID. No model contents are hashed.
+`export_jsonl` writes the full snapshot, one
+`lmcpp.request.v1` record per line. Use `for_each`
+to read `RequestMetrics` values in commit order. Each call takes a new
+snapshot. Use `request_id` to deduplicate overlapping exports.
 
-The JSON export omits the lookup and paths. Optional model and hardware
-labels are exported verbatim. Without a hardware label, `log_id` identifies
-the log, even if you move it to another machine. Older rows and models with
-unavailable file metadata can lack a `model_id`.
+**Keep the Holobase file private.** It maps the canonical model path, file
+size and modification time to a random `model_id` within that log. Moving or
+touching a file can change its ID. No model contents are hashed. Older rows
+and files with missing metadata can lack a model ID.
 
-Client times include delays between stream reads. Server counters are optional.
-Finish or drop streams before exporting. Early drops are marked `abandoned`.
-If you filter native `response_fields`, keep `stop`, `index` and `timings`.
-Without a final stop marker, a drained stream is marked `incomplete`.
+Exports exclude the lookup, prompts, replies and error messages. Choose public
+labels carefully because both labels are exported verbatim. Without a nonblank
+hardware label, `log_id` identifies the log even after a move to another machine.
+The recorder never submits data automatically.
 
-A background writer buffers up to 1,024 samples. A full queue drops samples
-without failing inference. Check `log.dropped()` and `log.flush()`. Drop servers
-and streams before closing the last handle. If other clones might still be
-active, `log.try_close()` returns the handle in `TryCloseErr::InUse(log)` so
-you can retry. The file grows until you rotate it.
-Each export includes all committed records. Nothing is sent over the network.
+Finish or drop streams before reporting. Client timings include pauses between
+reads. Dropping a stream before all answers finish records `abandoned`.
+Reaching the end without all final markers records `incomplete`. Keep `stop`,
+`index` and `timings` when filtering native `response_fields`.
+
+The writer queues up to 1,024 samples. A full queue drops samples without
+failing inference. `flush()` waits for earlier writes
+and reports any loss since opening. Check `log.dropped()` for the count.
+Drop servers and streams before closing the log. If clones remain,
+`log.try_close()` returns the handle in `TryCloseErr::InUse` for a retry.
+The file grows until you rotate it.
 
 ### Per-model reports
 
-Use `log.report()?` for a snapshot that includes pending writes. To read a
-saved log without starting a server, use `RequestReport::read` or the CLI.
+`log.report()?` includes earlier writes queued by the
+handle and its clones. `RequestReport::read` and the CLI read committed
+records from an existing log without starting a server.
 
-```rust,no_run
+```rust
 use lmcpp::RequestReport;
 
 fn main() -> std::io::Result<()> {
     let report = RequestReport::read("requests.holobase")?;
-    println!("{} recorded calls", report.request_count());
+    println!("Recorded calls = {}", report.request_count());
     for model in report.models() {
         if let Some(rate) = model.mean_tps {
-            println!("{} averaged {rate:.1} tok/s over {} measured requests",
-                     model.name, model.measured_count);
+            println!(
+                "{} averaged {rate:.1} tok/s (measured calls = {})",
+                model.name, model.measured_count
+            );
         }
     }
     Ok(())
@@ -162,117 +256,19 @@ lmcpp-server-cli report requests.holobase
 lmcpp-server-cli report requests.holobase --json
 ```
 
-Each group separates model ID and size, hardware label or log ID, backend,
-context size and software versions. Without a model ID, the report uses the
-model label or, if absent, the session. Every call counts toward outcomes.
-Only completed requests with separate timings and at least two generated
-tokens per answer contribute to performance statistics.
+`request_count()` counts all recorded calls.
+`models()` separates model ID and size, hardware
+label or log ID, backend, context size and software versions. Without a model
+ID, the report groups by model label or, if absent, by server session.
 
-Mean TPS weights each request equally. Pooled TPS divides total decode steps
-by total server decode time. The first token of each answer comes from
-prompt processing and is excluded from both rates. The JSON report uses
-`lmcpp.report.v1` and returns `null` for unavailable measurements.
+Only completed calls with individual timings, positive decode time and at
+least two generated tokens per answer contribute to rates and latency.
+The first token of each answer comes from prompt processing. Each remaining
+token counts as one decode step.
 
-## Compatibility
-
-lmcpp uses Holobase to track installations and running servers. Holobase enables
-`unaligned`, `little_endian` and `pointer_width_32` on `rkyv` 0.8, even with
-lmcpp's default features disabled. Cargo combines these features with those of
-other users of the same `rkyv` version. Conflicting options such as `aligned`
-can prevent compilation. Changing the [archive format](https://docs.rs/rkyv/0.8.18/rkyv/#format-control)
-can make previously saved data unreadable or cause it to be misread.
-Check your format and migrate existing data with the old reader before upgrading.
-
-### Upgrading from 0.1
-
-- Supply a local GGUF with `.model(path)?` in place of `.hf_repo(...)` or a URL.
-  `ServerArgs.model` is now a required `LocalModelPath`. Saved configurations must
-  include a `model` field pointing to an existing file.
-- The server CLI takes `-m PATH`. The old `-l`, `-u`, default model and `--webui`
-  options are gone. For the web UI, pass an `HttpAccess` with a port and
-  `web_ui` enabled to `ServerArgs::builder().http(...)` and use a downloaded server.
-- Rename `LmcppToolChain` to `LmcppToolchain`, `LmcppBuildInstallMode` to
-  `InstallMode` and `LmcppBuildInstallStatus` to `InstallStatus`. Use
-  `InstallMode::Build` for source builds and `InstallMode::Download` (the default)
-  for prebuilt servers. Replace `BuildOrInstall` with an explicit choice.
-  Read toolchain settings through methods such as `repo_tag()` and `mode()`.
-- Previous `state.toml` records stay untouched. If an old installation occupies
-  the same tag and backend, set `LLAMA_CPP_INSTALL_DIR` to a fresh directory
-  or pass the existing executable to `custom_bin_path`. On Unix the managed
-  cache needs a filesystem that reports creation times.
-- Include a fallback arm when matching backends or errors. Available backends
-  depend on platform and features. `ComputeBackend::Metal` and
-  `LmcppToolchain::METAL_ON` are macOS-only.
-  Use `ComputeBackendConfig::Default` on macOS. Exchange settings as JSON or
-  TOML because numeric enum indices can differ between builds.
-- For `LmcppServer::server_status`, pass `server.client()`, the total
-  budget, the minimum time per answer and the retry delay. Custom `ServerClient`
-  implementations can provide `get_lines_within` for the optional memory report.
-- Use builders for server options and requests. Read the server through
-  `host()`, `model_name()`, `memory()`, `exit_status()` and `last_output()`.
-  Call `server.stop()` to shut down the process and release its socket.
-- Import process helpers from `lmcpp::server::process`, path types from
-  `lmcpp::server::types` and CLI options from `lmcpp::server::toolchain`.
-  Request provider traits live in their endpoint modules under `lmcpp::client`.
-- Pass checked tokens with `.prompt(TokenIds::new(ids)?)` or `.tokens(ids)?`
-  for detokenization. `LoraAdapter::id` is now `i32`.
-- Pass a `u32` up to `i32::MAX` to `.n_predict(...)`. `PredictionLimit::Unlimited`
-  sends `-1`, which inherits the server limit on b13805. Choose one output
-  constraint with `.grammar(...)` or `.json_schema(...)`.
-- Use `ServerArgs::validate()` and `CompletionRequest::validate()` to check
-  settings early. The launcher checks model files and options before installing
-  a server. Completion and embedding count mismatches now return
-  `LmcppError::Client(ClientError::ResponseCount { .. })`.
-
-## Talking to the server
-
-lmcpp sends requests over a Unix-domain socket on every supported platform,
-including Windows. Each server gets its own socket by default, so you don't
-need to choose a TCP port. Optional `HttpAccess` lets browsers and other
-programs reach the same server over HTTP.
-
-### Endpoints
-| HTTP Route          | Helper on `LmcppServer` | Request type            | Response type          |
-|---------------------|-------------------------|-------------------------|------------------------|
-| `POST /completion`  | `completion()`          | `CompletionRequest`   | `CompletionResponse` |
-| `POST /completion`  | `completions()`         | `CompletionRequest`   | `Vec<CompletionResponse>` |
-| `POST /infill`      | `infill()`              | `InfillRequest`       | `CompletionResponse` |
-| `POST /embedding`   | `embedding()`           | `EmbeddingsRequest`   | `EmbeddingResponse`  |
-| `POST /embeddings`  | `embeddings()`          | `EmbeddingsRequest`   | `EmbeddingsResponse` |
-| `POST /rerank`      | `rerank()`              | `RerankRequest`       | `RerankResponse`     |
-| `POST /tokenize`    | `tokenize()`            | `TokenizeRequest`     | `TokenizeResponse`   |
-| `POST /detokenize`  | `detokenize()`          | `DetokenizeRequest`   | `DetokenizeResponse` |
-| `POST /apply-template` | `apply_template()`  | `serde_json::Value`   | `String`               |
-| `GET  /props`       | `props()`               | –                       | `PropsResponse`      |
-| `GET /lora-adapters` | `lora_adapters()` | – | `Vec<LoadedLoraAdapter>` |
-| `POST /lora-adapters` | `set_lora_adapters()` | `&[LoraAdapter]` | – |
-| `GET  /metrics`     | `metrics()`             | –                       | `MetricsResponse`    |
-| `GET /slots` | `slots()` | – | `Vec<Slot>` |
-| `POST /slots/{id}`  | `save_slot()`, `restore_slot()`, `erase_slot()` | – | `SaveSlotResponse`, `RestoreSlotResponse`, `EraseSlotResponse` |
-| *custom*            | `status()` ¹            | –                       | `ServerStatus`       |
-| *Open AI*           | `open_ai_v1_*()`        | mostly `serde_json::Value` | mostly `serde_json::Value` |
-| `POST /v1/audio/transcriptions` | `open_ai_v1_audio_transcriptions()` | `TranscriptionRequest` | `serde_json::Value` |
-| *Anthropic*         | `anthropic_v1_*()`      | `serde_json::Value`   | mostly `serde_json::Value`  |
-| `POST /v1/systemone` | `v1_systemone()`       | `serde_json::Value`   | `serde_json::Value`  |
-
-¹ Internal helper for server health.
-
-`completion_stream()`, `completions_stream()`, `infill_stream()`, `open_ai_v1_*_stream()`
-and `anthropic_v1_messages_stream()` return the reply piece by piece, as a `ResponseStream`.
-
-### Grouped embeddings and prompt caching
-
-With `embeddings_only(true)` and mean, CLS or last pooling, use
-`EmbeddingsRequest::pool_groups` to embed selected ranges of one text input.
-Each group returns one vector. Ranges use token positions by default or UTF-8
-byte offsets with `PoolUnit::Byte`. The end position is exclusive.
-Use b13805 or a custom build with grouped pooling support. Older builds
-such as b13368 ignore the ranges and pool the entire input.
-
-Set `ServerArgs::cache_disk` to a `DiskCache` to keep prompts evicted from RAM
-across restarts. This experimental feature requires the RAM cache. Choose a
-private directory because the files contain readable prompt tokens. Set
-`max_size_mib` to limit disk usage. The default is unlimited.
+- `mean_tps` averages per-request rates, giving every measured request equal weight.
+- `pooled_tps` divides total decode steps by total server decode time.
+- `lmcpp.report.v1` uses `null` for unavailable measurements.
 
 ## Supported platforms
 
@@ -308,16 +304,10 @@ preference. CUDA comes first, then Vulkan on x64, then CPU. Source builds
 skip Vulkan. macOS uses Metal. An explicit backend or CUDA version disables
 fallback. Selecting CPU or Vulkan skips NVML.
 
-If NVIDIA hardware fails CUDA checks, lmcpp warns before trying Vulkan and
-reports the CUDA error if Vulkan is unavailable. Download, cache and process
-errors stop the operation. Set `CUDA_VISIBLE_DEVICES=-1` to skip CUDA during
-automatic selection.
-
-Without an NVIDIA GPU, or with CUDA skipped, automatic selection returns an error
-if Vulkan finds a discrete GPU it can't use, or if the downloaded server doesn't
-see the GPU. In other cases without working Vulkan, lmcpp warns and uses the CPU.
-A custom server then chooses its own device, also with a warning. Select CPU
-explicitly to avoid the error and the warnings.
+Download, cache and process errors stop the operation. An unusable GPU
+can also stop automatic selection. On Windows and Linux, select CPU
+explicitly to skip GPU detection. The Vulkan examples require the `vulkan`
+feature on x64 Windows or Linux.
 
 ```sh
 lmcpp-toolchain-cli install --backend vulkan
@@ -325,40 +315,81 @@ lmcpp-server-cli --backend vulkan -m /path/to/local/model.gguf
 ```
 
 ```rust
-use lmcpp::*;
+use lmcpp::{ComputeBackendConfig, LmcppResult, LmcppToolchain};
 
-let toolchain = LmcppToolchain::builder()
-    .compute_backend(ComputeBackendConfig::Vulkan)
-    .build()?;
-let prepared = toolchain.prepare()?;
-println!("{:?}", prepared.devices());
+fn main() -> LmcppResult<()> {
+    let toolchain = LmcppToolchain::builder()
+        .compute_backend(ComputeBackendConfig::Vulkan)
+        .build()?;
+    let prepared = toolchain.prepare()?;
+    println!("{:?}", prepared.devices());
+    Ok(())
+}
 ```
 
-Vulkan requires a prebuilt server, either the official download or a custom
-binary. Custom binaries ignore the build mode. For the official download,
-omit `--mode build` and `--cuda-version`. Compiling lmcpp needs no
-Vulkan SDK or driver. At runtime, the loader and GPU driver must support
-Vulkan 1.2 or newer. The GPU needs a compute queue and 16-bit storage buffer
-access. A software CPU device alone is insufficient. If a GPU is missing,
-check the driver and `GGML_VK_VISIBLE_DEVICES`. Each index in that list must
-identify a compatible GPU and appear only once.
+Vulkan needs a prebuilt binary and a compatible driver at runtime.
+Explicit GPU selection checks that the server reports model weights on the
+GPU unless you disable weight offload. See [backend selection](https://docs.rs/lmcpp/0.2.0/lmcpp/server/toolchain/#automatic-selection)
+for fallback rules, device checks and cache selection.
 
-`validate` and `remove` do not run the server. Automatic cache selection uses
-the hardware preference, which can differ from the backend used after fallback.
-To target one cache, specify its backend, tag, mode and CUDA version if applicable.
-For source builds, select the backend through `--backend` or `compute_backend`.
-The corresponding CMake switches are reserved.
+## Compatibility
 
-`install` and startup require `llama-server --list-devices` to report a device
-for the selected CUDA or Vulkan backend. `LmcppToolchain::prepare` returns
-the validated binary and device list for reuse. For a custom binary, the
-launcher enforces explicit CPU and pins the selected CUDA or Vulkan devices if
-the binary also lists others. If automatic selection reaches CPU, the custom
-server handles device selection and receives your device arguments unchanged.
-Explicit GPU requests require a memory report confirming that the GPU holds
-model weights.
-`device("none")` requests CPU only. `gpu_layers(0)` disables weight offload
-but can still use GPU compute buffers. Both skip the weight check.
+lmcpp uses Holobase to track installations and running servers. Holobase enables
+`unaligned`, `little_endian` and `pointer_width_32` on `rkyv` 0.8, even with
+lmcpp's default features disabled. Cargo combines these features with those of
+other users of the same `rkyv` version. Conflicting options such as `aligned`
+can prevent compilation. Changing the [archive format](https://docs.rs/rkyv/0.8.18/rkyv/#format-control)
+can make previously saved data unreadable or cause it to be misread.
+Check your format and migrate existing data with the old reader before upgrading.
+
+### Upgrading from 0.1
+
+- Supply a local GGUF with `.model(path)?` in place of `.hf_repo(...)` or a URL.
+  `ServerArgs.model` is now a required `LocalModelPath`. Saved configurations must
+  include a `model` field pointing to an existing file.
+- The server CLI takes `-m PATH`. The old `-l`, `-u`, default model and `--webui`
+  options are gone. For the web UI, pass an `HttpAccess` with a port and
+  `web_ui` enabled to `ServerArgs::builder().http(...)` and use a downloaded server.
+- Rename `LmcppToolChain` to `LmcppToolchain`, `LmcppBuildInstallMode` to
+  `InstallMode` and `LmcppBuildInstallStatus` to `InstallStatus`. Use
+  `InstallMode::Build` for source builds and `InstallMode::Download` (the default)
+  for prebuilt servers. Replace `BuildOrInstall` with an explicit choice.
+  For example, `LmcppToolchain::builder().build_from_source().build()?`
+  selects a source build, which requires CMake and a C++ compiler.
+  Read toolchain settings through methods such as `repo_tag()` and `mode()`.
+- Previous `state.toml` records stay untouched. If an old installation occupies
+  the same tag and backend, set `LLAMA_CPP_INSTALL_DIR` to a fresh directory
+  or pass the existing executable to `custom_bin_path`. On Unix the managed
+  cache needs a filesystem that reports creation times.
+- Include a fallback arm when matching backends or errors. Available backends
+  depend on platform and features. `ComputeBackend::Metal` and
+  `LmcppToolchain::METAL_ON` are macOS-only.
+  Use `ComputeBackendConfig::Default` on macOS. Exchange settings as JSON or
+  TOML because numeric enum indices can differ between builds.
+- Use the builders for server options and requests. Access server state through
+  `host()`, `model_name()`, `memory()`, `exit_status()` and `last_output()`.
+  Pass `server.client()` to `LmcppServer::server_status` with a total budget,
+  minimum answer time and retry delay. Custom `ServerClient`
+  implementations can provide `get_lines_within` for the memory report.
+- Import process helpers from `lmcpp::server::process`,
+  path types from `lmcpp::server::types` and CLI options from
+  `lmcpp::server::toolchain`. Request provider traits
+  live in their endpoint modules under `lmcpp::client`.
+- Pass checked token IDs with `.prompt(TokenIds::new(ids)?)` for completion
+  or `.tokens(ids)?` for detokenization. `LoraAdapter` and `LoadedLoraAdapter`
+  use `i32` IDs.
+- On `CompletionRequest` use `.n_predict(64)` with a `u32` up to `i32::MAX`.
+  `PredictionLimit::Unlimited` sends `-1`, which inherits the server limit
+  on b13805. The `ServerArgs` builder takes an `i64` from `-1` through
+  `i32::MAX` for `n_predict`.
+- Choose `.grammar(...)` or `.json_schema(...)` on the completion builder.
+  `CompletionConstraint` keeps the two options mutually exclusive.
+- Construct embeddings with `EmbeddingsRequest::builder().input(text).build()?`.
+  Read the settings with `input()`, `pool_groups()` and `pool_unit()`.
+- Use `ServerArgs::validate` and `CompletionRequest::validate` for early
+  checks. The launcher checks model files and options before installation.
+  Unexpected counts for blocking batches or ungrouped embeddings return
+  `LmcppError::Client(ClientError::ResponseCount { .. })`.
 
 ## Testing and benchmarks
 

@@ -1,3 +1,9 @@
+//! lmcpp generation settings
+//! =========================
+//!
+//! [`Prompt`] supplies text, media or checked token IDs. A native completion
+//! request sends [`SamplingParams`] as top-level JSON fields.
+
 use bon::Builder;
 use cmdstruct::Arg;
 use serde::{Deserialize, Serialize};
@@ -54,6 +60,8 @@ pub struct MediaPrompt {
 pub struct TokenIds(Vec<i32>);
 
 impl TokenIds {
+    /// Reject negative IDs and values above `i32::MAX`. The same checks apply
+    /// when deserializing a JSON array or setting detokenization inputs.
     pub fn new(tokens: impl IntoIterator<Item = impl TryInto<i32>>) -> LmcppResult<Self> {
         tokens
             .into_iter()
@@ -97,6 +105,8 @@ pub struct LoraAdapter {
     pub scale: f32,
 }
 
+/// Settings reported by the server. The fields present depend on the endpoint.
+/// Use [`CompletionRequest`](crate::CompletionRequest) to configure a new request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GenerationSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,24 +149,17 @@ pub struct GenerationSettings {
     pub sampling: SamplingParams,
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-//  Sampling parameters (all knobs that influence *how* tokens are chosen)
-// ──────────────────────────────────────────────────────────────────────────────
+/// Controls how the server chooses tokens. Pass
+/// `SamplingParams::builder().temperature(0.0).build()` to the completion
+/// builder's `sampling` method for greedy sampling with the default sampler chain.
+/// Omitted fields inherit the server's settings.
 #[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 #[builder(on(String, into))]
 #[builder(derive(Debug, Clone))]
 pub struct SamplingParams {
     // ───────────────────────── basic samplers ────────────────────────────────
-    /// Temperature to control randomness in sampling.
-    ///
-    /// Higher values (e.g. `1.0` and above) produce more random output, while
-    /// lower values (e.g. `0.2`) make the output more deterministic and focused.
-    /// When using temperature, recommended values are typically between
-    /// `0.1` and `2.0`.  
-    /// *Default:* `0.8`.  
-    /// *Note:* If a negative temperature is given, the model will instead use
-    /// greedy sampling, i.e. always pick the highest‑probability token (you can
-    /// still request probabilities via `n_probs` in that case).
+    /// Higher values increase randomness. The default is `0.8`. With the
+    /// default sampler chain, zero selects the most probable remaining token.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
 
@@ -216,10 +219,8 @@ pub struct SamplingParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repeat_penalty: Option<f32>,
 
-    /// Last-N repetition penalty context length.
-    ///
-    /// Only the last `repeat_last_n` tokens are considered when applying the repetition penalty. For example, if set to 64, the model will look at the 64 most recent tokens to penalize repeats. If set to `0`, repetition penalty is disabled entirely.
-    /// Default: `64`.
+    /// Recent tokens considered for the repetition penalty. The default is 64.
+    /// Use zero to disable the window. The request accepts `0..=i32::MAX`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repeat_last_n: Option<i64>,
 
@@ -259,10 +260,8 @@ pub struct SamplingParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dry_allowed_length: Option<u64>,
 
-    /// DRY penalty window (last-N tokens to consider for repetition).
-    ///
-    /// Determines how far back the model looks for repeated sequences when applying the DRY penalty. `0` disables DRY repetition checking entirely.
-    /// Default: `64`.
+    /// Recent tokens considered for the DRY penalty. The default is 64.
+    /// Use zero to disable the window. The request accepts `0..=i32::MAX`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dry_penalty_last_n: Option<i64>,
 
@@ -359,7 +358,7 @@ pub struct SamplingParams {
     pub min_keep: Option<u32>,
 
     // ───────────────────── sampler chain & reproducibility ───────────────────
-    /// Sampler identifiers, encoded the same way the CLI/server expects.
+    /// Ordered sampler chain. See [`Sampler`] for the default order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub samplers: Option<Vec<Sampler>>,
 
@@ -369,8 +368,8 @@ pub struct SamplingParams {
 
     /// Random seed for generation.
     ///
-    /// If you want reproducible results, set this to a specific integer. Use `-1` to randomize on each request.
-    /// Default: `-1` (random seed, different each run).
+    /// Set a fixed seed in `0..u32::MAX` for repeatable sampling. The server
+    /// treats `-1` and `u32::MAX` as requests for a random seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
 }
@@ -421,7 +420,7 @@ pub enum Sampler {
     Penalties,
     TopNSigma,
     AdaptiveP,
-    /// Needs a sampler such as `TopK` before it, or it takes minutes for each token.
+    /// Put a filter such as [`Self::TopK`] first to reduce the number of candidates.
     Infill,
     /// Any sampler we don’t recognise yet (future-proofing).
     #[serde(other)]

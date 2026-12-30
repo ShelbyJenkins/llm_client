@@ -1,3 +1,9 @@
+//! lmcpp LoRA adapters
+//! ===================
+//!
+//! Read adapter IDs with [`LmcppServer::lora_adapters`]. Use the same IDs in
+//! [`LoraAdapter`] to set scales globally or for one completion.
+
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize, de::IgnoredAny};

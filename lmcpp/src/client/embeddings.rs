@@ -1,3 +1,9 @@
+//! lmcpp native embeddings
+//! =======================
+//!
+//! [`LmcppServer::embedding`] embeds one input. [`LmcppServer::embeddings`]
+//! also accepts batches. Both support pooling selected ranges of one text.
+
 use bon::bon;
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +16,8 @@ use crate::{
 };
 
 impl LmcppServer {
-    /// Single-input embedding call
+    /// Embed one input. A batch with more than one input fails before transmission.
+    /// For grouped pooling the single response contains one vector per group.
     pub fn embedding<A: EmbeddingsRequestProvider>(
         &self,
         request: A,
@@ -36,7 +43,8 @@ impl LmcppServer {
         })
     }
 
-    /// Batch embedding call
+    /// Return one response per input. A different response count returns
+    /// [`ClientError::ResponseCount`].
     pub fn embeddings<A: EmbeddingsRequestProvider>(
         &self,
         request: A,
@@ -103,8 +111,19 @@ impl LmcppServer {
     }
 }
 
-/// Request body for **`POST /embedding`** (single) *and*
-/// **`POST /embeddings`** (batch).
+/// Build a native embedding request with `EmbeddingsRequest::builder().input(text).build()?`.
+/// A batch must contain at least one string, and each string must be nonempty.
+///
+/// To embed selected ranges, set `pool_groups` on the builder. For example,
+/// `.pool_groups(vec![vec![[0, 3]], vec![[3, 6]]]).pool_unit(PoolUnit::Byte)`
+/// requests two vectors from a single string of at least six bytes. Each group
+/// needs at least one nonempty range with an exclusive end. Byte offsets require
+/// a string. Token positions also accept a one-element batch.
+///
+/// The builder and JSON deserializer enforce the same grouping rules. Omit
+/// optional pooling fields instead of sending null. The server checks token
+/// bounds and pooling support. A server that ignores groups can return an
+/// incompatible vector count, which the client rejects.
 #[derive(Debug, Clone, Serialize)]
 pub struct EmbeddingsRequest {
     input: EmbeddingInput,
@@ -169,6 +188,7 @@ impl EmbeddingsRequest {
             .map(|groups| groups.pool_groups.as_slice())
     }
 
+    /// The explicitly selected unit. When omitted, groups use token positions.
     pub fn pool_unit(&self) -> Option<PoolUnit> {
         self.pooling.as_ref().and_then(|groups| groups.pool_unit)
     }
@@ -307,7 +327,8 @@ impl From<&[String]> for EmbeddingInput {
     }
 }
 
-/// Anything that can present a `&EmbeddingsRequest` for one synchronous call.
+/// Supplies an owned or borrowed request or complete builder. When passed a
+/// builder, the endpoint propagates any validation error before sending.
 pub trait EmbeddingsRequestProvider {
     fn with_request<F, R>(self, f: F) -> LmcppResult<R>
     where
@@ -402,12 +423,9 @@ pub struct EmbeddingResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<u32>,
 
-    /// Embedding vectors.
-    ///
-    /// With `pool_groups`, one vector per group in request order.
-    /// Otherwise, a **single** vector of length `dim` for pooled embeddings.
-    /// *If pooling = `none`*: one vector **per input token**  
-    /// (shape `[n_tokens][dim]`), matching llama.cpp output.
+    /// One vector per group in request order with `pool_groups`. Otherwise
+    /// pooled inputs return a single vector and `none` returns one vector per
+    /// input token. Each vector has the model's embedding dimension.
     pub embedding: Vec<Vec<f32>>,
 }
 

@@ -1,5 +1,5 @@
-//! Server Process - Discovery and liveness
-//! =======================================
+//! lmcpp process discovery
+//! =======================
 //!
 //! The OS supplies live process identities. A database entry can outlive its child.
 
@@ -9,6 +9,8 @@ use sysinfo::{ProcessRefreshKind, RefreshKind, UpdateKind};
 
 use super::error::*;
 
+/// Snapshot visible processes matching the executable name, including
+/// servers started outside lmcpp.
 pub fn get_all_server_pids(executable_name: &str) -> Vec<u32> {
     let sys = sysinfo::System::new_with_specifics(
         RefreshKind::nothing().with_processes(
@@ -45,6 +47,8 @@ fn runs_executable(process: &sysinfo::Process, executable_name: &str) -> bool {
     process.name() == executable_name
 }
 
+/// Find one matching executable with any of the supplied argument sequences.
+/// A socket after `--host` or `-h` also matches a combined socket and IP argument.
 pub fn get_server_pid_by_cmd_args(executable_name: &str, patterns: &[&[&str]]) -> Option<u32> {
     let sys = sysinfo::System::new_with_specifics(
         RefreshKind::nothing().with_processes(
@@ -81,6 +85,7 @@ fn argv_contains_sequence(cmd: &[OsString], seq: &[&str]) -> bool {
         })
 }
 
+/// Check whether a PID is live. The OS may have reused it since discovery.
 pub fn pid_alive(pid: u32) -> Result<bool> {
     Ok(identity::ProcessIdentity::start(pid)?.is_some())
 }

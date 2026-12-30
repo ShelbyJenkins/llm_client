@@ -1,11 +1,17 @@
-/// A `multipart/form-data` body: text fields and one file.
+//! lmcpp multipart requests
+//! ========================
+//!
+//! [`Form`] encodes text fields and a single file for endpoints such as transcription.
+
+/// A `multipart/form-data` body and its matching boundary.
 pub struct Form {
     boundary: String,
     body: Vec<u8>,
 }
 
 impl Form {
-    /// Names are fixed by the endpoint, values and `file` may contain anything.
+    /// Use the endpoint's fixed field names with lowercase ASCII letters and
+    /// underscores. Field values are text and the file can contain arbitrary bytes.
     pub fn new(fields: &[(&'static str, &str)], file: (&'static str, &[u8])) -> Self {
         // Random and chosen after the content, so the content can't end its part early.
         let boundary = uuid::Uuid::new_v4().simple().to_string();

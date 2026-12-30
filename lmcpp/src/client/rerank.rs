@@ -1,3 +1,9 @@
+//! lmcpp reranking
+//! ===============
+//!
+//! [`RerankRequest`] pairs a query with at least one document. The builder's
+//! `.documents(inputs)?` setter rejects an empty collection.
+
 use std::num::NonZeroU32;
 
 use bon::Builder;
@@ -41,7 +47,7 @@ pub struct RerankRequest {
     })]
     pub documents: RerankDocuments,
 
-    /// Return only this many of the best results (default: all).
+    /// Return up to this many results. The maximum is `i32::MAX`. Omit for all results.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_n: Option<NonZeroU32>,
 }

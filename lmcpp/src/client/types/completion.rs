@@ -1,3 +1,9 @@
+//! lmcpp completion types
+//! ======================
+//!
+//! Use [`CompletionRequest::builder`] for native completions and infill options.
+//! A [`CompletionResponse`] represents a whole answer or one piece of a stream.
+
 use std::ops::Not;
 
 use bon::Builder;
@@ -6,12 +12,15 @@ use serde::{Deserialize, Serialize};
 use super::generation_settings::*;
 use crate::error::{LmcppError, LmcppResult};
 
+/// Settings for a native completion. Supply a prompt for `/completion`.
+/// [`InfillRequest`](crate::InfillRequest) also accepts these settings without a prompt.
+/// Use [`Self::validate`] to check the supported numeric ranges before making a call.
 #[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 #[builder(on(String, into))]
 #[builder(derive(Debug, Clone), state_mod(vis = "pub"))]
 #[non_exhaustive]
 pub struct CompletionRequest {
-    /// The input prompt for text generation. This can be a string of text, a sequence of token IDs or text with media.
+    /// Pass text, `TokenIds::new(ids)?` or [`Prompt::Media`] to the builder's `prompt` method.
     ///
     /// If `cache_prompt` is enabled and this prompt has a common prefix with the previous request, the shared prefix can be reused from the cache (avoiding re-processing it).
     /// A beginning-of-stream token will be inserted automatically at the start of the prompt if required by the model (when the prompt is text and the model's tokenizer metadata indicates BOS is needed).
@@ -23,7 +32,7 @@ pub struct CompletionRequest {
     #[serde(flatten, deserialize_with = "CompletionConstraint::read")]
     pub constraint: Option<CompletionConstraint>,
 
-    /// The maximum number of tokens to generate in this completion.
+    /// Pass a `u32` up to `i32::MAX` to the builder, for example `.n_predict(128)`.
     ///
     /// **Note:** If set to `0`, the prompt is evaluated into the cache and one token is still generated.
     /// Omit to inherit the server setting. [`PredictionLimit::Unlimited`] sends -1,
@@ -130,14 +139,10 @@ pub struct CompletionRequest {
     #[builder(default)]
     pub post_sampling_probs: bool,
 
-    /// A list of specific fields to include in the response JSON.
-    ///
-    /// By default, the server returns a standard set of fields (e.g. `content`, `tokens`, `stop_type`, etc.). Using `response_fields`, you can request only certain fields. For example:
-    /// ```json
-    /// "response_fields": ["content", "generation_settings/n_predict"]
-    /// ```
-    /// would include the generated content and the generation settings, with `n_predict` in its normal place in the [`CompletionResponse`]. If a requested field is not available in the response, it will simply be omitted without error.
-    /// Default: None (the server will return its default set of fields).
+    /// Restrict the fields in the final response. The client expands a nested path
+    /// such as `generation_settings/n_predict` to the whole `generation_settings` object.
+    /// Keep `stop`, `index` and `timings` when recording requests. A stream that
+    /// ends without its stop markers is recorded as incomplete.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "CompletionRequest::write_response_fields"
@@ -189,7 +194,9 @@ impl<S: State> CompletionRequestBuilder<S> {
 }
 
 impl CompletionRequest {
-    /// Validate caller-controlled numbers before the server narrows them to signed integers.
+    /// Check numeric wire limits and reject a null JSON schema. Native completion
+    /// and infill methods call this before sending. The server checks grammar
+    /// syntax, vocabulary membership and model-specific limits.
     pub fn validate(&self) -> LmcppResult<()> {
         if let Some(limit) = self.n_predict {
             limit.wire_value()?;
@@ -290,11 +297,15 @@ impl CompletionRequest {
     }
 }
 
-/// The server accepts only one of these wire fields at a time.
+/// Choose one constraint with `.grammar(...)` or `.json_schema(...)` on the builder.
+/// The request uses the flat JSON keys `grammar` and `json_schema`. Omit both for
+/// unconstrained output. Deserialization rejects nulls and conflicting keys.
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum CompletionConstraint {
+    /// Grammar in llama.cpp's GBNF format.
     Grammar(String),
+    /// A JSON schema using the subset supported by the server.
     JsonSchema(serde_json::Value),
 }
 
@@ -409,6 +420,8 @@ impl ReasoningLimit {
     }
 }
 
+/// Native response fields can be absent on stream pieces or when excluded
+/// by [`CompletionRequest::response_fields`].
 #[derive(Debug, Deserialize, Clone, Serialize)]
 #[non_exhaustive]
 pub struct CompletionResponse {
@@ -436,8 +449,7 @@ pub struct CompletionResponse {
     )]
     pub id_slot: Option<usize>,
 
-    /// **Streaming flag** – `true` once generation has stopped, only relevant in streaming mode.
-    /// In non-streaming usage this is always `true`. (Not to be confused with the request's stopping criteria.)
+    /// When present, `true` marks a complete answer or the final piece of that answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<bool>,
 
@@ -580,6 +592,8 @@ pub struct TopTokenProbability {
     pub bytes: Vec<u8>,
 }
 
+/// Server timings for one answer. On b13805 the first generated token comes
+/// from prompt processing. Decode rates count the remaining tokens.
 #[derive(Debug, Deserialize, Clone, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct Timings {
@@ -593,7 +607,7 @@ pub struct Timings {
     /// Average time per prompt token (milliseconds/token) for prompt processing.
     pub prompt_per_token_ms: f32,
 
-    /// Average time per generated token (milliseconds/token) during generation.
+    /// Average milliseconds per decode step.
     pub predicted_per_token_ms: f32,
 
     /// Total time spent processing the prompt (milliseconds).
@@ -605,7 +619,7 @@ pub struct Timings {
     /// Number of tokens generated (predicted) in this completion.
     pub predicted_n: f32,
 
-    /// Number of tokens in the prompt that were processed.
+    /// Prompt tokens processed, excluding tokens reused from cache.
     pub prompt_n: f32,
 
     /// Throughput of generation (predicted tokens per second).

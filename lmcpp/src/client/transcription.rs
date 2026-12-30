@@ -1,3 +1,9 @@
+//! lmcpp audio transcription
+//! =========================
+//!
+//! Send a borrowed [`TranscriptionRequest`] to the local server for a complete
+//! transcript or a stream of events.
+
 use std::num::NonZeroU32;
 
 use bon::Builder;
@@ -66,9 +72,10 @@ pub struct TranscriptionRequest {
     #[builder(into)]
     pub prompt: Option<String>,
 
+    /// Limit the reply to a positive token count up to `i32::MAX`.
     pub max_tokens: Option<NonZeroU32>,
 
-    /// Fails if the value is negative or not a number.
+    /// The builder accepts zero or a positive normal `f32` with `.temperature(value)?`.
     #[builder(with = |temperature: f32| -> LmcppResult<_> {
         TranscriptionTemperature::new(temperature)
     })]
@@ -99,7 +106,7 @@ impl TranscriptionRequest {
     }
 }
 
-/// Zero or a positive finite number.
+/// Zero or a positive normal number. The server cannot read subnormal values.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TranscriptionTemperature(f32);
 

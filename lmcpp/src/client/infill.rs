@@ -1,3 +1,9 @@
+//! lmcpp infill
+//! ============
+//!
+//! [`InfillRequest`] supplies the text on both sides of a gap and optional
+//! [`CompletionRequest`] settings. Use a model that supports fill-in-the-middle.
+
 use bon::Builder;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +19,8 @@ use crate::{
 };
 
 impl LmcppServer {
+    /// Return the insertion between `input_prefix` and `input_suffix`.
+    /// Token and media prompts fail before the request is sent.
     pub fn infill<A: InfillRequestProvider>(&self, request: A) -> LmcppResult<CompletionResponse> {
         Request::call(
             self,
@@ -57,7 +65,8 @@ impl LmcppServer {
 ///   ```
 ///   and puts the `input_extra` files in front, marked with `<FIM_REP>` / `<FIM_FILE_SEP>`
 ///   tokens when the model has them.
-/// * All `/completion` parameters are accepted too, through `completion`.
+/// * The optional `completion` settings use the same flat JSON fields and
+///   [`validation`](CompletionRequest::validate) as native completions.
 ///
 /// # Output
 /// [`LmcppServer::infill`] returns the whole insertion text in `content`,
@@ -85,12 +94,8 @@ pub struct InfillRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_extra: Option<Vec<InputExtra>>,
 
-    /// All options available in the `CompletionRequest` struct.
-    ///
-    /// The prompt text is appended to `input_prefix`, before the gap to be filled.
-    /// Use this to nudge style or give instructions; leave it out for
-    /// a plain “fill the gap” request. Tokens and media are an error.
-    /// Optional.
+    /// The server appends optional prompt text to `input_prefix`. To constrain
+    /// the insertion, choose `grammar` or `json_schema` on the completion builder.
     #[serde(flatten)]
     #[builder(default = CompletionRequest::builder().build())]
     pub completion: CompletionRequest,

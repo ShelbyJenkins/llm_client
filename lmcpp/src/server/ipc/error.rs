@@ -1,3 +1,9 @@
+//! lmcpp client errors
+//! ===================
+//!
+//! [`ClientError`] distinguishes transport and decoding failures from errors
+//! reported by the server, including errors inside a stream.
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Debug, thiserror::Error)]
@@ -29,7 +35,8 @@ pub enum ClientError {
 }
 
 impl ClientError {
-    /// llama-server explains a failed request with `{"error": {"type": …, "message": …}}`.
+    /// Read `error.type` and `error.message` from a server response.
+    /// If the message is missing, the error includes the response body.
     pub fn remote(code: u16, body: &[u8]) -> Self {
         let reply: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
         let error = &reply["error"];
@@ -42,7 +49,7 @@ impl ClientError {
         }
     }
 
-    /// Unix reports the time-out of a socket as `WouldBlock`, Windows as `TimedOut`.
+    /// Map both Unix `WouldBlock` and Windows `TimedOut` to [`Self::Timeout`].
     pub fn or_timeout(self, timeout: std::time::Duration) -> Self {
         use std::io::ErrorKind::{TimedOut, WouldBlock};
         match self {

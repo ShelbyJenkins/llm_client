@@ -1,3 +1,8 @@
+//! lmcpp process errors
+//! ====================
+//!
+//! [`ProcessError`] reports failures to register, launch, inspect or stop a server.
+
 #[derive(serde::Serialize, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ProcessError {
@@ -22,7 +27,7 @@ pub enum ProcessError {
         source: Box<ProcessError>,
     },
 
-    /// OS rejected a spawn, kill, wait or similar operation.
+    /// Server preparation or an operating system operation failed.
     #[error("failed to {action} process: {source}")]
     CommandFailed {
         action: &'static str,
@@ -31,7 +36,7 @@ pub enum ProcessError {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
     },
 
-    /// We tried an operation the current user is not allowed to perform.
+    /// The current user lacks permission for the operation.
     #[error("insufficient privilege to {action}: {source}")]
     PermissionDenied {
         action: &'static str,
@@ -40,11 +45,11 @@ pub enum ProcessError {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
     },
 
-    /// We looked for a PID / command-line pattern but found nothing.
+    /// No live process matched the requested PID or command line.
     #[error("no matching server process found for {query}")]
     NoSuchProcess { query: String },
 
-    /// Termination window expired; these PIDs remain alive.
+    /// The listed processes were still running when the termination deadline expired.
     #[error("{operation} exceeded {elapsed:?}; PIDs still running: {leftovers:?}")]
     TerminationTimeout {
         operation: &'static str,

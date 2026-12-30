@@ -1,3 +1,10 @@
+//! lmcpp server processes
+//! ======================
+//!
+//! For a managed server, use [`crate::LmcppServer::stop`] to clean up the
+//! process, socket and registration together. The discovery and termination
+//! helpers also see unmanaged processes and leave socket cleanup to the caller.
+
 pub mod error;
 pub mod guard;
 pub mod kill;

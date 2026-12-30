@@ -1,3 +1,9 @@
+//! lmcpp process output
+//! ====================
+//!
+//! [`OutputTail`] drains a child pipe on a background thread so the child
+//! can continue writing while the caller waits.
+
 #[cfg(unix)]
 use std::os::fd::AsFd;
 #[cfg(windows)]
@@ -10,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Passes the output of a program on to our stderr, and keeps its end for error messages.
+/// Retains the last 8 KiB of output for diagnostics.
 #[derive(Debug)]
 pub struct OutputTail {
     tail: Arc<Mutex<Vec<u8>>>,
@@ -20,6 +26,8 @@ pub struct OutputTail {
 impl OutputTail {
     const MAX_BYTES: usize = 8 * 1024;
 
+    /// Forward output to stderr when available and retain the tail.
+    /// Panics if the reader thread cannot start.
     pub fn follow(output: impl Read + Send + 'static) -> Self {
         Self::try_follow(output).expect("start output reader")
     }
@@ -35,7 +43,8 @@ impl OutputTail {
         Self::read(output, stderr.ok().map(File::from))
     }
 
-    /// Drain a probe's output without printing it on successful launches.
+    /// Retain the tail without forwarding output to stderr.
+    /// Panics if the reader thread cannot start.
     pub fn capture(output: impl Read + Send + 'static) -> Self {
         Self::read(output, None).expect("start output reader")
     }
@@ -68,7 +77,8 @@ impl OutputTail {
         Ok(Self { tail, reader })
     }
 
-    /// The end of the output, without color codes. Call it when the program has ended.
+    /// Return the tail without color codes. Call after exit. If another
+    /// process holds the pipe open, the reader gets up to a second to finish.
     pub fn last_lines(&self) -> String {
         // Another program can hold the pipe open, so don't wait for long.
         let deadline = Instant::now() + Duration::from_secs(1);

@@ -1,10 +1,16 @@
+//! lmcpp server metrics
+//! ====================
+//!
+//! [`LmcppServer::metrics`] reads server-wide counters. Use
+//! [`RequestLog`](crate::RequestLog) for individual calls from a Rust handle.
+
 use serde::{Deserialize, Serialize, de::Error};
 use serde_json::{Map, Value};
 
 use crate::{LmcppServer, error::LmcppResult, server::ipc::ClientError};
 
 impl LmcppServer {
-    /// GET `/metrics`, needs `metrics_endpoint` in the server's arguments
+    /// Read `/metrics`. Requires [`metrics_endpoint`](crate::ServerArgs::metrics_endpoint).
     ///
     /// Each call starts a new time window for the two speeds.
     pub fn metrics(&self) -> LmcppResult<MetricsResponse> {
@@ -15,7 +21,8 @@ impl LmcppServer {
 
 /// Counted since the server started, except where noted.
 ///
-/// The server rounds fractional values to six significant digits.
+/// The server rounds fractional values to six significant digits. Optional
+/// counters are absent when the server does not report them.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MetricsResponse {

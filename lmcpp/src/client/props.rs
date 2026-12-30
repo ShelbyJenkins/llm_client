@@ -1,3 +1,9 @@
+//! lmcpp server properties
+//! =======================
+//!
+//! Use [`LmcppServer::props`] to inspect the loaded model and the server's
+//! default generation settings.
+
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -15,8 +21,8 @@ impl LmcppServer {
 
 /// Properties returned by the llama.cpp `/props` endpoint.
 ///
-/// *All fields are optional* so that clients never fail to deserialize
-/// when running against older or newer server builds that add / remove fields.
+/// Fields can be absent on different server versions. A present field
+/// with an incompatible type can still cause a deserialization error.
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct PropsResponse {
     // ── Model / prompt metadata ──────────────────────────────────────────────

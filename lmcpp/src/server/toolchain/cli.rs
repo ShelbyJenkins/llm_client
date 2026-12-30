@@ -31,6 +31,8 @@ pub struct RecipeSpec {
 }
 
 impl RecipeSpec {
+    /// Check the parsed settings and resolve an optional cache root.
+    /// Call [`LmcppToolchain::prepare`] to install or reuse the server.
     pub fn into_toolchain(self, root: Option<PathBuf>) -> LmcppResult<LmcppToolchain> {
         let builder = LmcppToolchain::builder()
             .compute_backend(self.backend)

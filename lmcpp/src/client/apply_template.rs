@@ -1,3 +1,9 @@
+//! lmcpp - Applying a chat template
+//! ================================
+//!
+//! Use [`LmcppServer::apply_template`] to preview the prompt for a chat
+//! request. Rendering a template does not run inference.
+
 use serde_json::Value;
 
 use crate::{LmcppServer, error::LmcppResult, server::ipc::ServerClientExt};

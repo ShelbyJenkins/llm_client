@@ -1,22 +1,12 @@
-//! Lmcpp – Valid‑Path Utilities
-//! ===============================
+//! lmcpp - Paths for server files and directories
+//! =============================================
 //!
-//! This module provides two tiny, zero‑cost new‑types—[`ValidDir`] and
-//! [`ValidFile`]—that statically guarantee *at construction time* that a given
-//! path is:
+//! [`ValidFile`] and [`ValidDir`] check the filesystem at construction and
+//! deserialization. The files and directories can change afterwards.
+//! [`AbsolutePath`] resolves a path without requiring it to exist.
 //!
-//! * **Absolute**; a `ValidDir` is also canonical (`..` removed, symlinks
-//!   resolved).
-//! * **Type‑correct** (`ValidDir` → directory, `ValidFile` → regular file).
-//!
-//! ## Feature highlights
-//!
-//! * **Auto‑creation** – `ValidDir::new` transparently `mkdir -p`s missing
-//!   ancestors, eliminating boiler‑plate.
-//! * **Safety nets** – Attempting to wrap the *wrong* entry type (e.g. a
-//!   symlink‑to‑dir inside `ValidFile::new`) yields an immediate `LmcppError`.
-//! * **Utility helpers** – Methods such as [`ValidDir::reset`] and
-//!   [`ValidFile::make_executable`] cover common filesystem chores.  
+//! Use [`ValidDir::existing`] to inspect a directory without creating it.
+//! [`ValidDir::new`], `TryFrom` and deserialization create missing directories.
 
 use std::{
     io::ErrorKind,
@@ -27,23 +17,17 @@ use cmdstruct::Arg;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{LmcppError, LmcppResult};
-/// A *canonical* path guaranteed to reference an **existing directory**.
-///
-/// ### Invariants
-/// 1. Absolute, canonicalised (`Path::canonicalize`) representation.  
-/// 2. `metadata().is_dir()` is `true`.  
+
+/// A canonical directory path. Construction resolves symlinks and checks
+/// that the target is a directory. Deserialization can create it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "PathBuf")]
 #[repr(transparent)]
 pub struct ValidDir(PathBuf);
 
 impl ValidDir {
-    /// Construct a `ValidDir`, creating the directory tree if it does not yet
-    /// exist (`mkdir ‑p` semantics).
-    ///
-    /// # Errors
-    /// * I/O failures during canonicalisation or directory creation.  
-    /// * The path exists but is **not** a directory.
+    /// Create missing directories, including parents. Fails if creation or
+    /// canonicalization fails or the target is a different kind of file.
     pub fn new<P: AsRef<Path>>(p: P) -> LmcppResult<Self> {
         let path = p.as_ref();
 
@@ -145,14 +129,8 @@ impl TryFrom<&str> for ValidDir {
     }
 }
 
-/// An *absolute* path guaranteed to reference an **existing regular file**
-/// (never a directory and never a symlink whose ultimate target is a
-/// directory).
-///
-/// ### Invariants
-/// 1. Absolute path **without** automatic symlink resolution—so a symlink
-///    remains a symlink if that is what was supplied.
-/// 2. The referenced filesystem entry is a *regular* file.  
+/// An absolute path checked to point to an existing regular file.
+/// A symlink is kept in the path and its target must be a regular file.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "PathBuf")]
 #[repr(transparent)]
@@ -309,7 +287,9 @@ impl Arg for ValidFile {
     }
 }
 
-/// An *absolute* path of a file or directory that need not exist.
+/// An absolute path for a file or directory that may be created later.
+/// Construction and deserialization resolve relative paths against the
+/// current working directory without creating anything.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "PathBuf")]
 pub struct AbsolutePath(PathBuf);

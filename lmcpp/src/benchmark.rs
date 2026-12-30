@@ -5,11 +5,15 @@
 //! `benches/throughput.rs`, temperature zero, ignored EOS and no prompt cache.
 //! Two warm-ups (1 and 41 sentences, 16 output tokens each) precede one
 //! streamed request. Changing that protocol requires a new schema.
+//!
+//! Read each line from `--jsonl` as a [`ThroughputRecord`]. Ordinary requests
+//! use [`crate::RequestMetrics`] and report server timings separately.
 
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
+/// One `lmcpp.throughput.v1` result, including the workload and machine inventory.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ThroughputRecord {
     pub schema: Schema,
@@ -67,10 +71,12 @@ pub struct Measurement {
 }
 
 impl Measurement {
+    /// Prompt tokens per second of client time to the first piece.
     pub fn prompt_per_second(&self) -> f64 {
         self.prompt_tokens as f64 * 1e9 / self.first_piece_ns.get() as f64
     }
 
+    /// Tokens after the first divided by client time from first to last piece.
     pub fn generation_per_second(&self) -> f64 {
         (self.generated_tokens.get() - 1) as f64 * 1e9 / self.generation_ns.get() as f64
     }

@@ -1,3 +1,9 @@
+//! lmcpp - Model memory
+//! ====================
+//!
+//! [`LmcppServer::memory`](crate::LmcppServer::memory) reports the context
+//! size across all slots and byte counts per device when the server provides them.
+
 use serde::{Deserialize, Serialize};
 
 /// Where llama.cpp put the model when it was loaded. A draft model and the projector for

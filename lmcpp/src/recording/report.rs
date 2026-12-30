@@ -1,3 +1,9 @@
+//! lmcpp - Per-model request reports
+//! =================================
+//!
+//! [`RequestLog::report`] snapshots a live log. [`RequestReport::read`]
+//! summarizes committed calls without starting a writer.
+
 use std::{collections::BTreeMap, fmt, io, num::NonZero, path::Path};
 
 use super::*;
@@ -21,18 +27,22 @@ impl RequestLog {
 }
 
 impl RequestReport {
-    /// Read committed data from an existing log. Use [`RequestLog::report`] to
-    /// include writes still queued on a live handle.
+    /// Read committed data without opening a writer. A missing log returns
+    /// [`io::ErrorKind::NotFound`]. Use [`RequestLog::report`] to include earlier
+    /// writes queued on a live handle and its clones.
     pub fn read(path: impl AsRef<Path>) -> io::Result<Self> {
         let mut groups = Groups::default();
         let count = RequestLog::visit_existing(path.as_ref(), |call| groups.observe(call))?;
         Ok(groups.finish(count))
     }
 
+    /// Total recorded calls across all groups, including failures and abandoned streams.
     pub fn request_count(&self) -> u64 {
         self.request_count
     }
 
+    /// One entry per model, size, hardware label or log ID, backend, context and versions.
+    /// If a model ID is missing, the key uses the label or, failing that, the session.
     pub fn models(&self) -> &[ModelStats] {
         &self.models
     }
@@ -51,9 +61,11 @@ impl fmt::Display for RequestReport {
     }
 }
 
-/// All calls contribute to outcomes. TPS, latency and cache statistics use
-/// completed requests with at least two generated tokens and positive decode
-/// time for every answer. Missing measurements serialize as JSON null.
+/// All recorded calls contribute to outcomes. Rates, latency and cache statistics
+/// require a completed call with separate timing for every answer, at least two
+/// generated tokens per answer and positive decode time. Each answer's first
+/// token comes from prompt processing and is excluded from decode rates.
+/// Missing measurements serialize as JSON null.
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct ModelStats {
@@ -81,6 +93,7 @@ pub struct ModelStats {
     pub median_latency_ms: Option<f64>,
     /// Nearest-rank 95th percentile of client elapsed times.
     pub p95_latency_ms: Option<f64>,
+    /// Measured streams that delivered nonempty text.
     pub first_text_count: u64,
     pub median_first_text_ms: Option<f64>,
     /// Percentage of prompt tokens reused across answers reporting both counts.

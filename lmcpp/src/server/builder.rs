@@ -1,9 +1,9 @@
-//! Server – Builder
-//! =================
+//! lmcpp server launcher
+//! =====================
 //!
-//! High‑level entry‑point that orchestrates the
-//! **install → spawn → connect → handle** lifecycle of a `llama.cpp` server.
-//! For complete semantics see [`LmcppServerLauncher`].
+//! Use [`LmcppServerLauncher`] to prepare a binary and load a model in one call.
+//! For repeated launches, prepare the binary once with [`LmcppToolchain::prepare`]
+//! and call [`PreparedServer::load`] for each model.
 
 use bon::Builder;
 
@@ -18,46 +18,29 @@ use crate::{
     },
 };
 
-/// Fluent one‑shot *builder & bootstrapper* that
+/// Settings for launching a local `llama-server` and waiting for the requested model.
 ///
-/// 1. **Installs / validates** a `llama‑server` binary through [`LmcppToolchain`].
-/// 2. **Picks the Unix socket**: `host`, or a new one in the temp directory.  
-/// 3. **Spawns** the process and blocks until the model
-///    reaches the `RunningModel` state.
+/// Supply [`ServerArgs`] through [`Self::builder`]. Call `load()` on the builder
+/// to start a server immediately, or `build()` to reuse the settings.
 ///
-/// ### Deterministic budgets
-/// * **`LoadBudget`**     – max time to map weights & build a KV‑cache.  
-/// * **`RetryDelay`**     – polling cadence for `/health` & `/props`.  
-/// * **`RequestTimeout`** – longest wait for the server during a call.
-///
-/// ### Concurrency & safety
-/// [`LmcppToolchain::run`] uses **cross‑process locks** on the cache
-/// directory, so multiple threads—or even distinct programs—may call
-/// [`load`](Self::load) concurrently without corrupting the build cache.
-///
-/// ### Related modules
-/// * **Server – Handle** – runtime health & state semantics.  
-/// * **Server Types**    – CLI surface forwarded through [`ServerArgs`].  
-/// * **Tool‑chain**      – binary discovery, build, and install logic.  
+/// Concurrent launches can share the installation cache through cross-process
+/// locks. Each server needs its own socket. Omitting `host` gives each launch
+/// a fresh path in the temporary directory.
 #[derive(Debug, Clone, Builder)]
 #[non_exhaustive]
 pub struct LmcppServerLauncher {
-    /// Tool‑chain that guarantees a valid `llama‑server` binary
-    /// (builds, installs, or re‑uses a cached one).
+    /// Select a cached, downloaded, locally built or custom binary.
     #[builder(default = LmcppToolchain::default())]
     pub toolchain: LmcppToolchain,
 
-    /// Strongly‑typed CLI configuration forwarded to the server
-    /// process (e.g. `model`, `host`).
+    /// Local model and command-line settings for the child process.
     pub server_args: ServerArgs,
 
-    /// Upper bound on time spent mapping model weights and creating the
-    /// KV‑cache (mirrors the `Loading` → `RunningModel` transition).
+    /// Time for startup checks after spawning, 45 seconds by default.
     #[builder(default, into)]
     pub load_budget: LoadBudget,
 
-    /// Polling interval for health probes while waiting for the model to
-    /// become ready.
+    /// Delay between startup probes, 100 milliseconds by default.
     #[builder(default, into)]
     pub retry_delay: RetryDelay,
 
@@ -65,7 +48,8 @@ pub struct LmcppServerLauncher {
     #[builder(default, into)]
     pub request_timeout: RequestTimeout,
 
-    /// Record inference calls made through this Rust handle. Off by default.
+    /// Record inference calls made through the handle. Raw client calls and
+    /// requests from other programs bypass this log. Off by default.
     pub request_log: Option<crate::RequestLog>,
 }
 
@@ -73,18 +57,18 @@ impl<S> LmcppServerLauncherBuilder<S>
 where
     S: lmcpp_server_launcher_builder::IsComplete,
 {
-    /// Install (or reuse) the binary, spawn the server,
-    /// and block until the model is healthy.  
-    /// Returns a fully‑initialised [`LmcppServer`] handle.
+    /// Build the settings and call [`LmcppServerLauncher::load`].
     pub fn load(self) -> LmcppResult<LmcppServer> {
         self.build().load()
     }
 }
 
 impl LmcppServerLauncher {
-    /// Install (or reuse) the binary, spawn the server,
-    /// and block until the model is healthy.  
-    /// Returns a fully‑initialised [`LmcppServer`] handle.
+    /// Prepare the binary, spawn a new process and block until the model is ready.
+    ///
+    /// Checks the server settings and durations before preparing the toolchain.
+    /// Each duration must be positive and fit the system clock. Installation
+    /// and cleanup can take additional time outside the [`LoadBudget`].
     pub fn load(&self) -> LmcppResult<LmcppServer> {
         LmcppServer::validate_timing(
             self.load_budget,
@@ -116,7 +100,10 @@ impl LmcppServerLauncher {
 }
 
 impl PreparedServer {
-    /// Launch the already selected binary without repeating installation or device discovery.
+    /// Launch the selected binary without repeating installation or device discovery.
+    ///
+    /// Timing follows [`LmcppServerLauncher::load`]. If an explicit backend selects
+    /// GPUs and offload is enabled, startup must confirm GPU weights in the memory report.
     pub fn load(
         &self,
         mut server_args: ServerArgs,

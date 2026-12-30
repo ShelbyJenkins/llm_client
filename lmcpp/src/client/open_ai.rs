@@ -1,49 +1,19 @@
-//! OpenAI‑compatible endpoints for **`LmcppServer`**
+//! lmcpp OpenAI-compatible endpoints
+//! =================================
 //!
-//! This module exposes **thin, untyped** helpers that forward directly to
-//! llama.cpp’s OpenAI‑style HTTP surface (`/v1/*`).  Most helpers take and
-//! return a `serde_json::Value`, giving callers full freedom to build requests
-//! with `serde_json::json!`, `serde_json::from_str`, or any other JSON API.
-//! The transport layer itself still works with raw bytes; JSON
-//! (de)serialisation happens only at the edge.
+//! The `open_ai_v1_*` methods on [`LmcppServer`] use the local server's `/v1`
+//! routes. Most take and return `serde_json::Value`. The server validates the
+//! JSON body. Checks on [`CompletionRequest`](crate::CompletionRequest) apply
+//! only to the typed native methods.
 //!
-//! ## Public API
+//! Completions, chat and Responses have streaming variants that set `stream`
+//! to `true` and return an iterator of JSON events. For blocking calls omit
+//! `stream` or set it to `false`. Chat and Responses also support counting input
+//! tokens without generating a reply.
 //!
-//! ```text
-//!   LmcppServer::open_ai_v1_models()             ─▶ GET /v1/models
-//!   LmcppServer::open_ai_v1_completions(body)    ─▶ POST /v1/completions
-//!   LmcppServer::open_ai_v1_chat_completions(..) ─▶ POST /v1/chat/completions
-//!   LmcppServer::open_ai_v1_embeddings(..)       ─▶ POST /v1/embeddings
-//! ```
-//!
-//! `open_ai_v1_completions_stream` and `open_ai_v1_chat_completions_stream` return the
-//! chunks of the reply as an iterator, `open_ai_v1_chat_completions_input_tokens` only
-//! the number of tokens in the request, `open_ai_v1_audio_speech` a sound file. The three
-//! chat calls also exist for the Responses format, as `open_ai_v1_responses*`.
-//!
-//! POSTs returning a single `serde_json::Value` go through `LmcppServer::openai_json`.
-//!
-//! ### Call Flow
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────┐
-//! │  application (serde_json::Value)            │
-//! └───────────────┬─────────────────────────────┘
-//!                 │
-//!                 ▼
-//!   LmcppServer::<endpoint>()  (serde_json)      │
-//!                 │                             │ JSON
-//!                 ▼                             │
-//!       LmcppServer::openai_json()              │
-//!                 │                             │ bytes
-//!                 ▼                             │
-//!   ServerClientExt::post ──► llama.cpp HTTP server
-//! ```
-//!
-//! ### Caveats
-//!
-//! * The wrapper performs **no schema validation**; malformed requests are
-//!   forwarded as‑is and the server’s error message is returned verbatim.
+//! [`LmcppServer::open_ai_v1_audio_speech`] returns audio bytes. For selected
+//! text ranges, use [`LmcppServer::embedding`] with
+//! [`EmbeddingsRequest`](crate::EmbeddingsRequest) on the native endpoint.
 
 use serde_json::Value;
 

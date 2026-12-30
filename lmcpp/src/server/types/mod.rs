@@ -1,3 +1,9 @@
+//! lmcpp - Server options and model memory
+//! =======================================
+//!
+//! [`ServerArgs`] configures a launch. After loading, [`crate::LmcppServer::memory`]
+//! returns the server's [`ModelMemory`] report when available.
+
 pub mod file;
 pub mod memory;
 pub mod model;

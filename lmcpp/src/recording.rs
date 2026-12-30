@@ -1,4 +1,13 @@
-//! Request measurements from the Rust client.
+//! lmcpp request recording
+//! ========================
+//!
+//! Pass a [`RequestLog`] clone to [`LmcppServerLauncher::builder`](crate::LmcppServerLauncher::builder)
+//! with `.request_log(...)`. Use [`RequestLog::report`] for a live snapshot or
+//! [`RequestReport::read`] for committed calls in an existing log.
+//!
+//! [`RequestMetrics`] is the JSON Lines export format. The local database
+//! also holds private model paths. Keep it local and review labels before
+//! sharing an export. Controlled runs use [`crate::benchmark`].
 
 mod log;
 mod report;
@@ -16,18 +25,21 @@ use crate::{
     server::ipc::{ClientError, ServerClientExt},
 };
 
-/// One observed call. Controlled benchmarks have a separate schema.
+/// One recorded call in the `lmcpp.request.v1` format, including all its answers.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RequestMetrics {
     pub schema: RequestSchema,
+    /// Unique across calls. Repeated exports of this call use the same ID.
     pub request_id: String,
+    /// Shared by calls through the same server launch.
     pub session_id: String,
     pub lmcpp_version: String,
     /// Absent for custom executables.
     pub llama_cpp_tag: Option<String>,
     /// Selected backend. Some or all weights can still be on CPU.
     pub backend: String,
+    /// Optional display name, exported verbatim.
     pub model_label: Option<String>,
     /// Random ID scoped to the local log. Unavailable for older samples or missing file metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -38,7 +50,9 @@ pub struct RequestMetrics {
     /// Random ID of the log when no hardware label was set. Not a machine identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_id: Option<String>,
+    /// Size of the primary model file at launch, excluding any other shards.
     pub model_bytes: Option<u64>,
+    /// Context size reported at launch, if available.
     pub context_tokens: Option<u64>,
     pub endpoint: Endpoint,
     pub streaming: bool,
@@ -87,7 +101,7 @@ pub enum RequestOutcome {
     Completed,
     Failed,
     TimedOut,
-    /// The caller dropped the stream before the final answer.
+    /// The caller dropped the stream before all expected answers finished.
     Abandoned,
     /// The stream ended without the expected terminal events.
     Incomplete,

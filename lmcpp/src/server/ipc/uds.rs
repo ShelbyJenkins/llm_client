@@ -1,14 +1,10 @@
-//! Server IPC – Unix Domain Socket (UDS) client
-//! ============================================
+//! lmcpp Unix-domain socket client
+//! ===============================
 //!
-//! A tiny **HTTP-over-UDS** client for the server.
-//! It transparently handles platform differences (`UnixStream` vs `TcpStream` on
-//! Windows), keeps at most one idle connection, enforces read /
-//! write time-outs, and understands the subset of HTTP it needs
-//! (fixed-length, `chunked`, and `204/304` empty responses).
-//!
-//! The companion `ServerClient` trait abstracts over transport so the rest of
-//! the code base can stay platform-agnostic.
+//! [`UdsClient`] implements [`ServerClient`] over HTTP on a Unix-domain
+//! socket, including on Windows. It reads fixed-length and chunked replies.
+//! A successful buffered response with status 204 or `Content-Length: 0`
+//! becomes JSON `null`.
 
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -42,18 +38,16 @@ const CRLF: &str = "\r\n";
 const NL: &str = "\n";
 const UDS_MAX: usize = 91; //  108 incl. NUL byte,  104 on macOS
 
-/// High-level HTTP client that talks to a server process through a
-/// **temporary Unix-domain socket**.
+/// HTTP client bound to one local server. It reuses at most one idle
+/// connection and opens another when the first is busy.
 ///
-/// The client:
-/// * reuses a single idle connection without queuing other callers,
-/// * attaches read/write time-outs, see [`RequestTimeout`], and
-/// * limits chunked and error response bodies to **16 MiB** as a defence-in-depth measure.
+/// [`RequestTimeout`] limits idle reads and writes. The client buffers at
+/// most 16 MiB for error bodies and non-streaming chunked responses.
 #[derive(Debug)]
 pub struct UdsClient {
     /// Absolute path of the server's socket.
     base_url: PathBuf,
-    /// Default time-out of a call.
+    /// Idle timeout for socket operations.
     timeout: Duration,
     state: Arc<RwLock<SocketState>>,
     socket: OnceLock<SocketFile>,
@@ -290,7 +284,12 @@ impl SocketFile {
 }
 
 impl UdsClient {
-    /// `host` is the path of the socket, by default a new one in the temp directory.
+    /// Choose a socket path without connecting. With no `host`, the client
+    /// uses the nonempty executable name to generate a temporary path.
+    ///
+    /// The parent directory must exist. The normalized path must end in
+    /// `.sock`, contain no commas or NUL bytes and fit in 91 UTF-8 bytes.
+    /// Use the path returned by [`ServerClient::host`] when configuring the server.
     pub fn new(executable_name: &str, host: Option<&str>, timeout: RequestTimeout) -> Result<Self> {
         debug_assert!(!executable_name.is_empty());
         if timeout.0.is_zero() || Instant::now().checked_add(timeout.0).is_none() {
@@ -463,7 +462,7 @@ impl UdsClient {
         })
     }
 
-    /// Core request/response state machine.  
+    /// Read a buffered reply, returning eligible connections to the idle pool.
     fn send_inner(
         &self,
         stream: ReplyReader,
@@ -502,8 +501,7 @@ impl UdsClient {
         Ok(response)
     }
 
-    /// Reads an HTTP body, honouring *either* `chunked` transfer encoding
-    /// *or* `Content-Length`.  Caps the total at 16 MiB.
+    /// Read an error body or a reply without a fixed length, capped at 16 MiB.
     #[inline]
     fn read_body<R: Read>(
         reader: &mut BufReader<R>,

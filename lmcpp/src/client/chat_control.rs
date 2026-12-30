@@ -1,3 +1,9 @@
+//! lmcpp - Chat reasoning control
+//! ==============================
+//!
+//! To ask a running chat to finish reasoning, pass its stream ID to
+//! [`LmcppServer::open_ai_v1_chat_completions_end_reasoning`].
+
 use serde::Deserialize;
 use serde_json::json;
 

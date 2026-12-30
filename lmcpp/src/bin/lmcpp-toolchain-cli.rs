@@ -1,70 +1,34 @@
-//! Lmcpp Toolchain CLI — manage local builds of **llama.cpp**
-//! ==================================================
+//! lmcpp toolchain CLI
+//! ===================
 //!
-//! A thin command-line wrapper around the `lmcpp` library that
-//! **downloads, builds, validates, and removes** cached copies of *llama.cpp*
-//! for CPU, CUDA or Vulkan on Windows and Linux, or Metal on macOS.
+//! Manage cached llama.cpp servers without loading a model. `install` downloads
+//! a server by default or builds from source with `--mode build`. It can replace
+//! a cached installation with different build settings. `validate` checks an
+//! existing installation without running it. `remove` deletes the managed entry.
 //!
-//! ---
-//! ## Building the binary
-//! ```bash
-//! cargo build --bin lmcpp-toolchain-cli
+//! Use the same cache root, tag, backend and mode for each command. Pass `--root`
+//! before the subcommand. These examples require Vulkan support on x64 Windows
+//! or Linux.
+//!
+//! ```text
+//! lmcpp-toolchain-cli --root ./cache install --backend vulkan
+//! lmcpp-toolchain-cli --root ./cache validate --backend vulkan
+//! lmcpp-toolchain-cli --root ./cache remove --backend vulkan
 //! ```
 //!
-//! ## Quick start
-//! Install the library's default tag into the default cache root:
-//! ```bash
-//! cargo run --bin lmcpp-toolchain-cli -- install
-//! ```
+//! Use `--repo-tag` to override the pinned release and `--cuda-version` to pin
+//! a CUDA download when enabled. Repeat `--build-args` for extra CMake flags.
+//! Select the backend with `--backend`. Vulkan requires a prebuilt server.
 //!
-//! ---
-//! ## Subcommands
-//! | Command           | What it does                                                                                 |
-//! |-------------------|----------------------------------------------------------------------------------------------|
-//! | **install**       | Build *or* fetch a pre-built artefact, then cache it. Re-runs only if the spec changed.      |
-//! | **validate**      | Check that a cached build exists **and** matches the requested spec; prints a status report. |
-//! | **remove**        | Delete the cached files for the requested spec.                                              |
-//!
-//! (Add `--help` after any subcommand to see its flags.)
-//!
-//! ---
-//! ## Shared *recipe* flags
-//! | Flag &nbsp;(*repeatable?*)           | Default                | Purpose                                                     |
-//! |-------------------------------------|-------------------------|-------------------------------------------------------------|
-//! | `--repo-tag <TAG>`                  | library default         | Git tag to check out.                                       |
-//! | `--backend <BACKEND>`               | `default`               | `cpu`, `cuda` or `vulkan`, depending on build and platform. |
-//! | `--cuda-version <VERSION>`          | automatic               | Select `12` or `13` for CUDA downloads.                     |
-//! | `--mode <MODE>`                     | `download`              | `download` or `build`. Vulkan requires `download`.           |
-//! | `--build-args <FLAG>` *(repeatable)*| _(none)_                | Extra CMake flags for source builds. Backend switches are reserved. |
-//!
-//! ## Global flags
-//! | Flag                 | Default path / value     | Purpose                                                   |
-//! |----------------------|---------------------------|-----------------------------------------------------------|
-//! | `--root <PATH>`      | platform data directory   | Override the cache / build root.                          |
-//!
-//! ---
-//! ## Examples
-//! Install, validate and remove the same Vulkan cache entry.
-//! ```bash
-//! lmcpp-toolchain-cli --root /tmp/campion install  --repo-tag b13805 --backend vulkan
-//! lmcpp-toolchain-cli --root /tmp/campion validate --repo-tag b13805 --backend vulkan
-//! lmcpp-toolchain-cli --root /tmp/campion remove   --repo-tag b13805 --backend vulkan
-//! ```
-//!
-//! ---
-//! ## Exit codes
-//! * `0` — success / up-to-date  
-//! * `1` — validation or build error  
-//! * `2` — argument parsing error (from **clap**)  
-//!
+//! Run `lmcpp-toolchain-cli install --help` for the options in this build.
+//! Exit codes are 0 on success, 1 on a runtime error and 2 on invalid arguments.
 
 use lmcpp::{server::toolchain::RecipeSpec, *};
 
 #[derive(Debug, clap::Parser)]
 #[command(name = "lmcpp-toolchain-cli", version)]
 struct Cli {
-    /// Override the cache / build root that would otherwise live
-    /// in the per‑user data directory.
+    /// Use this cache root instead of LLAMA_CPP_INSTALL_DIR or the user data directory
     #[arg(long, value_name = "PATH")]
     root: Option<std::path::PathBuf>,
 
@@ -74,13 +38,13 @@ struct Cli {
 
 #[derive(Debug, clap::Subcommand)]
 enum Cmd {
-    /// Build *or* install (update) the requested version.
+    /// Download or build the server, reusing a matching installation
     Install {
         #[command(flatten)]
         spec: RecipeSpec,
     },
 
-    /// Validate that the cached version is present and up‑to‑date.
+    /// Check the cached server against the requested settings
     Validate {
         #[command(flatten)]
         spec: RecipeSpec,

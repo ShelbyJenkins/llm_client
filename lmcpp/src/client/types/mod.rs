@@ -1,3 +1,10 @@
+//! lmcpp client types
+//! ==================
+//!
+//! [`CompletionRequest`] and [`CompletionResponse`] are shared by completion
+//! and infill. [`SamplingParams`] configures token selection and
+//! [`GenerationSettings`] describes the settings reported by the server.
+
 pub mod completion;
 pub mod generation_settings;
 

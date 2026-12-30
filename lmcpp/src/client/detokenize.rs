@@ -1,3 +1,8 @@
+//! lmcpp detokenization
+//! ====================
+//!
+//! Decode a sequence of token IDs with the loaded model's vocabulary.
+
 use bon::Builder;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +15,7 @@ use crate::{
 };
 
 impl LmcppServer {
+    /// Send checked token IDs to `/detokenize` and return their text.
     pub fn detokenize<A: DetokenizeRequestProvider>(
         &self,
         request: A,
@@ -24,9 +30,8 @@ impl LmcppServer {
 #[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 #[builder(derive(Debug, Clone))]
 pub struct DetokenizeRequest {
-    /// The sequence of token IDs to convert back into text (required).
-    ///
-    /// These should be valid token IDs as produced by the model’s tokenizer. They will be concatenated and decoded into a string.
+    /// Use `DetokenizeRequest::builder().tokens(ids)?` with IDs from the same model.
+    /// The setter checks the range of each ID with [`TokenIds::new`].
     #[builder(with = |tokens: impl IntoIterator<Item = impl TryInto<i32>>| -> LmcppResult<_> {
         TokenIds::new(tokens)
     })]

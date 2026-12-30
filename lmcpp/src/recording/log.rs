@@ -20,7 +20,8 @@ use holobase::{
 
 use super::RequestMetrics;
 
-/// A busy log can be retried. A writer error is final.
+/// A failed [`RequestLog::try_close`]. [`Self::InUse`] returns the handle so
+/// the caller can retry when other clones are gone. [`Self::Write`] is final.
 #[derive(Debug, thiserror::Error)]
 pub enum TryCloseErr {
     #[error("request log still in use")]
@@ -74,7 +75,8 @@ impl RequestLog {
         self
     }
 
-    /// Export this hardware label instead of the random log ID.
+    /// Export this label verbatim instead of the random log ID.
+    /// A blank label restores the log ID.
     #[must_use]
     pub fn with_hardware_label(mut self, label: impl Into<String>) -> Self {
         let label = label.into();
@@ -141,7 +143,8 @@ impl RequestLog {
         }
     }
 
-    /// Write the whole snapshot as JSON Lines. Each export includes earlier records.
+    /// Write the whole snapshot as JSON Lines and return the number of rows.
+    /// Each export includes earlier records. Deduplicate by `request_id` if appending.
     pub fn export_jsonl(&self, mut writer: impl Write) -> io::Result<u64> {
         let count = self.for_each(|sample| {
             serde_json::to_writer(&mut writer, &sample)?;

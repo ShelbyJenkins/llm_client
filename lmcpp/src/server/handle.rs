@@ -1,19 +1,9 @@
-//! Server – Handle
-//! ==============
+//! lmcpp server handle
+//! ===================
 //!
-//! Runtime handle for a **llama.cpp** server process started by this crate.  
-//! The handle owns the child process and exposes a typed client so the rest of
-//! the crate can talk to the model without caring how it was launched.
-//!
-//! ## Core ideas
-//! * **Process isolation** – the server lives in a separate process, keeping
-//!   crashes and memory leaks away from the host application.
-//! * **Deterministic boot** – we distinguish _loading_, _running_ and
-//!   _unhealthy/offline_ states and fail fast when the wrong model is seen.
-//! * **Time budgets** – callers choose how patient to be for model loading and
-//!   individual polling retries.
-//!
-//! Dropping [`LmcppServer`] stops the external process automatically.
+//! [`LmcppServer`] owns a separate server process and its client. Startup checks
+//! which model the child loaded. Use [`LmcppServer::status`] to probe readiness
+//! and [`LmcppServer::exit_status`] to check whether the child has exited.
 
 use std::{
     path::{Path, PathBuf},
@@ -36,19 +26,17 @@ use crate::{
 /// Observable state of a llama.cpp server obtained via `/health` and `/props`.
 #[derive(PartialEq, Debug)]
 pub enum ServerStatus {
-    /// Model is ready to serve requests.  
-    /// Inner string = model filename, lower‑cased.
+    /// Ready to serve requests. The reported filename is in ASCII lowercase.
     RunningModel(String),
-    /// HTTP 503: the server is still mapping weights into memory.
+    /// The health endpoint returned HTTP 503 while loading.
     Loading,
-    /// Unreachable or fatally mis‑configured server.  
-    /// Contains a human‑readable diagnostic message.
+    /// The probe failed. The message can describe a transient error.
     ErrorOrOffline(String),
 }
 
-/// Time available after spawning for health, model, web UI and memory checks.
-/// A late memory report leaves `memory` empty. Explicit GPU offload still
-/// requires confirmation that the weights reached the GPU.
+/// Positive time budget shared by health, model, web UI and memory checks
+/// after spawning. A late report leaves [`LmcppServer::memory`] empty.
+/// Explicit GPU offload can require confirmation that weights reached the GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct LoadBudget(pub std::time::Duration);
@@ -82,7 +70,8 @@ impl From<std::time::Duration> for RetryDelay {
     }
 }
 
-/// Longest wait for a sign of life from the server during a call.
+/// Positive idle timeout for socket operations. A response that keeps
+/// arriving can take longer, including a streamed response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct RequestTimeout(pub std::time::Duration);
@@ -99,9 +88,15 @@ impl From<std::time::Duration> for RequestTimeout {
     }
 }
 
-/// Handle representing a live llama.cpp server process.
+/// Owner of one llama.cpp server process and its transport.
 ///
-/// Call [`Self::stop`] for explicit cleanup or drop the handle to terminate the child.
+/// Start with [`crate::LmcppServerLauncher`]. See the [endpoint reference](crate::client)
+/// for request types and streaming methods. [`Self::status`] probes the live
+/// server. [`Self::memory`] returns the report captured at startup.
+///
+/// Call [`Self::stop`] to observe cleanup errors. Dropping the handle also
+/// attempts to stop the child and release the socket, leaving registration
+/// cleanup to a later launch.
 ///
 /// # Equality & Hashing
 /// Two handles compare equal when they have the same launch ID and model name.
@@ -118,7 +113,9 @@ pub struct LmcppServer {
 }
 
 impl LmcppServer {
-    /// Borrow the transport for low-level calls. Use [`Self::stop`] for shutdown.
+    /// Borrow the transport for low-level calls outside the request log.
+    /// Use [`Self::stop`] to shut down the server. The client's own stop hook
+    /// only releases the endpoint after the child exits.
     pub fn client(&self) -> &dyn ServerClient {
         self.client.as_ref()
     }
@@ -143,25 +140,25 @@ impl LmcppServer {
         Ok(self.guard.exit_status()?)
     }
 
-    /// The end of the server log. Call after the child exits.
+    /// The tail of the child's stderr. Call after exit to include the final messages.
     pub fn last_output(&self) -> String {
         self.guard.last_output()
     }
 
-    /// Spawn a new llama.cpp server and wait
-    /// until the desired model is fully loaded.
+    /// Spawn a server with a custom [`ServerClient`] and wait for the requested model.
     ///
-    /// * `bin_path` / `bin_dir` – absolute path to the executable and its
-    ///   directory.
-    /// * `server_args` – command‑line arguments of the server.
-    /// * `load_budget` – time‑limit for model *loading* after the binary runs.
-    /// * `retry_delay` – interval between `/health` polls.
-    /// * `client` – client of the socket the server will listen on.
+    /// Pass the absolute executable path and working directory. Set `server_args.host`
+    /// to the exact value returned by [`ServerClient::host`]. For automatic binary
+    /// and socket selection, use [`crate::LmcppServerLauncher`].
+    ///
+    /// Startup resolves relative model paths from `/props` against `bin_dir` and
+    /// accepts equivalent canonical paths. If only a filename is reported, it
+    /// must match the requested filename exactly.
     ///
     /// # Errors
-    /// * [`LmcppError::InvalidConfig`] for invalid timing, host or model settings.
-    /// * [`LmcppError::ServerLaunch`] if the server fails to start the correct
-    ///   model within the given budget.
+    /// Invalid settings, endpoint conflicts and process or transport failures
+    /// can prevent launch. A model mismatch or expired readiness budget returns
+    /// [`LmcppError::ServerLaunch`].
     pub fn new(
         bin_path: PathBuf,
         bin_dir: PathBuf,
@@ -326,9 +323,7 @@ impl LmcppServer {
         Ok(())
     }
 
-    /// Low‑level polling loop used by [`LmcppServer::new`]; returns once the
-    /// server is **healthy and running the expected model** or a hard error
-    /// occurs.
+    /// Return the deadline so the remaining checks share the same budget.
     fn start_up_loop(
         &mut self,
         load_budget: LoadBudget,
@@ -431,12 +426,16 @@ impl LmcppServer {
         Ok(None)
     }
 
-    /// Stop the process and release its socket before returning.
-    /// Safe to repeat. If client cleanup fails, a later call retries it.
-    /// Further requests through this handle fail even if another server reuses the path.
+    /// Wait for the child to exit, release its socket and try to remove its registration.
+    /// After success this handle rejects further requests, even if the path is reused.
     ///
-    /// A busy writer defers registration cleanup. The first stop can wait for disk I/O
-    /// or internal database synchronization. Drop only shuts down the child and socket.
+    /// Concurrent calls serialize cleanup. A client cleanup error retains the
+    /// registration until another call retries or the handle is dropped. Successful
+    /// client cleanup runs once, even if removing the registration fails.
+    ///
+    /// Registry cleanup can wait for disk I/O or internal synchronization.
+    /// A busy writer defers removal to a later launch. Call [`crate::shutdown`]
+    /// after stopping all servers to close the shared registry.
     pub fn stop(&self) -> LmcppResult<()> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         self.stop_client(&mut pending)?;
@@ -456,8 +455,7 @@ impl LmcppServer {
         Ok(())
     }
 
-    /// Probe translating the current `/health` + `/props` responses
-    /// into a [`ServerStatus`] value.
+    /// Probe `/health` and `/props` with a one-second retry budget.
     pub fn status(&self) -> ServerStatus {
         Self::server_status(
             self.client(),
@@ -467,11 +465,13 @@ impl LmcppServer {
         )
     }
 
-    /// Probe `/health` and `/props` with retries until `total_budget`
-    /// is exhausted. An answer always gets at least `answer_time`.
+    /// Probe `/health` and `/props` with a shared retry budget. HTTP 503 from
+    /// `/health` returns [`ServerStatus::Loading`] immediately. Each call gets
+    /// at least `answer_time` as its requested timeout, so the last attempt
+    /// can run past `total_budget`.
     ///
-    /// A zero budget makes one attempt. Invalid timing, including a zero
-    /// retry delay, returns [`ServerStatus::ErrorOrOffline`].
+    /// A zero budget makes one attempt with a positive `answer_time`. A zero
+    /// retry delay or invalid duration returns [`ServerStatus::ErrorOrOffline`].
     pub fn server_status(
         client: &dyn ServerClient,
         total_budget: Duration,
@@ -630,18 +630,9 @@ impl std::fmt::Display for LmcppServer {
 /// Compare noisy model identifiers approximately. Startup verifies the
 /// reported path or exact filename independently of this heuristic.
 ///
-/// The comparison is tolerant to:
-/// * differing case (`Gemma-2B` vs `gemma-2b`);
-/// * inserted/removed “gguf” tokens;
-/// * different non‑alphanumeric separators (`-`, `_`, `:`);
-/// * presence/absence of the final extension (`.gguf`, `.gguf:q4_k_m` …).
-///
-/// After canonicalisation the function:
-/// * returns `true` on exact equality, **or**
-/// * performs a longest‑common‑substring check and returns `true` when at
-///   least 75 % of the **shorter** canonical string matches.
-///
-/// Identifiers with no content after canonicalisation never match.
+/// Normalization ignores ASCII case, the last extension, `gguf` tokens and
+/// differences between separators. A shared substring must cover at least
+/// 75% of the shorter normalized identifier. Empty identifiers never match.
 pub fn model_ids_match(a: &str, b: &str) -> bool {
     // --- canonicalise ------------------------------------------------------
     let canonicalise = |s: &str| {

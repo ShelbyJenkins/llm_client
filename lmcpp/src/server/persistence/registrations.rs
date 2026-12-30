@@ -39,11 +39,14 @@ struct Registry {
     database: OnceLock<ServerRegistry>,
 }
 
-/// Close this application's shared server registry after stopping its servers.
+/// Close this application's shared registry after calling [`crate::LmcppServer::stop`]
+/// on each server. This operation leaves running processes alone.
 ///
 /// Safe to repeat. A later launch reopens the registry. If a launch, a server,
-/// a snapshot or another shutdown is still active, retry after it finishes
-/// (`ProcessError::RegistryInUse`). A storage error consumes the handle.
+/// a snapshot or another shutdown is still active, retry after it finishes.
+/// Pending client cleanup also keeps the registry in use. These cases return
+/// [`ProcessError::RegistryInUse`] inside [`crate::LmcppError::Process`].
+/// A storage error consumes the database handle.
 ///
 /// This can wait for disk I/O or internal file locks. Server destructors
 /// never call it. Skipping shutdown can require recovery on the next open.

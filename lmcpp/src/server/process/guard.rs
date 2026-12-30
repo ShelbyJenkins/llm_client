@@ -1,4 +1,8 @@
-//! Process ownership and containment for one server.
+//! lmcpp process guard
+//! ===================
+//!
+//! [`ServerProcessGuard`] controls one child process. Use [`crate::LmcppServer`]
+//! for a handle that also owns the socket client and checks model readiness.
 
 use std::{
     num::{NonZeroU32, NonZeroU64, NonZeroU128},
@@ -13,7 +17,8 @@ use wait_timeout::ChildExt;
 use super::{error::*, output::OutputTail, *};
 use crate::server::{ipc::uds::SocketId, persistence::Registration, types::start_args::ServerArgs};
 
-/// Drop terminates the child. Call [`Self::stop`] for immediate registration cleanup.
+/// Owns a child and its registration. Dropping the guard attempts to stop
+/// the child and leaves the registration for a later launch to reclaim.
 #[derive(Debug)]
 #[must_use = "dropping the guard terminates the child"]
 pub struct ServerProcessGuard {
@@ -34,7 +39,9 @@ enum ProcessState {
 }
 
 impl ServerProcessGuard {
-    /// Validate the settings and spawn a process. The caller handles readiness and socket cleanup.
+    /// Prepare the settings, reserve the required `host` and spawn the binary
+    /// with `bin_dir` as its working directory. The caller checks readiness
+    /// and handles socket cleanup after the process exits.
     pub fn new(bin_path: &Path, bin_dir: &Path, server_args: &ServerArgs) -> Result<Self> {
         server_args
             .prepare()
@@ -171,7 +178,8 @@ impl ServerProcessGuard {
         registration.record_socket(id)
     }
 
-    /// Wait for the owned child to exit before trying to release its registration.
+    /// Terminate the child and wait for exit before trying to release its registration.
+    /// Repeated calls after exit leave the original exit status available.
     /// A busy writer defers cleanup to a later launch. Disk I/O and internal
     /// synchronization can still block, including a suspended lock query on Windows.
     pub fn stop(&self) -> Result<()> {
@@ -213,7 +221,7 @@ impl ServerProcessGuard {
         }
     }
 
-    /// The end of the server’s log. Call it when the server has ended.
+    /// The tail of the child's stderr. Call after exit to include the final messages.
     pub fn last_output(&self) -> String {
         self.output
             .as_ref()

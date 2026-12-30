@@ -1,28 +1,13 @@
-//! Server Types – Server CLI Arguments
-//! ===========================
+//! lmcpp - Server launch options
+//! =============================
 //!
-//! This module defines the command‑line arguments that `lmcpp` passes to the
-//! inference server, and their builder.
+//! [`ServerArgs`] configures the local model, server endpoints and inference
+//! defaults. [`HttpAccess`] enables HTTP in addition to the socket used by
+//! lmcpp. [`DiskCache`] persists prompts evicted from the RAM cache.
 //!
-//! ## Key concepts
-//! * **`ServerArgs`** – a single struct of the CLI flags / options that `lmcpp`
-//!   passes to the server.  It derives [`cmdstruct::Command`] so it can
-//!   populate the server start Command directly, **and** [`bon::Builder`] so it
-//!   can be built fluently in code.
-//! * **Type‑state builder** – `ServerArgsBuilder` encodes invariants (e.g. “a
-//!   *model path* **must** be provided”) at compile time.  The
-//!   generic `State` parameter tracks whether each required field is set;
-//!   calling `.build()` is only possible when the state implements
-//!   `IsComplete`.
-//! * **CLI ↔ runtime symmetry** – every field is serialisable with `serde` so a
-//!   parsed `ServerArgs` can be logged, persisted, or forwarded to another
-//!   process without loss of information.
-//!
-//! ## Feature highlights
-//! * **Builder ergonomics** with automatic `into()` on `String` inputs,
-//!   dramatically reducing boilerplate in higher‑level code.
-//! * **Compile‑time safety**: attempting to call `.build()` without setting a
-//!   model path fails to compile – a misuse caught before the program runs.
+//! Saved configurations include absolute file paths. Deserializing one
+//! checks the referenced input files on the current machine. Use
+//! [`ServerArgs::validate`] to check combinations of options before launch.
 
 use std::{
     fmt::{self, Display},
@@ -42,13 +27,18 @@ use crate::{
     error::{LmcppError, LmcppResult},
 };
 
+/// Options passed to `llama-server` by [`crate::LmcppServerLauncher`].
+///
+/// Use `ServerArgs::builder().model(path)?.build()`. The required `model` setter
+/// checks that the file exists. The launcher calls [`Self::validate`] before
+/// preparing the server binary. Cache directories are created at launch.
 #[derive(Serialize, Deserialize, Debug, Clone, Command, Builder)]
 #[builder(derive(Debug, Clone), on(String, into))]
 #[command(executable = "overwritten_at_runtime")]
 #[non_exhaustive]
 pub struct ServerArgs {
     // ──────────────── Model selection ─────────────────
-    /// Path to the local model file (GGUF format).
+    /// Local GGUF file. The setter accepts strings, paths and [`LocalModelPath`].
     #[builder(with = |path: impl AsRef<Path>| -> LmcppResult<_> { LocalModelPath::new(path) })]
     #[arg(option = "-m")]
     pub model: LocalModelPath,
@@ -62,9 +52,9 @@ pub struct ServerArgs {
     pub shards: Option<CsvValues<ValidFile>>,
 
     // ────────────────── Server identity / binding ───────────────────
-    /// Custom alias to identify the model instance. This name may appear in the
-    /// REST API (for example, in `/props` and `/v1/models`) to tag which model is
-    /// running (default: the model's path).
+    /// Model name shown by endpoints such as `/v1/models`. The launcher defaults
+    /// to the model filename with commas replaced by underscores, since the
+    /// server treats commas as separators between aliases.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "-a")]
     pub alias: Option<String>,
@@ -301,14 +291,15 @@ pub struct ServerArgs {
     #[arg(option = "--ubatch-size")]
     pub ubatch_size: Option<u64>,
 
-    /// Most tokens to generate for requests that don't set `n_predict` (default `-1`: no
-    /// limit).
+    /// Default generation limit for requests that omit `n_predict` or send `-1`.
+    /// Set `-1` for no server limit (the default) or a count up to `i32::MAX`.
+    /// A request with its own count overrides this setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--predict")]
     pub n_predict: Option<i64>,
 
-    /// Prompt tokens that a context shift keeps, for requests that don't set `n_keep`
-    /// (default 0, `-1` = all).
+    /// Prompt tokens to keep during a context shift when a request omits `n_keep`.
+    /// Set `-1` for all tokens or a count up to `i32::MAX` (default 0).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--keep")]
     pub n_keep: Option<i64>,
@@ -1012,8 +1003,9 @@ pub struct ServerArgs {
     #[arg(flag = "--no-reasoning-preserve")]
     pub no_reasoning_preserve: bool,
 
-    /// Chat template to use instead of the model's: a Jinja template or `chatml`. Names of
-    /// other built-in templates, such as `vicuna`, need `no_jinja`.  
+    /// Override the model's template with an inline Jinja template or `chatml`.
+    /// Other built-in names such as `vicuna` need `no_jinja`. Choose either
+    /// this setting or `chat_template_file`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[arg(option = "--chat-template")]
     pub chat_template: Option<String>,
@@ -1291,8 +1283,9 @@ pub struct ServerArgs {
 }
 
 impl ServerArgs {
-    /// Check model files, launch limits and conflicting options without creating directories.
-    /// The launcher repeats these checks on the final settings before spawning.
+    /// Recheck the model and any explicit shards, numeric bounds and conflicting
+    /// options such as a grammar with a JSON schema. This creates no directories
+    /// and runs no server. The server checks model contents and device support.
     pub fn validate(&self) -> LmcppResult<()> {
         // A saved launch configuration may outlive the files it references.
         ValidFile::new(&self.model)?;
@@ -1493,8 +1486,12 @@ impl HttpAccess {
     }
 }
 
-/// Experimental disk prompt cache. Its file format can change between server releases.
-/// Anyone with access to the cache can recover the prompts from the stored tokens.
+/// Experimental disk prompt cache for [`ServerArgs::cache_disk`].
+///
+/// Pass `DiskCache::builder().directory(path)?.build()` to the server builder.
+/// This requires the RAM cache. Setting `cache_ram` to zero fails validation.
+/// Use a private directory because the stored tokens can reveal prompts.
+/// The file format can change between server releases.
 #[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 pub struct DiskCache {
     /// Directory for cached prompts, created at launch if missing.

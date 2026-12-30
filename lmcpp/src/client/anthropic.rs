@@ -1,4 +1,10 @@
-//! Chats in the format of Anthropic's Messages API, answered by the local server.
+//! lmcpp - Anthropic messages
+//! ==========================
+//!
+//! [`LmcppServer::anthropic_v1_messages`] sends a Messages request to the
+//! local server. Use [`LmcppServer::anthropic_v1_messages_stream`] for
+//! incremental replies and [`LmcppServer::anthropic_v1_messages_count_tokens`]
+//! to count input tokens without generating a reply.
 
 use serde_json::Value;
 

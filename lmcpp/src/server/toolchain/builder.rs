@@ -1,33 +1,22 @@
-//! High-level *public* API for obtaining `llama-server`
-//! ====================================================
+//! lmcpp - Server toolchain
+//! ========================
 //!
-//! This file exposes the **one-stop** interface a caller needs to
-//! *download*, *build*, *cache*, *validate*, or *remove* a fully-functional
-//! **llama.cpp** server binary.  Everything lower-level lives in
-//! `recipe.rs`; consumers should interact **only** with the types re-exported
-//! here.
+//! [`LmcppToolchain`] selects a `llama-server` binary. By default it downloads
+//! the pinned release and reuses the installation on later launches. Set
+//! [`InstallMode::Build`] to compile from source or pass `custom_bin_path`
+//! to use an existing executable outside the cache.
 //!
-//! # Core abstraction
-//!
-//! | Type | Purpose |
-//! |------|---------|
-//! | [`LmcppToolchain`]          | The *fluent builder* capturing every input (repo-tag, backend, build flags, …). |
-//! | [`ComputeBackendConfig`]   | Automatic selection or a specific backend. |
-//! | [`ComputeBackend`]         | The *resolved* backend chosen after runtime inspection. |
-//! | [`InstallMode`]   | Strategy: download a ready-made server, or build one. |
-//! | [`LmcppToolchainOutcome`]   | Rich, serialisable summary: status, duration, paths. |
-//!
-//! Use a named format such as JSON or TOML to share settings across builds.
-//! The available backend variants and their numeric indices depend on the
-//! target and Cargo features.
-//!
-//! # Typical lifecycle
+//! [`ComputeBackendConfig`] specifies the requested backend policy.
+//! [`PreparedServer::outcome`] reports the selected [`ComputeBackend`].
 //!
 //! ```rust,no_run
-//! use lmcpp::*;
+//! use lmcpp::{LmcppResult, LmcppToolchain};
 //!
 //! # fn main() -> LmcppResult<()> {
-//! let prepared = LmcppToolchain::default().prepare()?;
+//! let toolchain = LmcppToolchain::builder()
+//!     .override_root("./llama-cache")?
+//!     .build()?;
+//! let prepared = toolchain.prepare()?;
 //! println!("{}", prepared.outcome().compute_backend);
 //! for device in prepared.devices() {
 //!     println!("{} {}", device.id, device.description);
@@ -36,53 +25,39 @@
 //! # }
 //! ```
 //!
-//! # Concurrency & safety
+//! # Installation cache
 //!
-//! * The underlying recipe enforces **cross-process** and **cross-thread**
-//!   exclusivity, so multiple invocations are safe – one that finds the cache
-//!   directory locked waits, then uses what the other one installed, or fails
-//!   if that has other settings.
-//!
-//! # Caching layout
+//! Installation and validation wait for the same cache entry across threads
+//! and processes. Concurrent installers can reuse a matching installation.
+//! A conflicting installation can cause the waiting caller to get an error.
+//! Removal fails immediately if another operation holds the lock.
 //!
 //! ```text
-//! <cache-root>/                          # e.g. ~/.local/share/llama_cpp on Linux
-//! ├── installations.holobase             # shared by all versions in this root
-//! ├── llama_cpp_<tag>_<backend>.lock     # protects inspection and publication
-//! └── llama_cpp_<tag>_<backend>/          # a downloaded CUDA server adds _12 or _13
-//!     ├── working_dir/   # scratch space (ephemeral)
-//!     └── bin/           # published artifacts
-//!         └── llama-server[.exe]
+//! <cache-root>/                         # e.g. ~/.local/share/llama_cpp on Linux
+//!     installations.holobase            # shared across versions
+//!     llama_cpp_<tag>_<backend>.lock    # protects inspection and publication
+//!     llama_cpp_<tag>_<backend>/        # CUDA downloads add _12 or _13
+//!         working_dir/                  # temporary build files
+//!         bin/llama-server[.exe]
 //! ```
 //!
-//! Override the root with `.override_root(<PATH>)` or the environment variable
-//! `LLAMA_CPP_INSTALL_DIR`. Existing installations recorded only in `state.toml`
+//! The explicit root takes precedence over `LLAMA_CPP_INSTALL_DIR`, then the
+//! user data directory. Existing installations recorded only in `state.toml`
 //! stay untouched. Use their executable as a custom binary or choose a fresh root.
 //! lmcpp owns the contents of its managed `bin` and `working_dir` directories.
 //! Replacing either directory or its server can invalidate the cached identities.
 //! On Unix the managed cache needs a filesystem that reports creation times.
 //!
-//! # When to build from source
+//! # Command line
 //!
-//! * Platforms without a ready-made server, like ARM Linux.  
-//! * Own CMake flags.
-//!
-//! # CLI parity
-//!
-//! The crate ships with a tiny companion binary,
+//! With Vulkan enabled on x64 Windows or Linux, these commands manage one
+//! Vulkan installation.
 //!
 //! ```text
 //! $ lmcpp-toolchain-cli install  --backend vulkan --repo-tag b13805
 //! $ lmcpp-toolchain-cli validate --backend vulkan --repo-tag b13805
 //! $ lmcpp-toolchain-cli remove   --backend vulkan --repo-tag b13805
 //! ```
-//!
-//! ensuring the same functionality is available from the shell.
-//!
-//! ---
-//! *You are reading the public interface; if you find yourself needing anything
-//! from `recipe.rs`, please open an issue – that code is considered private and
-//! may change without notice.*
 
 use std::{
     path::{Path, PathBuf},
@@ -110,19 +85,16 @@ pub const LMCPP_SERVER_EXECUTABLE: &str = "llama-server";
 #[cfg(target_os = "windows")]
 pub const LMCPP_SERVER_EXECUTABLE: &str = "llama-server.exe";
 
-/// Fluent *builder* that captures *all* inputs required to obtain a working
-/// `llama-server` executable – either by **building from source** or by
-/// **downloading a pre-built artefact**.
+/// Validated settings for obtaining a `llama-server` executable.
 ///
-/// ### Typical lifecycle
+/// [`LmcppToolchainBuilder::build`] and Serde check the configuration without
+/// installing a server. Use [`Self::prepare`] to select a binary and devices
+/// for model launches, or [`Self::validate`] to inspect an existing installation.
 ///
-/// 1.  Call [`LmcppToolchain::builder`] or rely on [`Default`].
-/// 2.  Chain any number of setters (`repo_tag`, `compute_backend`, `build_arg`, …).  
-/// 3.  Call `build`, then choose an operation.
-///     * [`prepare`](Self::prepare) selects a binary and devices for model launches.
-///     * [`run`](Self::run) performs the same checks and returns the installation details.
-///     * [`validate`](Self::validate) checks a cache entry or custom path without launching it.
-///     * [`remove`](Self::remove) deletes a managed cache entry.
+/// For saved settings use JSON or TOML. The builder's `compute_backend`
+/// setting is named `compute_cfg` in these formats. Omitted fields use
+/// builder defaults. Unknown fields and unavailable backend variants are
+/// rejected. Numeric enum indices can vary by platform and Cargo features.
 #[derive(Serialize, Debug, Clone, Builder)]
 #[builder(derive(Debug, Clone), finish_fn(vis = "", name = build_internal))]
 pub struct LmcppToolchain {
@@ -131,18 +103,19 @@ pub struct LmcppToolchain {
     #[builder(field)]
     build_args: ArgSet,
 
-    /// A custom path to the binary. In this case, the path is validated and returned.
+    /// Use an existing executable. The install mode and cache root are ignored.
     #[builder(into)]
     custom_bin_path: Option<PathBuf>,
 
+    /// Resolve the cache root to an absolute path without creating it.
     #[builder(with = |dir: impl AsRef<Path>| -> LmcppResult<_> {
         let dir = dir.as_ref();
         std::path::absolute(dir).map_err(|e| LmcppError::file_system("make absolute", dir, e))
     })]
     override_root: Option<PathBuf>,
 
-    /// The git revision that will be checked out.  Accepts *tags*.
-    /// Defaults to `LLAMA_CPP_DEFAULT_TAG`.
+    /// Release tag for managed servers. Defaults to the pinned llama.cpp release.
+    /// The tag must be nonempty and contain no path separators.
     #[builder(default = LLAMA_CPP_DEFAULT_TAG.to_string(), into)]
     repo_tag: String,
 
@@ -161,7 +134,7 @@ pub struct LmcppToolchain {
     #[builder(default, setters(vis = "", name = mode_internal))]
     mode: InstallMode,
 
-    /// Toggle the *llguidance* structured-output helper.
+    /// Enable llguidance for a source build.
     #[builder(with = || true, default = false)]
     llguidance_enabled: bool,
 }
@@ -245,10 +218,12 @@ impl LmcppToolchain {
     #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     pub const CUDA_ARG: &str = "-DGGML_CUDA=ON";
 
+    /// Custom executable as supplied. Its file is checked when the toolchain is used.
     pub fn custom_bin_path(&self) -> Option<&Path> {
         self.custom_bin_path.as_deref()
     }
 
+    /// Explicit cache root, if set. Environment and platform defaults are resolved later.
     pub fn override_root(&self) -> Option<&Path> {
         self.override_root.as_deref()
     }
@@ -265,20 +240,21 @@ impl LmcppToolchain {
         self.llguidance_enabled
     }
 
+    /// Explicit CUDA pin. [`PreparedServer::cuda_version`] also reports automatic selection.
     #[cfg(all(feature = "cuda", any(windows, target_os = "linux")))]
     pub fn cuda_version(&self) -> Option<CudaVersion> {
         self.cuda_version
     }
 
-    /// Build *or* install (depending on [`self.mode`](LmcppToolchain::mode)) and
-    /// return a rich [`LmcppToolchainOutcome`] with timing, status and
-    /// binary path.  Waits while another process or thread installs the same
-    /// version, and fails if that used other settings.
+    /// Perform the same installation and device checks as [`Self::prepare`]
+    /// and return only the installation details.
     pub fn run(&self) -> LmcppResult<LmcppToolchainOutcome> {
         Ok(self.prepare()?.outcome)
     }
 
-    /// Keep the validated binary and its device list for one or more model launches.
+    /// Install or reuse a server for one or more [`PreparedServer::load`] calls.
+    /// CUDA and Vulkan run `llama-server --list-devices` to confirm device availability.
+    /// This can replace a managed installation with incompatible build settings.
     pub fn prepare(&self) -> LmcppResult<PreparedServer> {
         let mut custom_devices = None;
         self.with_runtime(|backend| {
@@ -305,9 +281,12 @@ impl LmcppToolchain {
         })
     }
 
-    /// Validate that a cached build exists *and* its fingerprint matches the
-    /// current configuration. Waits for any installation to finish and leaves
-    /// the filesystem untouched.
+    /// Check an existing installation or custom file without running the binary
+    /// or creating cache entries. Waits for an installation in progress.
+    ///
+    /// Automatic selection uses hardware preference and may differ from the
+    /// backend chosen after fallback by [`Self::prepare`]. Set the backend and,
+    /// for a CUDA download, its version to target a specific installation.
     pub fn validate(&self) -> LmcppResult<LmcppToolchainOutcome> {
         let backend = self.cache_backend()?;
         if let Some(custom_bin_path) = &self.custom_bin_path {
@@ -316,8 +295,9 @@ impl LmcppToolchain {
         self.recipe(backend, IfMissing::Fail)?.validate()
     }
 
-    /// Remove all cached artefacts for the selected `repo_tag` × backend
-    /// combination.  Fails while another process or thread holds its lock.
+    /// Delete the managed binary, working directory and installation record.
+    /// Uses the same backend selection as [`Self::validate`]. Fails for custom
+    /// binaries or a locked entry. The shared database and lock file remain.
     pub fn remove(self) -> LmcppResult<()> {
         if self.custom_bin_path.is_some() {
             return Err(LmcppError::InvalidConfig {
@@ -499,8 +479,8 @@ impl<S: State> LmcppToolchainBuilder<S> {
         self
     }
 
-    /// Add many flags at once – internally re-uses `build_arg`
-    /// so duplicate suppression stays in one place.
+    /// Add CMake flags for a source build. Flags are sorted and exact duplicates
+    /// are removed. Use a single string for each complete flag, such as `-DNAME=VALUE`.
     pub fn build_args<I, T>(self, args: I) -> Self
     where
         I: IntoIterator<Item = T>,
@@ -509,7 +489,8 @@ impl<S: State> LmcppToolchainBuilder<S> {
         args.into_iter().fold(self, |b, a| b.build_arg(a))
     }
 
-    /// **Build from source** instead of downloading a ready-made server.
+    /// Compile from source. Use this for custom CMake flags or platforms
+    /// without a prebuilt server, such as ARM Linux. Vulkan requires a prebuilt server.
     pub fn build_from_source(self) -> LmcppToolchainBuilder<SetMode<S>>
     where
         S::Mode: IsUnset,
@@ -517,8 +498,8 @@ impl<S: State> LmcppToolchainBuilder<S> {
         self.mode_internal(InstallMode::Build)
     }
 
-    /// **Download** a ready-made server, the default.  Will error out if the current
-    /// platform has no official pre-built binaries.
+    /// Download a ready-made server (the default). Preparation fails if there
+    /// is no release archive for the selected platform and backend.
     pub fn download(self) -> LmcppToolchainBuilder<SetMode<S>>
     where
         S::Mode: IsUnset,
@@ -537,6 +518,8 @@ impl<S: State> LmcppToolchainBuilder<S> {
 }
 
 impl<S: lmcpp_toolchain_builder::IsComplete> LmcppToolchainBuilder<S> {
+    /// Check the tag, backend, install mode and build flags. Hardware and
+    /// binary checks happen when the toolchain is used.
     pub fn build(self) -> LmcppResult<LmcppToolchain> {
         let mut chain = self.build_internal();
         chain.llguidance_enabled |= chain.build_args.remove(LmcppToolchain::LLGUIDANCE_ON);
@@ -592,8 +575,7 @@ pub enum InstallMode {
     Download,
 }
 
-/// Result of the build / install phase recorded on disk and re-read on the next
-/// invocation.  Used to detect whether a future run needs to rebuild.
+/// How the server binary was obtained. Reusing an installation preserves its status.
 #[derive(Default, Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum InstallStatus {
     /// The binary was *downloaded*.
@@ -610,7 +592,9 @@ pub enum InstallStatus {
     CustomBinPath,
 }
 
-/// A snapshot of a successful toolchain run. Keep the installation in place while using it.
+/// A reusable selection of a server binary and devices. [`Self::load`] skips
+/// installation and device discovery. Keep the installation in place because
+/// this handle holds no cache lock.
 #[derive(Debug)]
 pub struct PreparedServer {
     outcome: LmcppToolchainOutcome,
@@ -645,18 +629,18 @@ pub struct ServerDevice {
     pub description: String,
 }
 
-/// Human-readable summary object returned by [`LmcppToolchain::run`] and
-/// [`validate`](LmcppToolchain::validate).  Implements [`std::fmt::Display`] for
-/// pretty printing.
+/// Installation details from [`LmcppToolchain::run`], [`LmcppToolchain::validate`]
+/// or [`PreparedServer::outcome`].
 #[derive(Serialize, Debug)]
 pub struct LmcppToolchainOutcome {
-    /// End-to-end wall-clock time spent in the workflow.
+    /// Time spent on the selected installation or checking the custom path.
     pub duration: Duration,
-    /// Git tag that was built or installed.
+    /// Release tag for a managed installation, or `"custom_bin_path"` for a custom binary.
     pub repo_tag: String,
     /// How the binary was obtained.
     pub status: InstallStatus,
-    /// Concrete backend chosen after all fall-backs (never *Default*).
+    /// Selected backend. When automatic selection reaches CPU for a custom
+    /// binary, the server can still choose its own devices.
     pub compute_backend: ComputeBackend,
     /// Absolute path to the resulting `llama-server` executable.
     pub bin_path: ValidFile,
@@ -773,7 +757,8 @@ impl ComputeBackendConfig {
     }
 }
 
-/// The *resolved* backend that a recipe was actually built for.
+/// Backend selected for a server. Inspect [`crate::LmcppServer::memory`] for
+/// the actual placement of model weights after launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ComputeBackend {

@@ -1,3 +1,8 @@
+//! lmcpp streaming replies
+//! =======================
+//!
+//! [`ResponseStream`] decodes llama-server's line-oriented server-sent events.
+
 use std::marker::PhantomData;
 
 use serde::de::DeserializeOwned;
@@ -9,9 +14,12 @@ use crate::{
     recording::{Request, RequestOutcome},
 };
 
-/// The pieces of a reply, each as soon as the server has generated it.
+/// Blocking iterator over the JSON events in a reply. A transport, server
+/// or decoding error is yielded once and ends the stream.
 ///
-/// Dropping this closes the connection, and the server stops generating.
+/// Keep the server handle alive until the stream finishes. Dropping an
+/// unfinished reply closes its connection with the built-in client, allowing
+/// the server to stop generation.
 #[must_use = "the server stops generating when this is dropped"]
 pub struct ResponseStream<T> {
     /// `None` once the reply has ended or failed.
@@ -28,6 +36,8 @@ struct Observation<T> {
 }
 
 impl<T: DeserializeOwned> ResponseStream<T> {
+    /// Decode one JSON value per `data: ` line. Heartbeats, blank lines and
+    /// the `[DONE]` and `null` markers produce no items.
     pub fn new(lines: Lines) -> Self {
         Self {
             lines: Some(lines),
