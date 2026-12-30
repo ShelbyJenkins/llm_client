@@ -66,12 +66,14 @@ impl Site {
     fn write_page(template: &str, page: Page) -> String {
         const EMPTY: &str = r#"<div id="written"></div>"#;
         const TITLE: &str = "<title>lmcpp: run llama.cpp from Rust</title>";
+        const HOST: &str = "https://shelbyjenkins.github.io";
         for part in [EMPTY, TITLE] {
             assert!(template.contains(part), "no {part} in index.html");
         }
 
         let (title, description) = (page.title(), page.description());
-        let address = format!("https://shelbyjenkins.github.io{}", page.address());
+        let address = format!("{HOST}{}", page.address());
+        let image = format!("{HOST}{}share.png", Page::Overview.address());
         let head = dioxus::ssr::render_element(rsx! {
             title { {title} }
             meta { name: "description", content: description }
@@ -85,6 +87,14 @@ impl Site {
                 meta { property: "og:title", content: title }
                 meta { property: "og:description", content: description }
                 meta { property: "og:url", content: "{address}" }
+                meta { property: "og:image", content: "{image}" }
+                meta { property: "og:image:width", content: "1280" }
+                meta { property: "og:image:height", content: "640" }
+                meta {
+                    property: "og:image:alt",
+                    content: "Run llama.cpp from Rust: cargo add lmcpp. Three lines of code start the server, ask it and stop it. Logos of Windows, macOS, Linux, NVIDIA, AMD and Intel.",
+                }
+                meta { name: "twitter:card", content: "summary_large_image" }
             }
         });
         let mut content = VirtualDom::new_with_props(Layout, LayoutProps { page });

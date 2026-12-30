@@ -1,4 +1,6 @@
 [application]
+# Its files keep their names, so that other sites can link to them.
+public_dir="public"
 
 [web.app]
 # GitHub Pages serves the site from a folder with the name of the repository.
