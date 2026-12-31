@@ -108,6 +108,13 @@ header {
                 font-weight: 650;
                 border-color: var(--blue);
             }
+
+            /* A finger needs 44px, and the icon still lines up with the page. */
+            &.github {
+                justify-content: center;
+                min-width: 44px;
+                margin: 0 -11px;
+            }
         }
     }
 }
